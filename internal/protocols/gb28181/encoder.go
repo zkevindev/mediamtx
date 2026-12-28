@@ -143,9 +143,9 @@ func (e *Encoder) appendSystemHeader() {
 		0x00, 0x00, 0x01, 0xbb,
 		byte(headerLen>>8), byte(headerLen),
 		0x80, 0x00, 0x01, // marker + rate_bound=0 + marker
-		(audioBound<<2)|0x00, // audio_bound + fixed_flag=0 + CSPS_flag=0
-		0x20|videoBound,      // system_audio_lock=0, system_video_lock=0, marker=1, video_bound
-		0x7f,                 // packet_rate_restriction_flag=0, reserved=0x7f
+		audioBound<<2,   // audio_bound + fixed_flag=0 + CSPS_flag=0
+		0x20|videoBound, // system_audio_lock=0, system_video_lock=0, marker=1, video_bound
+		0x7f,            // packet_rate_restriction_flag=0, reserved=0x7f
 	)
 	if e.VideoType != 0 {
 		e.muxBuf = append(e.muxBuf, videoStreamID, 0xe0, 0x20)
@@ -252,15 +252,13 @@ func (e *Encoder) packetize(ts uint32) []*rtp.Packet {
 		data = data[n:]
 
 		e.packetized = append(e.packetized, &rtp.Packet{
-			Header: rtp.Header{
-				Version:        2,
-				PayloadType:    pt,
-				SequenceNumber: e.seq,
-				Timestamp:      ts,
-				SSRC:           e.SSRC,
-				Marker:         len(data) == 0,
-			},
-			Payload: chunk,
+			Version:        2,
+			PayloadType:    pt,
+			SequenceNumber: e.seq,
+			Timestamp:      ts,
+			SSRC:           e.SSRC,
+			Marker:         len(data) == 0,
+			Payload:        chunk,
 		})
 		e.seq++
 	}

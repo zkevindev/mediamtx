@@ -482,7 +482,7 @@ func (s *gbSender) streamLoop() error {
 		d := &h264.DTSExtractor{}
 		d.Initialize()
 		extractDTS = d.Extract
-		sps, pps := s.selection.videoH264.SafeParams()
+		sps, pps := s.selection.videoH264.SPS, s.selection.videoH264.PPS
 		r.OnData(s.selection.videoMedia, s.selection.videoH264, func(u *unit.Unit) error {
 			if u.NilPayload() {
 				return nil
@@ -514,7 +514,7 @@ func (s *gbSender) streamLoop() error {
 		d := &h265.DTSExtractor{}
 		d.Initialize()
 		extractDTS = d.Extract
-		vps, sps, pps := s.selection.videoH265.SafeParams()
+		vps, sps, pps := s.selection.videoH265.VPS, s.selection.videoH265.SPS, s.selection.videoH265.PPS
 		r.OnData(s.selection.videoMedia, s.selection.videoH265, func(u *unit.Unit) error {
 			if u.NilPayload() {
 				return nil

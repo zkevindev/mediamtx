@@ -34,7 +34,7 @@ func gbValidKeyPack() []byte {
 	}
 	audio := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 
-	var pack []byte
+	pack := make([]byte, 0, 47+len(video)+9+len(audio))
 	pack = append(pack, 0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 0, 0, 3, 0xf8)
 	pack = append(pack, 0, 0, 1, 0xbc, 0, 18, 0xe0, 0xff, 0, 0, 0, 8,
 		0x1b, 0xe0, 0, 0, 0x91, 0xc0, 0, 0, 0, 0, 0, 0)
@@ -65,15 +65,13 @@ func startTestGBFeeder(t *testing.T, addr string, ssrc uint32) context.CancelFun
 		defer ticker.Stop()
 		for {
 			pkt, marshalErr := (&rtp.Packet{
-				Header: rtp.Header{
-					Version:        2,
-					PayloadType:    96,
-					SSRC:           ssrc,
-					SequenceNumber: seq,
-					Timestamp:      ts,
-					Marker:         true,
-				},
-				Payload: payload,
+				Version:        2,
+				PayloadType:    96,
+				SSRC:           ssrc,
+				SequenceNumber: seq,
+				Timestamp:      ts,
+				Marker:         true,
+				Payload:        payload,
 			}).Marshal()
 			if marshalErr == nil {
 				_, _ = conn.Write(pkt)
