@@ -17,6 +17,10 @@ func (a *API) writeGBError(ctx *gin.Context, err error) {
 		a.writeError(ctx, http.StatusConflict, err)
 		return
 	}
+	if errors.Is(err, defs.ErrGB28181SessionNotFound) {
+		a.writeError(ctx, http.StatusNotFound, err)
+		return
+	}
 	a.writeConfigWriteError(ctx, err)
 }
 
@@ -68,4 +72,70 @@ func (a *API) onGB28181List(ctx *gin.Context) {
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"code": 0, "data": items})
+}
+
+func (a *API) onGB28181SendOpen(ctx *gin.Context) {
+	var req defs.APIGB28181SendOpen
+	if err := jsonwrapper.Decode(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundConfigSize}, &req); err != nil {
+		a.writeError(ctx, http.StatusBadRequest, err)
+		return
+	}
+	item, err := a.GB28181.GB28181SendOpen(ctx.Request.Context(), req)
+	if err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, item)
+}
+
+func (a *API) onGB28181SendClose(ctx *gin.Context) {
+	var req defs.APIGB28181SendClose
+	if err := jsonwrapper.Decode(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundConfigSize}, &req); err != nil {
+		a.writeError(ctx, http.StatusBadRequest, err)
+		return
+	}
+	if err := a.GB28181.GB28181SendClose(ctx.Request.Context(), req); err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	a.writeOK(ctx)
+}
+
+func (a *API) onGB28181SendList(ctx *gin.Context) {
+	items, err := a.GB28181.GB28181SendList(ctx.Request.Context(), ctx.Query("stream"))
+	if err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+
+	items = search(items, ctx.Query("search"), func(s defs.APIGB28181SendSession) string {
+		return s.Stream
+	})
+
+	data := &defs.APIGB28181SendSessionList{
+		ItemCount: len(items),
+		Items:     items,
+	}
+	pageCount, err := paginate(&data.Items, ctx.Query("itemsPerPage"), ctx.Query("page"))
+	if err != nil {
+		a.writeError(ctx, http.StatusBadRequest, err)
+		return
+	}
+	data.PageCount = pageCount
+
+	ctx.JSON(http.StatusOK, data)
+}
+
+func (a *API) onGB28181SendGet(ctx *gin.Context) {
+	id := ctx.Param("id")
+	if id == "" {
+		a.writeError(ctx, http.StatusBadRequest, fmt.Errorf("invalid id"))
+		return
+	}
+	item, err := a.GB28181.GB28181SendGet(ctx.Request.Context(), id)
+	if err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, item)
 }

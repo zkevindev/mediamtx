@@ -162,6 +162,13 @@ components:
         - optional
         - strict
 
+    GB28181SendState:
+      type: string
+      enum:
+        - waiting
+        - streaming
+        - error
+
     MoQSessionState:
       type: string
       enum:
@@ -200,6 +207,7 @@ components:
         - srtConn
         - webRTCSession
         - moqSession
+        - gb28181Sender
         - hidden
 
     PathSourceType:
@@ -397,6 +405,119 @@ components:
           format: uint64
         transport:
           type: string
+
+    GB28181SendOpen:
+      type: object
+      properties:
+        localIP:
+          type: string
+          description: Local IP to bind. Defaults to 0.0.0.0.
+        localPort:
+          type: integer
+          format: uint64
+          description: Local port to bind. Zero selects an available port.
+        multiplex:
+          type: boolean
+          description: Share one local UDP socket across multiple senders with the same localIP and requested localPort.
+        onlyAudio:
+          type: boolean
+          description: Skip video tracks and send audio only.
+        onlyVideo:
+          type: boolean
+          description: Skip audio tracks when sending.
+        payloadType:
+          type: integer
+          format: uint64
+          description: RTP payload type, from 96 to 127. Defaults to 96.
+        remoteAddr:
+          type: string
+          description: Peer IP:port. Required for udp and tcp-active; omitted for tcp-passive.
+        ssrc:
+          type: string
+          description: Required nonzero uint32 SSRC as a decimal string.
+        stream:
+          type: string
+          description: Source path name to read from, for example gb/cam01.
+        timeout:
+          type: integer
+          format: uint64
+          description: Seconds to wait for a tcp-passive peer connection before closing. Defaults to 30.
+        transport:
+          type: string
+          description: udp (default), tcp-active (alias tcp) or tcp-passive.
+
+    GB28181SendClose:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Session ID returned by open. When empty, Stream (and optional SSRC) is used.
+        ssrc:
+          type: string
+          description: Optional SSRC filter when closing by Stream.
+        stream:
+          type: string
+          description: Source path name to close senders for when ID is omitted.
+
+    GB28181SendSession:
+      type: object
+      properties:
+        created:
+          type: string
+        id:
+          type: string
+        lastError:
+          type: string
+        localAddr:
+          type: string
+        localPort:
+          type: integer
+          format: uint64
+        multiplex:
+          type: boolean
+        onlyAudio:
+          type: boolean
+        onlyVideo:
+          type: boolean
+        outboundBytes:
+          type: integer
+          format: uint64
+        outboundFramesDiscarded:
+          type: integer
+          format: uint64
+        outboundRTPPackets:
+          type: integer
+          format: uint64
+        payloadType:
+          type: integer
+          format: uint64
+        remoteAddr:
+          type: string
+        ssrc:
+          type: string
+        state:
+          type: string
+        stream:
+          type: string
+        timeout:
+          type: integer
+          format: uint64
+        transport:
+          type: string
+
+    GB28181SendSessionList:
+      type: object
+      properties:
+        itemCount:
+          type: integer
+          format: int64
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/GB28181SendSession"
+        pageCount:
+          type: integer
+          format: int64
 
     SharedListener:
       type: object
@@ -3493,6 +3614,135 @@ paths:
                       $ref: "#/components/schemas/GB28181Session"
         "401":
           $ref: "#/components/responses/Unauthorized"
+
+  /v3/gb28181/send/open:
+    post:
+      operationId: gb28181SendOpen
+      tags: [GB28181]
+      summary: Start a temporary PS/RTP sender for GB28181 cascade or talk.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/GB28181SendOpen"
+                - type: object
+                  required: [stream, ssrc]
+            example:
+              stream: gb/cam01
+              transport: udp
+              remoteAddr: 192.0.2.20:30000
+              localPort: 0
+              ssrc: "0100000001"
+      responses:
+        "200":
+          description: Active or listening temporary sender session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GB28181SendSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/send/close:
+    post:
+      operationId: gb28181SendClose
+      tags: [GB28181]
+      summary: Stop one or more temporary PS/RTP sender sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GB28181SendClose"
+      responses:
+        "200":
+          description: Sender session closed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OK"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/send/list:
+    get:
+      operationId: gb28181SendList
+      tags: [GB28181]
+      summary: List active temporary PS/RTP sender sessions.
+      parameters:
+        - name: stream
+          in: query
+          description: filter by exact stream path.
+          schema:
+            type: string
+        - name: search
+          in: query
+          description: filter by stream path substring.
+          schema:
+            type: string
+        - name: page
+          in: query
+          description: page number.
+          schema:
+            type: integer
+            default: 0
+        - name: itemsPerPage
+          in: query
+          description: items per page.
+          schema:
+            type: integer
+            default: 100
+      responses:
+        "200":
+          description: Paginated sender sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GB28181SendSessionList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v3/gb28181/send/get/{id}:
+    get:
+      operationId: gb28181SendGet
+      tags: [GB28181]
+      summary: Get one temporary PS/RTP sender session by ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Sender session details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GB28181SendSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
 
   /v3/stats:
     get:

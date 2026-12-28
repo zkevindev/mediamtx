@@ -119,6 +119,10 @@ func (a *API) Initialize() error {
 		group.POST("/gb28181/close", a.onGB28181Close)
 		group.GET("/gb28181/list", a.onGB28181List)
 		group.GET("/gb28181/get/*name", a.onGB28181Get)
+		group.POST("/gb28181/send/open", a.onGB28181SendOpen)
+		group.POST("/gb28181/send/close", a.onGB28181SendClose)
+		group.GET("/gb28181/send/list", a.onGB28181SendList)
+		group.GET("/gb28181/send/get/:id", a.onGB28181SendGet)
 	}
 	group.GET("/stats", func(ctx *gin.Context) {
 		paths, err := a.PathManager.APIPathsList()

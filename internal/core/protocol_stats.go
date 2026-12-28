@@ -3,7 +3,7 @@ package core
 import "github.com/bluenviron/mediamtx/internal/protocolstats"
 
 func (p *Core) protocolServers() protocolstats.Servers {
-	s := protocolstats.Servers{Registry: &p.stats, Paths: p.pathManager}
+	s := protocolstats.Servers{Registry: &p.stats, Paths: p.pathManager, GB28181: p.pathManager}
 	if p.rtmpServer != nil {
 		s.RTMP = p.rtmpServer
 	}

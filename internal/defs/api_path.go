@@ -70,6 +70,7 @@ const (
 	APIPathReaderTypeSRTConn       APIPathReaderType = "srtConn"
 	APIPathReaderTypeWebRTCSession APIPathReaderType = "webRTCSession"
 	APIPathReaderTypeMoQSession    APIPathReaderType = "moqSession"
+	APIPathReaderTypeGB28181Sender APIPathReaderType = "gb28181Sender"
 	APIPathReaderTypeHidden        APIPathReaderType = "hidden"
 )
 
