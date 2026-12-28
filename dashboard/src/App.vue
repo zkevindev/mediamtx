@@ -13,7 +13,7 @@ import {
   Activity,
   ArrowDownLeft,
   ArrowUpRight,
-  Cable,
+  Cctv,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -61,12 +61,14 @@ import Trend from "./Trend.vue";
 import Player from "./Player.vue";
 
 const ConfigPanel = defineAsyncComponent(() => import("./ConfigPanel.vue"));
+const GBPanel = defineAsyncComponent(() => import("./GBPanel.vue"));
 const configPanel = ref<InstanceType<typeof ConfigPanel>>();
 const nav = [
   { id: "overview", label: "概览", title: "系统概览", icon: LayoutDashboard },
   { id: "streams", label: "直播流", title: "直播流", icon: ListVideo },
+  { id: "gb28181", label: "国标收流", title: "国标收流", icon: Cctv },
   { id: "preview", label: "直播预览", title: "直播预览", icon: Grid2x2 },
-  { id: "connections", label: "连接管理", title: "连接管理", icon: Cable },
+  { id: "connections", label: "连接管理", title: "连接管理", icon: Network },
   { id: "config", label: "配置管理", title: "配置管理", icon: Settings2 },
 ];
 const hash = ref(location.hash.slice(1));
@@ -80,6 +82,7 @@ const chosen = ref("");
 const size = computed(() => (page.value.id === "preview" ? tiles.value : 10));
 const dashboard = shallowRef<Status>();
 const canKick = ref(false);
+const canManageGB = ref(false);
 const now = ref(Date.now());
 const last = computed(() => dashboard.value?.history.at(-1));
 const busy = ref(false);
@@ -93,6 +96,11 @@ let timer: number;
 let clock: number;
 let toastTimer: number;
 let pending: AbortController | undefined;
+let refreshQueued = false;
+function refreshSessions() {
+  if (busy.value) refreshQueued = true;
+  else void refresh();
+}
 async function refresh() {
   if (busy.value) return;
   busy.value = true;
@@ -112,6 +120,8 @@ async function refresh() {
     if (!res.ok) throw new Error(String(res.status));
     const data: Status = await res.json();
     canKick.value = res.headers.get("X-MediaMTX-Can-Kick") === "1";
+    canManageGB.value =
+      res.headers.get("X-MediaMTX-Can-Manage-GB28181") === "1";
     measureRates(dashboard.value, data);
     dashboard.value = data;
     now.value = Date.now();
@@ -121,6 +131,10 @@ async function refresh() {
   } finally {
     window.clearTimeout(timeout);
     busy.value = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refresh();
+    }
   }
 }
 function hashChanged() {
@@ -150,6 +164,7 @@ onUnmounted(() => {
   window.clearInterval(timer);
   window.clearInterval(clock);
   window.clearTimeout(toastTimer);
+  refreshQueued = false;
   pending?.abort();
   window.removeEventListener("hashchange", hashChanged);
 });
@@ -389,6 +404,16 @@ async function copy(value: string) {
         v-if="dashboard && page.id === 'config'"
         ref="configPanel"
         :dark="dark"
+      />
+      <GBPanel
+        v-else-if="dashboard && page.id === 'gb28181'"
+        :status="dashboard"
+        :admin="canManageGB"
+        :now="now"
+        @refresh="refreshSessions"
+        @links="links"
+        @copy="copy"
+        @preview="openPreview"
       />
       <template v-else-if="dashboard && last">
         <template v-if="home">
@@ -785,7 +810,7 @@ async function copy(value: string) {
             </table>
           </div>
           <div class="empty" v-else>
-            <Cable /><b
+            <Network /><b
               >暂无{{ search || filter !== "全部" ? "匹配的" : "" }}连接</b
             >
           </div>
