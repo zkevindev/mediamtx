@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"runtime/metrics"
 	"slices"
@@ -20,30 +22,32 @@ type point struct {
 }
 
 type snapshot struct {
-	Stats      protocolstats.Snapshot `json:"stats"`
-	Version    string                 `json:"version"`
-	Started    time.Time              `json:"started"`
-	Endpoints  map[string]string      `json:"endpoints"`
-	CPU        *float64               `json:"cpu"`
-	Heap       uint64                 `json:"heap"`
-	Goroutines int                    `json:"goroutines"`
-	Paths      []defs.APIPath         `json:"paths"`
-	History    []point                `json:"history"`
+	GB28181    []defs.APIGB28181Session `json:"gb28181"`
+	Stats      protocolstats.Snapshot   `json:"stats"`
+	Version    string                   `json:"version"`
+	Started    time.Time                `json:"started"`
+	Endpoints  map[string]string        `json:"endpoints"`
+	CPU        *float64                 `json:"cpu"`
+	Heap       uint64                   `json:"heap"`
+	Goroutines int                      `json:"goroutines"`
+	Paths      []defs.APIPath           `json:"paths"`
+	History    []point                  `json:"history"`
 }
 
 type sampler struct {
 	mu     sync.Mutex
+	dirty  bool
 	last   time.Time
 	cpu    float64
 	latest *snapshot
 }
 
 // Sample only while the dashboard is being viewed. Share samples across tabs.
-func (m *sampler) snapshot(s *Server) (*snapshot, error) {
+func (m *sampler) snapshot(ctx context.Context, s *Server) (*snapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if time.Since(m.last) < time.Second {
+	if !m.dirty && time.Since(m.last) < time.Second {
 		return m.latest, nil
 	}
 	list, err := s.PathManager.APIPathsList()
@@ -58,6 +62,14 @@ func (m *sampler) snapshot(s *Server) (*snapshot, error) {
 		Version: s.Version, Started: s.Started, Endpoints: s.endpoints,
 		Heap: samples[0].Value.Uint64(), Goroutines: runtime.NumGoroutine(),
 		Paths: list.Items, Stats: s.Protocols.Snapshot(list.Items),
+	}
+	if s.GB28181 != nil {
+		data.GB28181, err = s.GB28181.GB28181List(ctx, "")
+		// A receiver can disconnect before its next expiry tick. Keep the
+		// rest of the dashboard available while the session list settles.
+		if err != nil && !errors.Is(err, defs.ErrGB28181Conflict) {
+			return nil, err
+		}
 	}
 	cpu := cpuSeconds()
 	elapsed := now.Sub(m.last)
@@ -76,6 +88,7 @@ func (m *sampler) snapshot(s *Server) (*snapshot, error) {
 	}
 	data.History = append(data.History, measure(previous, data.Paths, now, elapsed))
 	m.cpu, m.last, m.latest = cpu, now, data
+	m.dirty = false
 	return data, nil
 }
 

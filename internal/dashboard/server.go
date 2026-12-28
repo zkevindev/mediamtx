@@ -38,6 +38,7 @@ type pathManager interface {
 // Server exposes monitoring, configuration and playback handlers.
 type Server struct {
 	Protocols   protocolstats.Servers
+	GB28181     defs.APIGB28181Manager
 	Editor      *Editor
 	Conf        *conf.Conf
 	Started     time.Time
@@ -176,12 +177,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	admin := false
-	adminRoute := r.URL.Path == "/status" || r.URL.Path == "/config" || r.URL.Path == "/kick"
+	gbRoute := r.URL.Path == "/gb28181/open" || r.URL.Path == "/gb28181/close"
+	adminRoute := r.URL.Path == "/status" || r.URL.Path == "/config" || r.URL.Path == "/kick" || gbRoute
 	if adminRoute && (creds.User != "" || creds.Token != "") {
 		_, err := s.AuthManager.Authenticate(&auth.Request{
 			Action: conf.AuthActionDashboardConfig, Credentials: creds, IP: net.ParseIP(host), UserAgent: r.UserAgent(),
 		})
 		admin = err == nil
+	}
+	if gbRoute && s.GB28181 != nil {
+		s.serveGB28181(w, r, admin)
+		return
 	}
 	if r.URL.Path == "/config" && s.Editor != nil {
 		s.Editor.serve(w, r, admin)
@@ -212,8 +218,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/status" {
 		if admin {
 			w.Header().Set("X-MediaMTX-Can-Kick", "1")
+			if s.GB28181 != nil {
+				w.Header().Set("X-MediaMTX-Can-Manage-GB28181", "1")
+			}
 		}
-		data, err := s.stats.snapshot(s)
+		data, err := s.stats.snapshot(r.Context(), s)
 		if err != nil {
 			http.Error(w, "status unavailable", http.StatusServiceUnavailable)
 			return

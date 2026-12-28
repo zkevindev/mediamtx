@@ -1,3 +1,17 @@
+export type GBSession = {
+  id: string;
+  stream: string;
+  created: string;
+  localAddr: string;
+  remoteAddr: string;
+  port: number;
+  ssrc: string;
+  transport: "udp" | "tcp-passive" | "tcp-active";
+  multiplex: boolean;
+  timeout: number;
+  listening: boolean;
+  online: boolean;
+};
 export type GB = {
   ssrc: number | null;
   localAddr: string;
@@ -102,6 +116,7 @@ export type Point = {
   readers: number;
 };
 export type Status = {
+  gb28181: GBSession[] | null;
   stats: ProtocolStats;
   version: string;
   started: string;

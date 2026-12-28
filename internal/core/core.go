@@ -1124,6 +1124,7 @@ func (p *Core) createResources(initial bool) error {
 	if p.conf.Dashboard && p.dashboard == nil {
 		i := &dashboard.Server{
 			Protocols:   p.protocolServers(),
+			GB28181:     p.pathManager,
 			Editor:      p.editor,
 			Conf:        p.conf,
 			Version:     string(version),

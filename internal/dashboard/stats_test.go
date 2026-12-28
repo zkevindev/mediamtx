@@ -41,26 +41,26 @@ func (m *testPathManager) APIPathsList() (*defs.APIPathList, error) {
 func TestSampler(t *testing.T) {
 	pm := &testPathManager{}
 	s := &Server{PathManager: pm}
-	first, err := s.stats.snapshot(s)
+	first, err := s.stats.snapshot(t.Context(), s)
 	require.NoError(t, err)
 	require.Nil(t, first.CPU)
 	require.Len(t, first.History, 1)
-	second, err := s.stats.snapshot(s)
+	second, err := s.stats.snapshot(t.Context(), s)
 	require.NoError(t, err)
 	require.Same(t, first, second)
 
 	s.stats.last = time.Now().Add(-3 * time.Second)
-	next, err := s.stats.snapshot(s)
+	next, err := s.stats.snapshot(t.Context(), s)
 	require.NoError(t, err)
 	require.Len(t, next.History, 2)
 	require.Len(t, first.History, 1)
 
 	s.stats.last = time.Now().Add(-time.Minute)
 	pm.err = errors.New("unavailable")
-	_, err = s.stats.snapshot(s)
+	_, err = s.stats.snapshot(t.Context(), s)
 	require.ErrorIs(t, err, pm.err)
 	pm.err = nil
-	restarted, err := s.stats.snapshot(s)
+	restarted, err := s.stats.snapshot(t.Context(), s)
 	require.NoError(t, err)
 	require.Nil(t, restarted.CPU)
 	require.Len(t, restarted.History, 1)

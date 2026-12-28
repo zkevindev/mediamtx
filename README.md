@@ -158,7 +158,8 @@ For persistent settings, set `dashboard: true` in [mediamtx.yml](mediamtx.yml). 
 - **Protocol statistics** breaks down active publishers, readers, forwards, sampled bitrates, codecs and HEVC framing. Expand the HTTP output and configuration sections for totals since startup. GB28181 listener counters appear once per shared socket.
 - **Streams** lets you search paths, inspect codecs, video frame rates and bitrates, and copy playback URLs. URLs use the browser hostname and configured listener ports. Adjust them for proxies or port mappings.
 - **Preview** plays one or four available streams with HTTP-FLV, HTTP-fMP4, WebRTC or HLS. Enable the desired protocols in MediaMTX. Browser codec support varies. Previews count as readers.
-- **Connections** shows active media sessions, their peers, duration, traffic and available quality counters. An authenticated user with both `api` and `dashboardConfig` can disconnect a supported session after confirmation. A GB28181 route is controlled by its signaling platform. For programmatic access, see [Control API](docs/2-features/20-control-api.md) and [metrics](docs/2-features/21-metrics.md).
+- **GB28181** ([国标收流](http://127.0.0.1:8088/#gb28181)) lists dynamic sessions and static paths, including receivers waiting for media. Inspect RTP statistics, copy the port, SSRC, SDP example and playback URLs, or preview an online stream. Administrators with both `api` and `dashboardConfig` can [open and close temporary receivers](docs/3-publish/23-gb28181.md#manage-receivers-in-the-dashboard) even when the Control API and configuration editing are disabled.
+- **Connections** shows active media sessions, their peers, duration, traffic and available quality counters. An authenticated user with both `api` and `dashboardConfig` can disconnect a supported session after confirmation. Use **国标收流** to close a dynamic GB28181 receiver. For programmatic access, see [Control API](docs/2-features/20-control-api.md) and [metrics](docs/2-features/21-metrics.md).
 - **Configuration** (`配置管理`) shows the active YAML file and the effective running configuration. Editing is disabled by default.
 
 Access requires the `api` permission. Preview additionally requires `read` on the selected path. The default configuration grants anonymous API access from loopback. Before sharing the dashboard or putting it behind a local reverse proxy, remove that anonymous grant and restrict access to trusted users. The dashboard uses the direct peer address for authentication. For HTTPS, set `dashboardEncryption: true`, `dashboardServerCert` and `dashboardServerKey`.
@@ -223,7 +224,7 @@ git diff --cached --stat
 go generate ./...
 go test ./internal/servers/httpflv ./internal/servers/httpfmp4 ./internal/conf ./internal/auth
 go test ./internal/dashboard ./internal/protocols/rtmp ./internal/servers/rtmp ./internal/forward/rtmp
-go test ./internal/core -run '^Test(HTTPFLV|HTTPFMP4|HEVCLegacy|Dashboard|DashboardConfig)$'
+go test ./internal/core -run '^Test(HTTPFLV|HTTPFMP4|HEVCLegacy|Dashboard|DashboardConfig|DashboardGB28181)$'
 go run ./internal/apidocsgen --check
 git commit --no-edit
 git push origin main
