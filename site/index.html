@@ -4,9 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MediaMTX Fusion · 多协议流媒体服务器与中文控制台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 38 34'%3E%3Cpath d='M3 4L16 11.5V22.5L3 30Z' fill='%231496a6'/%3E%3Cpath d='M15 1L37 17L15 33V23L24 17L15 11Z' fill='%230e283d'/%3E%3Cpath d='M6 7L23 17L15 23Z' fill='%2328caae'/%3E%3C/svg%3E"
+    />
     <meta
       name="description"
-      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 HEVC 转推、中文控制台、配置热加载和 Prometheus 监控。"
+      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过动态收流 API 分配端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 HEVC 转推、中文控制台、配置热加载和 Prometheus 监控。"
     />
     <style>
       :root {
@@ -554,9 +558,48 @@
       .more .inline {
         gap: 20px;
       }
+      #gb28181-api,
       #ops {
         border-top: 1px solid var(--line);
         padding-top: 20px;
+      }
+      #gb28181-api .ops {
+        grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+      }
+      #gb28181-api .console {
+        min-height: 224px;
+      }
+      #gb28181-api .copy {
+        color: var(--foam);
+      }
+      #gb28181-api .link {
+        white-space: nowrap;
+      }
+      #gb28181-api pre {
+        padding-bottom: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .gb-result {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 26px;
+        margin: 14px 0;
+      }
+      .gb-result dt {
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .gb-result dd {
+        font: 600 19px/1.6 var(--mono);
+        color: var(--teal);
+        margin: 0;
+      }
+      #gb28181-api details {
+        margin-top: 18px;
+      }
+      #gb28181-api p code {
+        overflow-wrap: anywhere;
       }
       #ops .choice {
         margin-top: 16px;
@@ -620,6 +663,16 @@
         filter: saturate(0.7);
       }
       @media (max-width: 760px) {
+        nav a[href="#integrate"] {
+          display: none;
+        }
+        #gb28181-api .ops {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 8px;
+        }
+        #gb28181-api .console {
+          min-height: 0;
+        }
         .choice {
           display: flex;
           gap: 2px;
@@ -687,8 +740,9 @@
         >MediaMTX Fusion</a
       >
       <nav>
-        <a href="#routes">接入与播放</a><a href="#integrate">转推与 API</a
-        ><a href="#ops">中文控制台</a><a href="#start">快速开始</a
+        <a href="#routes">接入与播放</a><a href="#integrate">转推与监控</a
+        ><a href="#gb28181-api">国标收流 API</a><a href="#ops">中文控制台</a
+        ><a href="#start">快速开始</a
         ><a class="inline" href="https://github.com/zkevindev/mediamtx-fusion"
           >GitHub <span aria-hidden="true">↗</span></a
         >
@@ -917,7 +971,9 @@
         <div class="ingest" id="gb" hidden>
           <p>
             通过 UDP 或 TCP 接收 PS/RTP，按 SSRC 分流并转封装。信令由外部 SIP
-            服务处理。
+            服务处理。按需点播时，可用
+            <a class="link" href="#gb28181-api">动态收流 API ↓</a>
+            申请端口和 SSRC。
           </p>
           <details>
             <summary>查看单端口双路接入配置和 SIP 示例</summary>
@@ -1002,6 +1058,186 @@ paths:
             >
           </div>
         </article>
+      </section>
+      <section id="gb28181-api">
+        <div class="bar">
+          <h2>GB/T 28181 动态收流 API</h2>
+          <a
+            class="link"
+            href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api"
+            >参数与返回值 ↗</a
+          >
+        </div>
+        <p class="intro">
+          外部 SIP 平台在发送 INVITE 前申请端口和
+          SSRC，点播结束后释放会话，无需改写配置文件。
+        </p>
+        <div class="choice" role="group" aria-label="国标收流步骤">
+          <button aria-pressed="true" aria-controls="gb-open">申请收流</button>
+          <button aria-pressed="false" aria-controls="gb-query">
+            查询状态
+          </button>
+          <button aria-pressed="false" aria-controls="gb-close">
+            关闭会话
+          </button>
+        </div>
+        <div class="ops" id="gb-open">
+          <div class="op-text">
+            <h3>为 live/bridge 分配 UDP 端口</h3>
+            <p>
+              将 <code>port</code> 设为 0，让服务器选取可用端口。省略
+              <code>ssrc</code> 时，服务器生成十位 SSRC。以下为示例返回值。
+            </p>
+            <dl class="gb-result">
+              <div>
+                <dt>data.port</dt>
+                <dd>30012</dd>
+              </div>
+              <div>
+                <dt>data.ssrc</dt>
+                <dd>0100000001</dd>
+              </div>
+            </dl>
+            <p>
+              将实际端口写入 SDP 的 <code>m=video</code> 行，将 SSRC 写入
+              <code>y=</code> 行，保留前导零。
+            </p>
+          </div>
+          <div class="console">
+            <div class="bar">
+              <code>POST /v3/gb28181/open</code>
+              <button
+                class="copy"
+                data-target="gb-open-cmd"
+                aria-label="复制申请收流命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="gb-open-cmd">base=http://127.0.0.1:9997/v3/gb28181
+result=$(curl -fsS "$base/open" --json '{
+  "stream": "live/bridge",
+  "ip": "127.0.0.1", "port": 0,
+  "transport": "udp", "multiplex": true,
+  "timeout": 120
+}')
+echo "$result" | jq .data</code></pre>
+          </div>
+        </div>
+        <div class="ops" id="gb-query" hidden>
+          <div class="op-text">
+            <h3>确认设备是否已经推流</h3>
+            <p>
+              用 <code>get</code> 查询指定流，或用
+              <code>list</code> 列出所有临时会话。下面是等待设备推流时的状态。
+            </p>
+            <dl class="gb-result">
+              <div>
+                <dt>data.listening</dt>
+                <dd>true</dd>
+              </div>
+              <div>
+                <dt>data.online</dt>
+                <dd>false</dd>
+              </div>
+            </dl>
+            <p>
+              此时 UDP 端口已绑定。等 <code>online</code> 变为
+              <code>true</code> 后，即可<a class="link" href="#routes"
+                >选择播放协议 ↑</a
+              >
+              预览 <code>live/bridge</code>。
+            </p>
+          </div>
+          <div class="console">
+            <div class="bar">
+              <code
+                >GET /v3/gb28181/get/{stream}<br />GET /v3/gb28181/list</code
+              >
+              <button
+                class="copy"
+                data-target="gb-query-cmd"
+                aria-label="复制查询命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="gb-query-cmd">base=http://127.0.0.1:9997/v3/gb28181
+
+curl -fsS "$base/get/live/bridge" | jq .data
+
+curl -fsS "$base/list" | jq .data</code></pre>
+          </div>
+        </div>
+        <div class="ops" id="gb-close" hidden>
+          <div class="op-text">
+            <h3>只关闭本次点播的会话</h3>
+            <p>
+              在申请收流的终端中，从 <code>result</code> 提取流名和会话
+              ID。即使同名流已重新开启，旧 ID 也不会关闭新会话。
+            </p>
+            <dl class="gb-result">
+              <div>
+                <dt>关闭成功</dt>
+                <dd>{"code": 0}</dd>
+              </div>
+              <div>
+                <dt>会话 ID 不匹配</dt>
+                <dd>HTTP 409</dd>
+              </div>
+            </dl>
+            <p>
+              同一端口上的其他流继续收流。最后一路关闭后，服务器释放共享端口。
+            </p>
+          </div>
+          <div class="console">
+            <div class="bar">
+              <code>POST /v3/gb28181/close</code>
+              <button
+                class="copy"
+                data-target="gb-close-cmd"
+                aria-label="复制关闭会话命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="gb-close-cmd">echo "$result" |
+  jq -c '.data | {stream, id}' |
+  curl -fsS "$base/close" --json @-</code></pre>
+          </div>
+        </div>
+        <details>
+          <summary>本机联调、端口复用与超时设置</summary>
+          <p>
+            在 mediamtx.yml 中设置 <code>api: true</code> 和
+            <code>apiAddress: 127.0.0.1:9997</code>，启动服务。确认
+            <code>live/bridge</code> 未被占用，使用 curl 7.82+ 和 jq
+            在同一终端依次运行上述命令。
+          </p>
+          <p>
+            示例仅在本机收流。接入远程摄像头时，将请求中的 <code>ip</code>
+            改为设备可达的本机网卡地址，并在 SDP
+            中告知设备。仅向受信的信令服务授予
+            <code>api</code> 权限，可用
+            <a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/gb28181"
+              >SIP 示例服务 ↗</a
+            >
+            联调。
+          </p>
+          <p>
+            UDP 和被动 TCP 支持按 SSRC 复用端口。各路使用相同的
+            IP、传输方式和请求端口，开启
+            <code>multiplex</code> 并使用不同的 SSRC。主动 TCP 需指定
+            <code>remoteAddr</code>。可用
+            <code>gb28181PortRange</code> 限制自动分配范围。
+          </p>
+          <p>
+            示例中连续 120 秒未收到匹配的 RTP 包，会话将自动释放。将
+            <code>timeout</code> 设为 0 可关闭空闲回收。
+          </p>
+        </details>
       </section>
       <section id="ops">
         <div class="bar">
