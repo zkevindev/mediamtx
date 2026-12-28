@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -105,11 +106,12 @@ func (s *Source) Run(params defs.StaticSourceRunParams) (result error) {
 
 	done := make(chan error)
 	go func() {
-		if params.Conf != nil && params.Conf.GB28181Multiplex {
+		switch {
+		case params.Conf != nil && params.Conf.GB28181Multiplex:
 			done <- s.runShared(params.Context, u)
-		} else if u.TCP {
+		case u.TCP:
 			done <- s.runTCP(params.Context, u)
-		} else {
+		default:
 			done <- s.runUDP(params.Context, u)
 		}
 	}()
@@ -158,8 +160,9 @@ func (s *Source) runUDP(ctx context.Context, u *gb28181.URL) error {
 	if err != nil {
 		return err
 	}
-	defer l.Close()
-	stop := context.AfterFunc(ctx, func() { l.Close() })
+	closeListener := sync.OnceFunc(func() { _ = l.Close() })
+	defer closeListener()
+	stop := context.AfterFunc(ctx, closeListener)
 	defer stop()
 	addr := l.LocalAddr().String()
 	s.bound(&defs.APIStaticSourceTypeSpecificGB28181{LocalAddr: addr, Transport: "udp", SSRC: u.SSRC})
@@ -172,7 +175,9 @@ func (s *Source) runUDP(ctx context.Context, u *gb28181.URL) error {
 			return err
 		}
 		// Keep the port bound while waiting for a new session.
-		l.SetReadDeadline(time.Time{})
+		if err = l.SetReadDeadline(time.Time{}); err != nil {
+			return err
+		}
 	}
 }
 
@@ -208,9 +213,9 @@ func (s *Source) runTCP(ctx context.Context, u *gb28181.URL) error {
 	s.Log(logger.Info, "listening on %s (TCP)", addr)
 
 	for {
-		conn, err := l.Accept()
-		if err != nil {
-			return err
+		conn, acceptErr := l.Accept()
+		if acceptErr != nil {
+			return acceptErr
 		}
 		if u.Source != nil && !conn.RemoteAddr().(*net.TCPAddr).IP.Equal(u.Source) {
 			conn.Close()

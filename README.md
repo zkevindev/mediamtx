@@ -73,12 +73,12 @@ httpFLV: true
 httpFLVHEVCMode: legacy
 ```
 
-| Setting | Mode | Behavior |
-| --- | --- | --- |
-| `rtmpHEVCMode` | `auto` (default) | Use Enhanced RTMP if the player advertises `hvc1`. Without a FourCC list, prefer H.264 if available, otherwise use CodecID 12 for HEVC. An explicit list without `hvc1` excludes HEVC. |
-| `rtmpHEVCMode` | `legacy` | Force CodecID 12 when HEVC is present. Select a single HEVC track and at most one legacy-compatible audio track. |
-| `rtmpHEVCMode` | `enhanced` | Send HEVC as `hvc1` even if the client omits it from its capabilities. |
-| `httpFLVHEVCMode` | `legacy` (default) or `enhanced` | Send HEVC as CodecID 12 or `hvc1` respectively. Applies to the dedicated listener, unified HTTP route and dashboard preview. |
+| Setting           | Mode                             | Behavior                                                                                                                                                                               |
+| ----------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rtmpHEVCMode`    | `auto` (default)                 | Use Enhanced RTMP if the player advertises `hvc1`. Without a FourCC list, prefer H.264 if available, otherwise use CodecID 12 for HEVC. An explicit list without `hvc1` excludes HEVC. |
+| `rtmpHEVCMode`    | `legacy`                         | Force CodecID 12 when HEVC is present. Select a single HEVC track and at most one legacy-compatible audio track.                                                                       |
+| `rtmpHEVCMode`    | `enhanced`                       | Send HEVC as `hvc1` even if the client omits it from its capabilities.                                                                                                                 |
+| `httpFLVHEVCMode` | `legacy` (default) or `enhanced` | Send HEVC as CodecID 12 or `hvc1` respectively. Applies to the dedicated listener, unified HTTP route and dashboard preview.                                                           |
 
 For clients that specifically require CodecID 12, set both modes to `legacy`. Players must support the chosen framing and HEVC profile. Some FFmpeg builds support only Enhanced FLV for HEVC. The dashboard checks browser HEVC playback support before starting an HEVC-only video preview. In **配置管理 → 协议设置**, change either mode and reconnect the player. Mode-only changes apply to new sessions and keep current publishers and readers connected.
 
@@ -189,12 +189,12 @@ authInternalUsers:
 
 Both `api` and `dashboardConfig` are required for writes. Internal authentication requires a named user with a password. Remove overlapping anonymous `api` grants so the browser prompts for credentials. External authentication must explicitly allow the new action. The dashboard does not require the Control API listener.
 
-| Action | Effect |
-| --- | --- |
-| 校验 | Checks the draft with the server's configuration loader, including environment overrides. No listeners change. |
-| 仅应用 | Reloads the complete draft in memory. Restarting or reloading from disk replaces temporary changes. |
-| 保存并应用 | Reloads and atomically replaces the file. The server checks for stale versions and attempts to roll back on reload or write failure. |
-| 备份 → 恢复配置 | Validates the selected backup, shows a diff and applies it to both disk and memory. |
+| Action          | Effect                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 校验            | Checks the draft with the server's configuration loader, including environment overrides. No listeners change.                       |
+| 仅应用          | Reloads the complete draft in memory. Restarting or reloading from disk replaces temporary changes.                                  |
+| 保存并应用      | Reloads and atomically replaces the file. The server checks for stale versions and attempts to roll back on reload or write failure. |
+| 备份 → 恢复配置 | Validates the selected backup, shows a diff and applies it to both disk and memory.                                                  |
 
 Review the diff before confirming. Applying a full file replaces temporary Control API changes. Listener and path changes can disconnect clients. Authentication changes can require a new login. Edit the dashboard's own listener and TLS settings directly on the server.
 

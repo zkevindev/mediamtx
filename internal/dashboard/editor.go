@@ -124,8 +124,8 @@ func overrides() []string {
 			continue
 		}
 		key, _, _ := strings.Cut(k, "_")
-		for i := 0; i < typ.NumField(); i++ {
-			if strings.EqualFold(typ.Field(i).Tag.Get("json"), key) {
+		for field := range typ.Fields() {
+			if strings.EqualFold(field.Tag.Get("json"), key) {
 				names = append(names, name)
 				break
 			}

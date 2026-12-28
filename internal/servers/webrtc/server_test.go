@@ -620,6 +620,7 @@ func TestServerPublish(t *testing.T) {
 	require.Equal(t, &defs.APIWebRTCSessionList{ //nolint:dupl
 		Items: []defs.APIWebRTCSession{
 			{
+				Entry:                     "direct",
 				ID:                        list.Items[0].ID,
 				Created:                   list.Items[0].Created,
 				RemoteAddr:                list.Items[0].RemoteAddr,
@@ -920,6 +921,7 @@ func TestServerRead(t *testing.T) {
 			require.Equal(t, &defs.APIWebRTCSessionList{ //nolint:dupl
 				Items: []defs.APIWebRTCSession{
 					{
+						Entry:                     "direct",
 						ID:                        list.Items[0].ID,
 						Created:                   list.Items[0].Created,
 						RemoteAddr:                list.Items[0].RemoteAddr,

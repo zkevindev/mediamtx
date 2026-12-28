@@ -12,9 +12,10 @@ import (
 )
 
 func TestConfigYAML(t *testing.T) {
-	data, err := os.ReadFile("../../mediamtx.yml")
-	require.NoError(t, err)
-	for _, source := range []string{string(data),
+	data, readErr := os.ReadFile("../../mediamtx.yml")
+	require.NoError(t, readErr)
+	for _, source := range []string{
+		string(data),
 		"# example\nusers: [{user: 管理员, pass: 'my''pw'}, {pass: \"my#pw\"}] # test\nsource: rtsp://a:secret@host\n",
 		"pass: simple\r\nrunOnInit: echo hello # comment\r\n",
 	} {
@@ -49,8 +50,8 @@ func TestConfigStorage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "custom.yml")
 	e := NewEditor(path)
 	original := []byte("logLevel: debug\n")
-	require.NoError(t, os.WriteFile(path, original, 0600))
-	for i := 0; i < 12; i++ {
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+	for i := range 12 {
 		next := []byte(fmt.Sprintf("logLevel: info # %d\n", i))
 		tmp, err := e.stage(next)
 		require.NoError(t, err)
@@ -66,14 +67,14 @@ func TestConfigStorage(t *testing.T) {
 	require.Error(t, e.commit(tmp, []byte("stale"), next, false))
 	require.NoError(t, e.commit(tmp, original, next, false))
 	require.Len(t, e.backups(), 10)
-	require.NoError(t, os.WriteFile(path, original, 0600))
+	require.NoError(t, os.WriteFile(path, original, 0o600))
 	require.False(t, e.OwnWrite())
 }
 
 func TestConfigEditorRestrictions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "custom.yml")
 	data := []byte("dashboard: true\ndashboardConfigWrite: true\nlogLevel: info\n")
-	require.NoError(t, os.WriteFile(path, data, 0600))
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 	t.Setenv("MTX_LOGLEVEL", "warn")
 	c, err := conf.LoadBytes(data, nil)
 	require.NoError(t, err)

@@ -52,15 +52,15 @@ func ParseURL(raw string) (*URL, error) {
 		value := values[0]
 		switch key {
 		case "ssrc":
-			v, err := strconv.ParseUint(value, 10, 32)
-			if err != nil {
+			v, parseErr := strconv.ParseUint(value, 10, 32)
+			if parseErr != nil {
 				return nil, fmt.Errorf("invalid GB28181 SSRC")
 			}
 			ret.SSRC = new(uint32(v))
 
 		case "pt":
-			v, err := strconv.ParseUint(value, 10, 7)
-			if err != nil || v < 96 {
+			v, parseErr := strconv.ParseUint(value, 10, 7)
+			if parseErr != nil || v < 96 {
 				return nil, fmt.Errorf("GB28181 payload type must be between 96 and 127")
 			}
 			ret.PayloadType = uint8(v)

@@ -104,10 +104,11 @@ paths:
 			}
 		case *message.Video:
 			require.Equal(t, uint8(12), m.Codec)
-			if m.PacketType == message.VideoPacketTypeConfig {
+			switch m.PacketType {
+			case message.VideoPacketTypeConfig:
 				require.Equal(t, f.SPS, m.HEVCConfig.NaluArrays[1].Nalus[0].NALUnit)
 				sequence = true
-			} else if m.PacketType == message.VideoPacketTypeAU {
+			case message.VideoPacketTypeAU:
 				require.True(t, sequence)
 				require.Equal(t, message.VideoFrameTypeKeyFrame, m.FrameType)
 				require.NotEmpty(t, m.AU)

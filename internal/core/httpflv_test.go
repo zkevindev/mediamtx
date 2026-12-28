@@ -72,23 +72,32 @@ paths:
 		}
 		res, err := client.Do(req)
 		require.NoError(t, err)
-		t.Cleanup(func() { res.Body.Close() })
+		if res.StatusCode != status {
+			res.Body.Close()
+		}
 		require.Equal(t, status, res.StatusCode)
 		return res
 	}
+	check := func(method, path string, authenticated bool, status int) http.Header {
+		t.Helper()
+		res := request(method, path, authenticated, status)
+		res.Body.Close()
+		return res.Header
+	}
 
 	const path = "live/cam.flv?example=1"
-	preflight := request(http.MethodOptions, path, false, http.StatusNoContent)
-	require.Equal(t, "https://example.com", preflight.Header.Get("Access-Control-Allow-Origin"))
-	require.Contains(t, preflight.Header.Get("Access-Control-Allow-Headers"), "Authorization")
-	unauthorized := request(http.MethodGet, path, false, http.StatusUnauthorized)
-	require.Equal(t, `Basic realm="mediamtx"`, unauthorized.Header.Get("WWW-Authenticate"))
-	request(http.MethodPost, path, true, http.StatusMethodNotAllowed)
-	request(http.MethodGet, "live/cam", true, http.StatusNotFound)
-	request(http.MethodGet, "offline.flv", true, http.StatusNotFound)
-	request(http.MethodGet, "unsupported.flv", true, http.StatusUnsupportedMediaType)
+	preflight := check(http.MethodOptions, path, false, http.StatusNoContent)
+	require.Equal(t, "https://example.com", preflight.Get("Access-Control-Allow-Origin"))
+	require.Contains(t, preflight.Get("Access-Control-Allow-Headers"), "Authorization")
+	unauthorized := check(http.MethodGet, path, false, http.StatusUnauthorized)
+	require.Equal(t, `Basic realm="mediamtx"`, unauthorized.Get("WWW-Authenticate"))
+	check(http.MethodPost, path, true, http.StatusMethodNotAllowed)
+	check(http.MethodGet, "live/cam", true, http.StatusNotFound)
+	check(http.MethodGet, "offline.flv", true, http.StatusNotFound)
+	check(http.MethodGet, "unsupported.flv", true, http.StatusUnsupportedMediaType)
 
 	res := request(http.MethodGet, path, true, http.StatusOK)
+	defer res.Body.Close()
 	require.Equal(t, "video/x-flv", res.Header.Get("Content-Type"))
 	buf := make([]byte, 14)
 	_, err := io.ReadFull(res.Body, buf)
