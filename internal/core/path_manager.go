@@ -104,14 +104,17 @@ type pathManager struct {
 	metrics            *metrics.Metrics
 	parent             pathManagerParent
 
-	ctx        context.Context
-	ctxCancel  func()
-	wg         sync.WaitGroup
-	hlsServer  *hls.Server
-	paths      map[string]*path
-	gbPool     gb28181.Pool
-	gbSessions map[string]*gbSession
-	gbTicker   *time.Ticker
+	ctx         context.Context
+	ctxCancel   func()
+	wg          sync.WaitGroup
+	hlsServer   *hls.Server
+	paths       map[string]*path
+	gbPool      gb28181.Pool
+	gbSessions  map[string]*gbSession
+	gbTicker    *time.Ticker
+	gbSendersMu sync.Mutex
+	gbSenders   map[string]*gbSender
+	gbSendPool  map[string]*sharedUDPSender
 
 	// in
 	chGB                  chan func()
@@ -141,6 +144,8 @@ func (pm *pathManager) initialize() {
 	pm.pathConfs = maps.Clone(pm.pathConfs)
 	pm.chGB = make(chan func())
 	pm.gbSessions = make(map[string]*gbSession)
+	pm.gbSenders = make(map[string]*gbSender)
+	pm.gbSendPool = make(map[string]*sharedUDPSender)
 	pm.gbTicker = time.NewTicker(time.Second)
 	pm.gbTicker.Stop()
 	pm.chReloadConf = make(chan map[string]*conf.Path)
@@ -183,6 +188,7 @@ func (pm *pathManager) close() {
 	}
 
 	pm.ctxCancel()
+	pm.closeAllGBSenders()
 	pm.wg.Wait()
 }
 

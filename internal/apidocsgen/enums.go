@@ -43,6 +43,11 @@ var enums = []struct {
 		File:         filepath.Join("internal", "conf", "encryption.go"),
 	},
 	{
+		externalName: "GB28181SendState",
+		internalName: "APIGB28181SendState",
+		File:         filepath.Join("internal", "defs", "api_gb28181.go"),
+	},
+	{
 		externalName: "MoQSessionState",
 		internalName: "APIMoQSessionState",
 		File:         filepath.Join("internal", "defs", "api_moq.go"),

@@ -1,0 +1,1030 @@
+package core
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/google/uuid"
+	"github.com/pion/rtp"
+
+	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
+	"github.com/bluenviron/mediamtx/internal/restrictnetwork"
+	"github.com/bluenviron/mediamtx/internal/stream"
+	"github.com/bluenviron/mediamtx/internal/unit"
+)
+
+const defaultGB28181SendTimeout = 30
+
+func scalePTS90k(pts, clockRate int64) int64 {
+	q := pts / clockRate
+	r := pts % clockRate
+	return q*90000 + r*90000/clockRate
+}
+
+func ensureH264Params(au [][]byte, sps, pps *[]byte) [][]byte {
+	var hasSPS, hasPPS bool
+	for _, nalu := range au {
+		if len(nalu) == 0 {
+			continue
+		}
+		switch h264.NALUType(nalu[0] & 0x1f) {
+		case h264.NALUTypeSPS:
+			hasSPS = true
+			*sps = nalu
+		case h264.NALUTypePPS:
+			hasPPS = true
+			*pps = nalu
+		}
+	}
+	if (hasSPS && hasPPS) || len(*sps) == 0 || len(*pps) == 0 {
+		return au
+	}
+	out := make([][]byte, 0, len(au)+2)
+	if !hasSPS {
+		out = append(out, *sps)
+	}
+	if !hasPPS {
+		out = append(out, *pps)
+	}
+	return append(out, au...)
+}
+
+func ensureH265Params(au [][]byte, vps, sps, pps *[]byte) [][]byte {
+	var hasVPS, hasSPS, hasPPS bool
+	for _, nalu := range au {
+		if len(nalu) < 2 {
+			continue
+		}
+		switch h265.NALUType((nalu[0] >> 1) & 0x3f) {
+		case h265.NALUType_VPS_NUT:
+			hasVPS = true
+			*vps = nalu
+		case h265.NALUType_SPS_NUT:
+			hasSPS = true
+			*sps = nalu
+		case h265.NALUType_PPS_NUT:
+			hasPPS = true
+			*pps = nalu
+		}
+	}
+	if (hasVPS && hasSPS && hasPPS) || len(*vps) == 0 || len(*sps) == 0 || len(*pps) == 0 {
+		return au
+	}
+	out := make([][]byte, 0, len(au)+3)
+	if !hasVPS {
+		out = append(out, *vps)
+	}
+	if !hasSPS {
+		out = append(out, *sps)
+	}
+	if !hasPPS {
+		out = append(out, *pps)
+	}
+	return append(out, au...)
+}
+
+type sharedUDPRouteKey struct {
+	remote string
+	ssrc   uint32
+}
+
+type sharedUDPSender struct {
+	poolKey string
+	conn    *net.UDPConn
+	routes  map[sharedUDPRouteKey]struct{}
+}
+
+type gbSenderTrackSelection struct {
+	videoMedia *description.Media
+	videoH264  *format.H264
+	videoH265  *format.H265
+	videoType  byte
+
+	audioMedia *description.Media
+	audioG711  *format.G711
+	audioAAC   *format.MPEG4Audio
+	audioType  byte
+}
+
+func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) (*gbSenderTrackSelection, error) {
+	sel := &gbSenderTrackSelection{}
+
+	if !onlyAudio {
+		var avc *format.H264
+		var hevc *format.H265
+		if media := desc.FindFormat(&avc); media != nil {
+			sel.videoMedia = media
+			sel.videoH264 = avc
+			sel.videoType = gb28181.H264
+		} else if media = desc.FindFormat(&hevc); media != nil {
+			sel.videoMedia = media
+			sel.videoH265 = hevc
+			sel.videoType = gb28181.H265
+		}
+	}
+
+	if !onlyVideo {
+		// Prefer G.711 over AAC for broad GB/T 28181 upstream platform compatibility.
+		for _, media := range desc.Medias {
+			for _, forma := range media.Formats {
+				g711, ok := forma.(*format.G711)
+				if ok && g711.ChannelCount == 1 && g711.SampleRate == 8000 {
+					sel.audioMedia = media
+					sel.audioG711 = g711
+					if g711.MULaw {
+						sel.audioType = gb28181.PCMU
+					} else {
+						sel.audioType = gb28181.PCMA
+					}
+					break
+				}
+			}
+			if sel.audioG711 != nil {
+				break
+			}
+		}
+		if sel.audioG711 == nil {
+			var aac *format.MPEG4Audio
+			if media := desc.FindFormat(&aac); media != nil && aac.Config != nil && aac.ClockRate() > 0 {
+				sel.audioMedia = media
+				sel.audioAAC = aac
+				sel.audioType = gb28181.AAC
+			}
+		}
+	}
+
+	if sel.videoType == 0 && sel.audioType == 0 {
+		return nil, fmt.Errorf("stream has no GB28181-compatible tracks")
+	}
+	return sel, nil
+}
+
+func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
+	if err := validateGBStream(req.Stream); err != nil {
+		return 0, err
+	}
+	if req.OnlyVideo && req.OnlyAudio {
+		return 0, fmt.Errorf("onlyVideo and onlyAudio cannot both be true")
+	}
+	if req.SSRC == "" {
+		return 0, fmt.Errorf("ssrc is required")
+	}
+	ssrcVal, err := strconv.ParseUint(req.SSRC, 10, 32)
+	if err != nil || ssrcVal == 0 || len(req.SSRC) > 10 {
+		return 0, fmt.Errorf("ssrc must be a nonzero decimal uint32 of at most ten digits")
+	}
+	req.SSRC = fmt.Sprintf("%010d", ssrcVal)
+
+	if req.PayloadType == 0 {
+		req.PayloadType = gb28181.DefaultPayloadType
+	} else if req.PayloadType < 96 || req.PayloadType > 127 {
+		return 0, fmt.Errorf("payloadType must be between 96 and 127")
+	}
+
+	var remoteAddr netip.AddrPort
+	switch req.Transport {
+	case "", "udp":
+		req.Transport = "udp"
+	case "tcp", "tcp-active":
+		req.Transport = "tcp-active"
+	case "tcp-passive":
+	default:
+		return 0, fmt.Errorf("transport must be udp, tcp-active or tcp-passive")
+	}
+
+	if req.Transport == "tcp-passive" {
+		if req.RemoteAddr != "" {
+			return 0, fmt.Errorf("remoteAddr is not supported for tcp-passive")
+		}
+		if req.Timeout == 0 {
+			req.Timeout = defaultGB28181SendTimeout
+		}
+	} else {
+		remote, parseErr := netip.ParseAddrPort(req.RemoteAddr)
+		if parseErr != nil || remote.Port() == 0 || remote.Addr().Zone() != "" ||
+			remote.Addr().IsUnspecified() || remote.Addr().IsMulticast() {
+			return 0, fmt.Errorf("%s requires remoteAddr with a unicast IP and nonzero port", req.Transport)
+		}
+		remoteAddr = remote
+		req.RemoteAddr = remote.String()
+	}
+
+	if req.Multiplex && req.Transport != "udp" {
+		return 0, fmt.Errorf("multiplex is only supported for udp transport")
+	}
+
+	if req.LocalIP == "" {
+		if remoteAddr.IsValid() && remoteAddr.Addr().Is6() {
+			req.LocalIP = "::"
+		} else {
+			req.LocalIP = "0.0.0.0"
+		}
+	} else {
+		ip := net.ParseIP(req.LocalIP)
+		if ip == nil || ip.IsMulticast() {
+			return 0, fmt.Errorf("invalid localIP")
+		}
+		req.LocalIP = ip.String()
+	}
+
+	return uint32(ssrcVal), nil
+}
+
+type gbSender struct {
+	pm           *pathManager
+	id           string
+	created      time.Time
+	req          defs.APIGB28181SendOpen
+	ssrc         uint32
+	writeTimeout time.Duration
+	maxPayload   int
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	path      defs.Path
+	stream    *stream.Stream
+	selection *gbSenderTrackSelection
+
+	udpConn     *net.UDPConn
+	udpShared   *sharedUDPSender
+	udpRemote   *net.UDPAddr
+	tcpConn     net.Conn
+	tcpListener net.Listener
+
+	closeTransportOnce sync.Once
+
+	mu         sync.RWMutex
+	state      defs.APIGB28181SendState
+	localAddr  string
+	localPort  uint16
+	remoteAddr string
+	lastError  string
+	reader     *stream.Reader
+
+	outboundBytes   atomic.Uint64
+	outboundPackets atomic.Uint64
+}
+
+// Log implements logger.Writer.
+func (s *gbSender) Log(level logger.Level, formatStr string, args ...any) {
+	s.pm.Log(level, "[GB28181 sender %s] "+formatStr, append([]any{s.id}, args...)...)
+}
+
+// Close implements defs.Reader.
+func (s *gbSender) Close() {
+	s.cancel()
+}
+
+// APIReaderDescribe implements defs.Reader.
+func (s *gbSender) APIReaderDescribe() *defs.APIPathReader {
+	return &defs.APIPathReader{
+		Type: defs.APIPathReaderTypeGB28181Sender,
+		ID:   s.id,
+	}
+}
+
+func (s *gbSender) snapshot() defs.APIGB28181SendSession {
+	s.mu.RLock()
+	state := s.state
+	localAddr := s.localAddr
+	localPort := s.localPort
+	remoteAddr := s.remoteAddr
+	lastError := s.lastError
+	r := s.reader
+	s.mu.RUnlock()
+
+	var discarded uint64
+	if r != nil {
+		discarded = r.OutboundFramesDiscarded()
+	}
+
+	return defs.APIGB28181SendSession{
+		ID:                      s.id,
+		Stream:                  s.req.Stream,
+		Created:                 s.created,
+		State:                   state,
+		Transport:               s.req.Transport,
+		LocalAddr:               localAddr,
+		LocalPort:               localPort,
+		Multiplex:               s.req.Multiplex,
+		RemoteAddr:              remoteAddr,
+		SSRC:                    s.req.SSRC,
+		PayloadType:             s.req.PayloadType,
+		OnlyVideo:               s.req.OnlyVideo,
+		OnlyAudio:               s.req.OnlyAudio,
+		Timeout:                 s.req.Timeout,
+		OutboundBytes:           s.outboundBytes.Load(),
+		OutboundRTPPackets:      s.outboundPackets.Load(),
+		OutboundFramesDiscarded: discarded,
+		LastError:               lastError,
+	}
+}
+
+func (s *gbSender) closeTransport() {
+	s.closeTransportOnce.Do(func() {
+		if s.udpShared != nil {
+			s.pm.releaseSharedUDPSender(s.udpShared, sharedUDPRouteKey{remote: s.req.RemoteAddr, ssrc: s.ssrc})
+			s.udpShared = nil
+		} else if s.udpConn != nil {
+			_ = s.udpConn.Close()
+		}
+		if s.tcpConn != nil {
+			_ = s.tcpConn.Close()
+		}
+		if s.tcpListener != nil {
+			_ = s.tcpListener.Close()
+		}
+	})
+}
+
+func (s *gbSender) setError(err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	s.mu.Lock()
+	s.state = defs.APIGB28181SendStateError
+	s.lastError = err.Error()
+	s.mu.Unlock()
+}
+
+func (s *gbSender) run() {
+	defer close(s.done)
+	defer func() {
+		s.pm.removeGBSender(s.id)
+		s.closeTransport()
+		if s.path != nil {
+			s.path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
+		}
+	}()
+
+	stopTransport := context.AfterFunc(s.ctx, func() {
+		s.mu.RLock()
+		l := s.tcpListener
+		tc := s.tcpConn
+		uc := s.udpConn
+		shared := s.udpShared != nil
+		s.mu.RUnlock()
+		if l != nil {
+			_ = l.Close()
+		}
+		if tc != nil {
+			_ = tc.Close()
+		}
+		if uc != nil && !shared {
+			_ = uc.Close()
+		}
+	})
+	defer stopTransport()
+
+	if s.req.Transport == "tcp-passive" {
+		if err := s.acceptPassive(); err != nil {
+			s.setError(err)
+			if !errors.Is(err, context.Canceled) {
+				s.Log(logger.Warn, "passive accept failed: %v", err)
+			}
+			return
+		}
+	}
+
+	if err := s.streamLoop(); err != nil && !errors.Is(err, context.Canceled) {
+		s.setError(err)
+		s.Log(logger.Warn, "stopped: %v", err)
+	}
+}
+
+func (s *gbSender) acceptPassive() error {
+	l := s.tcpListener
+	if tl, ok := l.(*net.TCPListener); ok && s.req.Timeout > 0 {
+		_ = tl.SetDeadline(time.Now().Add(time.Duration(s.req.Timeout) * time.Second))
+	}
+	conn, err := l.Accept()
+	_ = l.Close()
+	if err != nil {
+		if s.ctx.Err() != nil {
+			return context.Canceled
+		}
+		return err
+	}
+	s.mu.Lock()
+	s.tcpListener = nil
+	s.tcpConn = conn
+	s.remoteAddr = conn.RemoteAddr().String()
+	s.state = defs.APIGB28181SendStateStreaming
+	s.mu.Unlock()
+
+	if s.ctx.Err() != nil {
+		_ = conn.Close()
+		return context.Canceled
+	}
+	return nil
+}
+
+func (s *gbSender) streamLoop() error {
+	enc := &gb28181.Encoder{
+		SSRC:           s.ssrc,
+		PayloadType:    s.req.PayloadType,
+		MaxPayloadSize: s.maxPayload,
+		VideoType:      s.selection.videoType,
+		AudioType:      s.selection.audioType,
+	}
+
+	var (
+		extractDTS func([][]byte, int64) (int64, error)
+		started    bool
+		writeMu    sync.Mutex
+		sendErr    error
+	)
+
+	sendPackets := func(pkts []*rtp.Packet) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if sendErr != nil {
+			return sendErr
+		}
+		for _, pkt := range pkts {
+			raw, err := pkt.Marshal()
+			if err != nil {
+				sendErr = err
+				return err
+			}
+			if err = s.writePacket(raw); err != nil {
+				sendErr = err
+				return err
+			}
+		}
+		return nil
+	}
+
+	r := &stream.Reader{Parent: s}
+
+	if s.selection.videoH264 != nil {
+		d := &h264.DTSExtractor{}
+		d.Initialize()
+		extractDTS = d.Extract
+		sps, pps := s.selection.videoH264.SafeParams()
+		r.OnData(s.selection.videoMedia, s.selection.videoH264, func(u *unit.Unit) error {
+			if u.NilPayload() {
+				return nil
+			}
+			au := u.Payload.(unit.PayloadH264)
+			key := h264.IsRandomAccess(au)
+			if !started && !key {
+				return nil
+			}
+			if key {
+				au = ensureH264Params(au, &sps, &pps)
+			}
+			dts, err := extractDTS(au, u.PTS)
+			if err != nil {
+				dts = u.PTS
+			}
+			annexB, err := h264.AnnexB(au).Marshal()
+			if err != nil {
+				return err
+			}
+			started = true
+			pkts, err := enc.EncodeVideo(u.PTS, dts, annexB, key)
+			if err != nil {
+				return err
+			}
+			return sendPackets(pkts)
+		})
+	} else if s.selection.videoH265 != nil {
+		d := &h265.DTSExtractor{}
+		d.Initialize()
+		extractDTS = d.Extract
+		vps, sps, pps := s.selection.videoH265.SafeParams()
+		r.OnData(s.selection.videoMedia, s.selection.videoH265, func(u *unit.Unit) error {
+			if u.NilPayload() {
+				return nil
+			}
+			au := u.Payload.(unit.PayloadH265)
+			key := h265.IsRandomAccess(au)
+			if !started && !key {
+				return nil
+			}
+			if key {
+				au = ensureH265Params(au, &vps, &sps, &pps)
+			}
+			dts, err := extractDTS(au, u.PTS)
+			if err != nil {
+				dts = u.PTS
+			}
+			annexB, err := h264.AnnexB(au).Marshal()
+			if err != nil {
+				return err
+			}
+			started = true
+			pkts, err := enc.EncodeVideo(u.PTS, dts, annexB, key)
+			if err != nil {
+				return err
+			}
+			return sendPackets(pkts)
+		})
+	}
+
+	if s.selection.audioG711 != nil {
+		clockRate := int64(s.selection.audioG711.ClockRate())
+		r.OnData(s.selection.audioMedia, s.selection.audioG711, func(u *unit.Unit) error {
+			if u.NilPayload() || (s.selection.videoType != 0 && !started) {
+				return nil
+			}
+			payload := []byte(u.Payload.(unit.PayloadG711))
+			if len(payload) == 0 {
+				return nil
+			}
+			pts90k := scalePTS90k(u.PTS, clockRate)
+			pkts, err := enc.EncodeAudio(pts90k, payload)
+			if err != nil {
+				return err
+			}
+			return sendPackets(pkts)
+		})
+	} else if s.selection.audioAAC != nil {
+		cfg := s.selection.audioAAC.Config
+		clockRate := int64(s.selection.audioAAC.ClockRate())
+		r.OnData(s.selection.audioMedia, s.selection.audioAAC, func(u *unit.Unit) error {
+			if u.NilPayload() || (s.selection.videoType != 0 && !started) {
+				return nil
+			}
+			for i, au := range u.Payload.(unit.PayloadMPEG4Audio) {
+				adts, err := mpeg4audio.ADTSPackets{{
+					Type:          cfg.Type,
+					SampleRate:    cfg.SampleRate,
+					ChannelConfig: cfg.ChannelConfig,
+					AU:            au,
+				}}.Marshal()
+				if err != nil {
+					return err
+				}
+				pts := u.PTS + int64(i)*mpeg4audio.SamplesPerAccessUnit
+				pts90k := scalePTS90k(pts, clockRate)
+				pkts, err := enc.EncodeAudio(pts90k, adts)
+				if err != nil {
+					return err
+				}
+				if err = sendPackets(pkts); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+
+	s.stream.AddReader(r)
+	s.mu.Lock()
+	s.reader = r
+	s.mu.Unlock()
+	defer func() {
+		s.stream.RemoveReader(r)
+		s.mu.Lock()
+		s.reader = nil
+		s.mu.Unlock()
+	}()
+
+	s.Log(logger.Info, "streaming path '%s' via %s (%s -> %s, ssrc=%s)",
+		s.req.Stream, s.req.Transport, s.localAddr, s.remoteAddr, s.req.SSRC)
+
+	select {
+	case <-s.ctx.Done():
+		return context.Canceled
+	case err := <-r.Error():
+		return err
+	}
+}
+
+func (s *gbSender) writePacket(raw []byte) error {
+	if s.req.Transport == "udp" {
+		if s.writeTimeout > 0 && s.udpShared == nil {
+			_ = s.udpConn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
+		}
+		n, err := s.udpConn.WriteToUDP(raw, s.udpRemote)
+		if err != nil {
+			return err
+		}
+		s.outboundBytes.Add(uint64(n))
+		s.outboundPackets.Add(1)
+		return nil
+	}
+
+	if len(raw) > 0xffff {
+		return fmt.Errorf("RTP packet exceeds RFC 4571 limit: %d", len(raw))
+	}
+	if s.writeTimeout > 0 {
+		_ = s.tcpConn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
+	}
+	frame := make([]byte, 2+len(raw))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(raw)))
+	copy(frame[2:], raw)
+	n, err := s.tcpConn.Write(frame)
+	if err != nil {
+		return err
+	}
+	s.outboundBytes.Add(uint64(n))
+	s.outboundPackets.Add(1)
+	return nil
+}
+
+func bindSenderPort[T any](
+	ctx context.Context,
+	first, last int,
+	host string,
+	port uint16,
+	open func(addr string) (T, error),
+) (T, error) {
+	if port != 0 || first == 0 {
+		return open(net.JoinHostPort(host, strconv.Itoa(int(port))))
+	}
+	var zero T
+	count := last - first + 1
+	offset := rand.IntN(count)
+	for i := range count {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		n := first + (offset+i)%count
+		res, err := open(net.JoinHostPort(host, strconv.Itoa(n)))
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return res, err
+		}
+	}
+	return zero, fmt.Errorf("%w: GB28181 port range %d-%d exhausted", defs.ErrGB28181Conflict, first, last)
+}
+
+func (pm *pathManager) acquireSharedUDPSender(
+	ctx context.Context,
+	first, last int,
+	localIP string,
+	localPort uint16,
+	route sharedUDPRouteKey,
+) (*sharedUDPSender, error) {
+	poolKey := net.JoinHostPort(localIP, strconv.Itoa(int(localPort)))
+
+	pm.gbSendersMu.Lock()
+	if existing := pm.gbSendPool[poolKey]; existing != nil {
+		if _, dup := existing.routes[route]; dup {
+			pm.gbSendersMu.Unlock()
+			return nil, fmt.Errorf("%w: duplicate remoteAddr and SSRC on shared UDP sender", defs.ErrGB28181Conflict)
+		}
+		existing.routes[route] = struct{}{}
+		pm.gbSendersMu.Unlock()
+		return existing, nil
+	}
+	pm.gbSendersMu.Unlock()
+
+	conn, err := bindSenderPort(
+		ctx, first, last, localIP, localPort,
+		func(addr string) (*net.UDPConn, error) {
+			network, hostPort := restrictnetwork.Restrict("udp", addr)
+			laddr, resolveErr := net.ResolveUDPAddr(network, hostPort)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			return net.ListenUDP(network, laddr)
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+	}
+	if pm.udpWriteBufferSize != 0 {
+		_ = conn.SetWriteBuffer(int(pm.udpWriteBufferSize))
+	}
+
+	pm.gbSendersMu.Lock()
+	if existing := pm.gbSendPool[poolKey]; existing != nil {
+		pm.gbSendersMu.Unlock()
+		_ = conn.Close()
+		return pm.acquireSharedUDPSender(ctx, first, last, localIP, localPort, route)
+	}
+	sh := &sharedUDPSender{
+		poolKey: poolKey,
+		conn:    conn,
+		routes:  map[sharedUDPRouteKey]struct{}{route: {}},
+	}
+	pm.gbSendPool[poolKey] = sh
+	pm.gbSendersMu.Unlock()
+	return sh, nil
+}
+
+func (pm *pathManager) releaseSharedUDPSender(sh *sharedUDPSender, route sharedUDPRouteKey) {
+	pm.gbSendersMu.Lock()
+	delete(sh.routes, route)
+	var toClose *net.UDPConn
+	if len(sh.routes) == 0 && pm.gbSendPool[sh.poolKey] == sh {
+		delete(pm.gbSendPool, sh.poolKey)
+		toClose = sh.conn
+	}
+	pm.gbSendersMu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
+func (s *gbSender) openTransport(ctx context.Context, first, last int) error {
+	switch s.req.Transport {
+	case "udp":
+		remote, err := net.ResolveUDPAddr("udp", s.req.RemoteAddr)
+		if err != nil {
+			return err
+		}
+		var conn *net.UDPConn
+		if s.req.Multiplex {
+			sh, acquireErr := s.pm.acquireSharedUDPSender(
+				ctx, first, last, s.req.LocalIP, s.req.LocalPort,
+				sharedUDPRouteKey{remote: s.req.RemoteAddr, ssrc: s.ssrc},
+			)
+			if acquireErr != nil {
+				return acquireErr
+			}
+			s.udpShared = sh
+			conn = sh.conn
+		} else {
+			conn, err = bindSenderPort(
+				ctx, first, last, s.req.LocalIP, s.req.LocalPort,
+				func(addr string) (*net.UDPConn, error) {
+					network, hostPort := restrictnetwork.Restrict("udp", addr)
+					laddr, resolveErr := net.ResolveUDPAddr(network, hostPort)
+					if resolveErr != nil {
+						return nil, resolveErr
+					}
+					return net.ListenUDP(network, laddr)
+				},
+			)
+			if err != nil {
+				return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+			}
+			if s.pm.udpWriteBufferSize != 0 {
+				_ = conn.SetWriteBuffer(int(s.pm.udpWriteBufferSize))
+			}
+		}
+		local := conn.LocalAddr().(*net.UDPAddr)
+		s.udpConn = conn
+		s.udpRemote = remote
+		s.localAddr = local.String()
+		s.localPort = uint16(local.Port)
+		s.remoteAddr = remote.String()
+		s.state = defs.APIGB28181SendStateStreaming
+		return nil
+
+	case "tcp-active":
+		dialTimeout := time.Duration(s.pm.readTimeout)
+		if dialTimeout <= 0 {
+			dialTimeout = 10 * time.Second
+		}
+		conn, err := bindSenderPort(ctx, first, last, s.req.LocalIP, s.req.LocalPort, func(addr string) (net.Conn, error) {
+			network, hostPort := restrictnetwork.Restrict("tcp", addr)
+			laddr, resolveErr := net.ResolveTCPAddr(network, hostPort)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+			defer cancel()
+			return (&net.Dialer{LocalAddr: laddr}).DialContext(dialCtx, network, s.req.RemoteAddr)
+		})
+		if err != nil {
+			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+		}
+		local := conn.LocalAddr().(*net.TCPAddr)
+		s.tcpConn = conn
+		s.localAddr = local.String()
+		s.localPort = uint16(local.Port)
+		s.remoteAddr = conn.RemoteAddr().String()
+		s.state = defs.APIGB28181SendStateStreaming
+		return nil
+
+	case "tcp-passive":
+		l, err := bindSenderPort(ctx, first, last, s.req.LocalIP, s.req.LocalPort, func(addr string) (net.Listener, error) {
+			return net.Listen(restrictnetwork.Restrict("tcp", addr))
+		})
+		if err != nil {
+			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+		}
+		local := l.Addr().(*net.TCPAddr)
+		s.tcpListener = l
+		s.localAddr = local.String()
+		s.localPort = uint16(local.Port)
+		s.state = defs.APIGB28181SendStateWaiting
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported transport %q", s.req.Transport)
+	}
+}
+
+func (pm *pathManager) removeGBSender(id string) {
+	pm.gbSendersMu.Lock()
+	delete(pm.gbSenders, id)
+	pm.gbSendersMu.Unlock()
+}
+
+func (pm *pathManager) closeAllGBSenders() {
+	pm.gbSendersMu.Lock()
+	senders := make([]*gbSender, 0, len(pm.gbSenders))
+	for _, s := range pm.gbSenders {
+		senders = append(senders, s)
+	}
+	pm.gbSendersMu.Unlock()
+
+	for _, s := range senders {
+		s.Close()
+	}
+	for _, s := range senders {
+		<-s.done
+	}
+}
+
+// GB28181SendOpen starts a temporary PS/RTP sender reading from an active path.
+func (pm *pathManager) GB28181SendOpen(
+	ctx context.Context,
+	req defs.APIGB28181SendOpen,
+) (*defs.APIGB28181SendSession, error) {
+	ssrcVal, err := normalizeGBSend(&req)
+	if err != nil {
+		return nil, err
+	}
+
+	maxPayload := gb28181.DefaultMaxPayloadSize
+	if pm.udpMaxPayloadSize > 12 && pm.udpMaxPayloadSize-12 < maxPayload {
+		maxPayload = pm.udpMaxPayloadSize - 12
+	}
+
+	sCtx, cancel := context.WithCancel(pm.ctx)
+	s := &gbSender{
+		pm:           pm,
+		id:           uuid.NewString(),
+		created:      time.Now(),
+		req:          req,
+		ssrc:         ssrcVal,
+		writeTimeout: time.Duration(pm.writeTimeout),
+		maxPayload:   maxPayload,
+		ctx:          sCtx,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+	}
+
+	res, err := pm.AddReader(defs.PathAddReaderReq{
+		Author: s,
+		AccessRequest: defs.PathAccessRequest{
+			Name:     req.Stream,
+			SkipAuth: true,
+		},
+	})
+	if err != nil {
+		cancel()
+		var noStream *defs.PathNoStreamAvailableError
+		if errors.As(err, &noStream) || strings.Contains(err.Error(), "is not configured") {
+			return nil, fmt.Errorf("%w: %s", defs.ErrGB28181SessionNotFound, err.Error())
+		}
+		return nil, err
+	}
+
+	sel, err := selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
+	if err != nil {
+		cancel()
+		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
+		return nil, err
+	}
+
+	s.path = res.Path
+	s.stream = res.Stream
+	s.selection = sel
+
+	var first, last int
+	if pm.gbConfig != nil {
+		if c := pm.gbConfig(); c != nil {
+			first, last, _ = c.GB28181Ports()
+		}
+	}
+
+	if err = s.openTransport(ctx, first, last); err != nil {
+		cancel()
+		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
+		return nil, err
+	}
+
+	pm.gbSendersMu.Lock()
+	if pm.ctx.Err() != nil {
+		pm.gbSendersMu.Unlock()
+		cancel()
+		s.closeTransport()
+		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
+		return nil, context.Canceled
+	}
+	pm.gbSenders[s.id] = s
+	pm.gbSendersMu.Unlock()
+
+	snap := s.snapshot()
+	go s.run()
+	return &snap, nil
+}
+
+// GB28181SendClose stops one or more temporary PS/RTP sender sessions.
+func (pm *pathManager) GB28181SendClose(_ context.Context, req defs.APIGB28181SendClose) error {
+	if req.ID == "" && req.Stream == "" {
+		return fmt.Errorf("id or stream is required")
+	}
+	if req.Stream != "" {
+		if err := validateGBStream(req.Stream); err != nil {
+			return err
+		}
+	}
+	if req.SSRC != "" {
+		val, err := strconv.ParseUint(req.SSRC, 10, 32)
+		if err != nil || val == 0 || len(req.SSRC) > 10 {
+			return fmt.Errorf("ssrc must be a nonzero decimal uint32 of at most ten digits")
+		}
+		req.SSRC = fmt.Sprintf("%010d", val)
+	}
+
+	pm.gbSendersMu.Lock()
+	var targets []*gbSender
+	if req.ID != "" {
+		s := pm.gbSenders[req.ID]
+		if s == nil {
+			pm.gbSendersMu.Unlock()
+			return defs.ErrGB28181SessionNotFound
+		}
+		if req.Stream != "" && s.req.Stream != req.Stream {
+			pm.gbSendersMu.Unlock()
+			return fmt.Errorf("%w: stream does not match session ID", defs.ErrGB28181Conflict)
+		}
+		if req.SSRC != "" && s.req.SSRC != req.SSRC {
+			pm.gbSendersMu.Unlock()
+			return fmt.Errorf("%w: ssrc does not match session ID", defs.ErrGB28181Conflict)
+		}
+		targets = []*gbSender{s}
+	} else {
+		for _, s := range pm.gbSenders {
+			if s.req.Stream == req.Stream && (req.SSRC == "" || s.req.SSRC == req.SSRC) {
+				targets = append(targets, s)
+			}
+		}
+		if len(targets) == 0 {
+			pm.gbSendersMu.Unlock()
+			return defs.ErrGB28181SessionNotFound
+		}
+	}
+	pm.gbSendersMu.Unlock()
+
+	for _, s := range targets {
+		s.Close()
+	}
+	for _, s := range targets {
+		<-s.done
+	}
+	return nil
+}
+
+// GB28181SendList snapshots active temporary sender sessions, optionally filtered by stream.
+func (pm *pathManager) GB28181SendList(_ context.Context, streamName string) ([]defs.APIGB28181SendSession, error) {
+	pm.gbSendersMu.Lock()
+	items := make([]defs.APIGB28181SendSession, 0, len(pm.gbSenders))
+	for _, s := range pm.gbSenders {
+		if streamName != "" && s.req.Stream != streamName {
+			continue
+		}
+		items = append(items, s.snapshot())
+	}
+	pm.gbSendersMu.Unlock()
+
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].Created.Equal(items[j].Created) {
+			return items[i].Created.Before(items[j].Created)
+		}
+		return items[i].ID < items[j].ID
+	})
+	return items, nil
+}
+
+// GB28181SendGet snapshots one active temporary sender session by ID.
+func (pm *pathManager) GB28181SendGet(_ context.Context, id string) (*defs.APIGB28181SendSession, error) {
+	pm.gbSendersMu.Lock()
+	s := pm.gbSenders[id]
+	pm.gbSendersMu.Unlock()
+	if s == nil {
+		return nil, defs.ErrGB28181SessionNotFound
+	}
+	snap := s.snapshot()
+	return &snap, nil
+}

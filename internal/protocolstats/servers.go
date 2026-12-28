@@ -1,6 +1,7 @@
 package protocolstats
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 type Servers struct {
 	Registry *Registry
 	Paths    defs.APIPathManager
+	GB28181  defs.APIGB28181Manager
 	RTMP     defs.APIRTMPServer
 	RTMPS    defs.APIRTMPServer
 	RTSP     defs.APIRTSPServer
@@ -42,6 +44,9 @@ func (s Servers) Kick(kind, id string) bool {
 			w.cancel()
 			return true
 		}
+	case string(defs.APIPathReaderTypeGB28181Sender):
+		return s.GB28181 != nil &&
+			s.GB28181.GB28181SendClose(context.Background(), defs.APIGB28181SendClose{ID: id}) == nil
 	case "rtmpConn":
 		return s.RTMP != nil && s.RTMP.APIConnsKick(uid) == nil
 	case "rtmpsConn":
@@ -219,6 +224,23 @@ func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 					}
 					out.Connections = append(out.Connections, c)
 				}
+			}
+		}
+	}
+	if s.GB28181 != nil {
+		if list, err := s.GB28181.GB28181SendList(context.Background(), ""); err == nil {
+			for _, item := range list {
+				out.Connections = append(out.Connections, Connection{
+					ID:                      item.ID,
+					Type:                    string(defs.APIPathReaderTypeGB28181Sender),
+					Path:                    item.Stream,
+					State:                   "forward",
+					Created:                 item.Created,
+					RemoteAddr:              item.RemoteAddr,
+					OutboundBytes:           item.OutboundBytes,
+					OutboundFramesDiscarded: item.OutboundFramesDiscarded,
+					Kickable:                true,
+				})
 			}
 		}
 	}
