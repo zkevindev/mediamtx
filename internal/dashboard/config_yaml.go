@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -96,7 +97,7 @@ func transformYAML(raw string, originals map[string]string) (string, map[string]
 	d := yaml.NewDecoder(strings.NewReader(raw))
 	var doc yaml.Node
 	if err := d.Decode(&doc); err != nil || len(doc.Content) != 1 ||
-		doc.Content[0].Kind != yaml.MappingNode || d.Decode(&yaml.Node{}) != io.EOF {
+		doc.Content[0].Kind != yaml.MappingNode || !errors.Is(d.Decode(&yaml.Node{}), io.EOF) {
 		return "", nil, errors.New("expected a single YAML mapping")
 	}
 	lines := strings.Split(raw, "\n")
@@ -138,8 +139,7 @@ func transformYAML(raw string, originals map[string]string) (string, map[string]
 	if err != nil {
 		return "", nil, err
 	}
-	for i := len(edits) - 1; i >= 0; i-- {
-		e := edits[i]
+	for _, e := range slices.Backward(edits) {
 		line := lines[e.line]
 		lines[e.line] = line[:e.start] + e.value + line[e.end:]
 	}

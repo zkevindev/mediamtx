@@ -66,9 +66,10 @@ func TestGB28181(t *testing.T) {
 
 				payload := gbPack()
 				send := func(pt uint8, ssrc uint32, seq uint16, marker bool, data []byte) {
-					buf, marshalErr := (&rtp.Packet{Header: rtp.Header{
+					buf, marshalErr := (&rtp.Packet{
 						Version: 2, SSRC: ssrc, PayloadType: pt, SequenceNumber: seq, Marker: marker,
-					}, Payload: data}).Marshal()
+						Payload: data,
+					}).Marshal()
 					require.NoError(t, marshalErr)
 					if mode != "udp" {
 						// Null frame and a length prefix split across writes.
@@ -168,9 +169,10 @@ func TestGB28181Multiplex(t *testing.T) {
 				if id == 2 {
 					payload[26] = 0x24 // H265
 				}
-				buf, err := (&rtp.Packet{Header: rtp.Header{
+				buf, err := (&rtp.Packet{
 					Version: 2, SSRC: id, PayloadType: 96, SequenceNumber: seq, Marker: true,
-				}, Payload: payload}).Marshal()
+					Payload: payload,
+				}).Marshal()
 				require.NoError(t, err)
 				if network == "tcp" {
 					buf = append(binary.BigEndian.AppendUint16(nil, uint16(len(buf))), buf...)

@@ -52,17 +52,20 @@ func TestDecoder(t *testing.T) {
 		}
 		buf := bytes.Clone(data[pos : pos+size])
 		pos += size
-		out, err := d.Decode(&rtp.Packet{Header: rtp.Header{
+		out, err := d.Decode(&rtp.Packet{
 			SequenceNumber: seq, Marker: pos == len(data),
-		}, Payload: buf})
+			Payload: buf,
+		})
 		require.NoError(t, err)
 		clear(buf)
 		packs = append(packs, out...)
 		seq++
 	}
 	require.Equal(t, []Pack{
-		{VideoType: H265, AudioType: PCMA, Video: Frame{PTS: 1<<33 - 1234, Data: video},
-			Audio: []Frame{{PTS: 1<<33 - 1000, Data: audio}, {PTS: 1<<33 + 800, Data: audio}}},
+		{
+			VideoType: H265, AudioType: PCMA, Video: Frame{PTS: 1<<33 - 1234, Data: video},
+			Audio: []Frame{{PTS: 1<<33 - 1000, Data: audio}, {PTS: 1<<33 + 800, Data: audio}},
+		},
 		{VideoType: H265, AudioType: PCMA, Video: Frame{PTS: 1<<33 + 2000, Data: video[:10]}},
 	}, packs)
 }
@@ -72,7 +75,7 @@ func TestDecoderAudioPESAfterMarker(t *testing.T) {
 	decode := func(seq uint16, marker bool, data []byte) []Pack {
 		t.Helper()
 		packs, err := d.Decode(&rtp.Packet{
-			Header:  rtp.Header{SequenceNumber: seq, Marker: marker},
+			SequenceNumber: seq, Marker: marker,
 			Payload: data,
 		})
 		require.NoError(t, err)
@@ -93,9 +96,10 @@ func TestDecoderRecovery(t *testing.T) {
 	var d Decoder
 	data := bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, -1, []byte{1, 2, 3})}, nil)
 	decode := func(seq uint16, ts uint32, marker bool, payload []byte) ([]Pack, error) {
-		return d.Decode(&rtp.Packet{Header: rtp.Header{
+		return d.Decode(&rtp.Packet{
 			SequenceNumber: seq, Timestamp: ts, Marker: marker,
-		}, Payload: payload})
+			Payload: payload,
+		})
 	}
 
 	packs, err := decode(1, 0, false, data[:len(data)-1])
@@ -131,9 +135,10 @@ func FuzzDecoder(f *testing.F) {
 		var d Decoder
 		for i := 0; i < len(data); i += 1200 {
 			end := min(i+1200, len(data))
-			_, _ = d.Decode(&rtp.Packet{Header: rtp.Header{
+			_, _ = d.Decode(&rtp.Packet{
 				SequenceNumber: uint16(i / 1200), Marker: end == len(data),
-			}, Payload: data[i:end]})
+				Payload: data[i:end],
+			})
 		}
 	})
 }

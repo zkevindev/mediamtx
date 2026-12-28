@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/abema/go-mp4"
@@ -120,7 +121,7 @@ func TestHEVC(t *testing.T) {
 			for i, a := range cfg.NaluArrays {
 				require.Equal(t, au[i], a.Nalus[0].NALUnit)
 			}
-			require.Equal(t, append(frame, 0, 0, 0, 4, 0x26, 1, 0xaf, 0x80), readTag(t, w, 9, 0))
+			require.Equal(t, slices.Concat(frame, []byte{0, 0, 0, 4, 0x26, 1, 0xaf, 0x80}), readTag(t, w, 9, 0))
 			require.NoError(t, m.writeAudio(&unit.Unit{PTS: 44541, Payload: unit.PayloadMPEG4Audio{{42}}}))
 			require.Equal(t, []byte{0xaf, 1, 42}, readTag(t, w, 8, 110))
 			// Hold the composition offset constant while testing header replacement.

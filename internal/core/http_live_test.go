@@ -71,28 +71,38 @@ paths:
 		}
 		res, err := client.Do(req)
 		require.NoError(t, err)
-		t.Cleanup(func() { res.Body.Close() })
+		if res.StatusCode != status {
+			res.Body.Close()
+		}
 		require.Equal(t, status, res.StatusCode, url)
 		return res
 	}
-	for _, url := range []string{direct + "/live/cam.mp4", live + "/fmp4/live/cam.mp4"} {
-		preflight := request(http.MethodOptions, url, "", http.StatusNoContent)
-		require.Equal(t, "https://viewer.example", preflight.Header.Get("Access-Control-Allow-Origin"))
-		request(http.MethodGet, url, "", http.StatusUnauthorized)
-		request(http.MethodPost, url, "viewer", http.StatusMethodNotAllowed)
+	check := func(method, url, user string, status int) http.Header {
+		t.Helper()
+		res := request(method, url, user, status)
+		res.Body.Close()
+		return res.Header
 	}
-	request(http.MethodGet, direct+"/unsupported.mp4", "viewer", http.StatusUnsupportedMediaType)
-	request(http.MethodGet, direct+"/offline.mp4", "viewer", http.StatusNotFound)
-	request(http.MethodGet, direct+"/live/cam.flv", "viewer", http.StatusNotFound)
+
+	for _, url := range []string{direct + "/live/cam.mp4", live + "/fmp4/live/cam.mp4"} {
+		preflight := check(http.MethodOptions, url, "", http.StatusNoContent)
+		require.Equal(t, "https://viewer.example", preflight.Get("Access-Control-Allow-Origin"))
+		check(http.MethodGet, url, "", http.StatusUnauthorized)
+		check(http.MethodPost, url, "viewer", http.StatusMethodNotAllowed)
+	}
+	check(http.MethodGet, direct+"/unsupported.mp4", "viewer", http.StatusUnsupportedMediaType)
+	check(http.MethodGet, direct+"/offline.mp4", "viewer", http.StatusNotFound)
+	check(http.MethodGet, direct+"/live/cam.flv", "viewer", http.StatusNotFound)
 	for _, route := range []string{
 		"/status", "/api/v3/config/global/get", "/pprof/", "/hls/live/cam/", "/webrtc/live/cam/publish",
 	} {
-		request(http.MethodGet, live+route, "admin", http.StatusNotFound)
+		check(http.MethodGet, live+route, "admin", http.StatusNotFound)
 	}
-	request(http.MethodPost, live+"/webrtc/live/cam/whip", "admin", http.StatusNotFound)
-	request(http.MethodGet, live+"/webrtc/live/cam/", "viewer", http.StatusOK)
-	request(http.MethodGet, dashboard+"/media/fmp4/live/cam.mp4", "", http.StatusUnauthorized)
+	check(http.MethodPost, live+"/webrtc/live/cam/whip", "admin", http.StatusNotFound)
+	check(http.MethodGet, live+"/webrtc/live/cam/", "viewer", http.StatusOK)
+	check(http.MethodGet, dashboard+"/media/fmp4/live/cam.mp4", "", http.StatusUnauthorized)
 	res := request(http.MethodGet, dashboard+"/status", "admin", http.StatusOK)
+	defer res.Body.Close()
 	var data struct {
 		Endpoints map[string]string `json:"endpoints"`
 	}
@@ -110,6 +120,7 @@ paths:
 		return stream
 	}
 	shared := readMP4(live+"/fmp4/live/cam.mp4?x=1", "viewer")
+	defer shared.Body.Close()
 	list, err := p.pathManager.APIReadersList("live/cam")
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1)

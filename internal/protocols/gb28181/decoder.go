@@ -126,16 +126,17 @@ func (d *Decoder) parsePES(id byte, b []byte, ts uint32) error {
 	}
 
 	var pts int64
-	if b[1]&0x80 != 0 {
+	switch {
+	case b[1]&0x80 != 0:
 		if b[2] < 5 {
 			return fmt.Errorf("short PES timestamp")
 		}
 		raw := int64(b[3]&0x0e)<<29 | int64(binary.BigEndian.Uint16(b[4:])>>1)<<15 |
 			int64(binary.BigEndian.Uint16(b[6:])>>1)
 		pts = d.clock.Decode(raw)
-	} else if d.haveBase {
+	case d.haveBase:
 		pts = d.ptsBase + int64(int32(ts-d.rtpBase))
-	} else {
+	default:
 		pts = int64(ts)
 	}
 	d.ptsBase, d.rtpBase, d.haveBase = pts, ts, true

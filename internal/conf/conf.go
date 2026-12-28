@@ -673,7 +673,7 @@ func Load(fpath string, defaultConfPaths []string, l logger.Writer) (*Conf, stri
 		return nil, "", err
 	}
 
-	if err := conf.finalize(l); err != nil {
+	if err = conf.finalize(l); err != nil {
 		return nil, "", err
 	}
 	return conf, fpath, nil

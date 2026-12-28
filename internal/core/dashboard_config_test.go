@@ -60,24 +60,30 @@ paths:
 		req.SetBasicAuth(user, "private-key")
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-MediaMTX-Config", "1")
+		var data []byte
+		var code int
+		do := func() bool {
+			resp, requestErr := client.Do(req)
+			if requestErr != nil {
+				err = requestErr
+				return false
+			}
+			defer resp.Body.Close()
+			code = resp.StatusCode
+			data, err = io.ReadAll(resp.Body)
+			return true
+		}
 		// Changes can restart the Dashboard listener. Only retry receipt lookups.
-		var resp *http.Response
 		if job != "" {
 			req.Body = nil
 			req.ContentLength = 0
-			require.Eventually(t, func() bool {
-				resp, err = client.Do(req)
-				return err == nil
-			}, 3*time.Second, 20*time.Millisecond)
+			require.Eventually(t, do, 3*time.Second, 20*time.Millisecond)
 		} else {
-			resp, err = client.Do(req)
+			do()
 		}
 		require.NoError(t, err)
-		defer resp.Body.Close()
-		data, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
 		require.NotContains(t, string(data), "private-key")
-		require.Equal(t, status, resp.StatusCode, string(data))
+		require.Equal(t, status, code, string(data))
 		var res result
 		if len(data) > 0 {
 			require.NoError(t, json.Unmarshal(data, &res))
