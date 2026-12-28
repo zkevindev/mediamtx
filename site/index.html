@@ -10,7 +10,7 @@
     />
     <meta
       name="description"
-      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过动态收流 API 分配端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 HEVC 转推、中文控制台、配置热加载和 Prometheus 监控。"
+      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过中文控制台或动态收流 API 管理国标收流端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 HEVC 转推、配置热加载和 Prometheus 监控。"
     />
     <style>
       :root {
@@ -604,6 +604,46 @@
       #ops .choice {
         margin-top: 16px;
       }
+      .receivers svg {
+        width: 20px;
+        margin: 0;
+        color: var(--foam);
+      }
+      .receivers table {
+        table-layout: fixed;
+      }
+      .receivers .state {
+        color: var(--foam);
+      }
+      .receivers .waiting {
+        color: #ffd185;
+      }
+      .receivers .state::before {
+        content: "";
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        margin: 0 6px 2px 0;
+        background: currentColor;
+      }
+      .receivers figcaption {
+        margin-top: 16px;
+        color: #acceda;
+        flex-wrap: nowrap;
+        min-height: 3.4em;
+      }
+      .receivers button {
+        flex: none;
+        background: var(--foam);
+        color: var(--sea);
+        font-weight: 600;
+        border-radius: 7px;
+        padding: 7px 12px;
+      }
+      .receivers button:hover {
+        background: white;
+      }
       .console table {
         margin-top: 12px;
         width: 100%;
@@ -670,6 +710,9 @@
           grid-template-columns: minmax(0, 1fr);
           gap: 8px;
         }
+        #gb28181-dashboard {
+          grid-template-columns: minmax(0, 1fr);
+        }
         #gb28181-api .console {
           min-height: 0;
         }
@@ -688,6 +731,11 @@
         .explore {
           font-size: 13px;
           margin-left: 14px;
+        }
+      }
+      @media (max-width: 340px) {
+        #ops .choice button {
+          padding-inline: 2px;
         }
       }
       @media (max-width: 1152px) {
@@ -971,7 +1019,8 @@
         <div class="ingest" id="gb" hidden>
           <p>
             通过 UDP 或 TCP 接收 PS/RTP，按 SSRC 分流并转封装。信令由外部 SIP
-            服务处理。按需点播时，可用
+            服务处理。按需点播时，可通过
+            <a class="link" href="#gb28181-dashboard">中文控制台 ↓</a> 或
             <a class="link" href="#gb28181-api">动态收流 API ↓</a>
             申请端口和 SSRC。
           </p>
@@ -1071,6 +1120,9 @@ paths:
         <p class="intro">
           外部 SIP 平台在发送 INVITE 前申请端口和
           SSRC，点播结束后释放会话，无需改写配置文件。
+          <a class="link" href="#gb28181-dashboard"
+            >在中文控制台管理同一批会话 ↓</a
+          >
         </p>
         <div class="choice" role="group" aria-label="国标收流步骤">
           <button aria-pressed="true" aria-controls="gb-open">申请收流</button>
@@ -1250,6 +1302,9 @@ curl -fsS "$base/list" | jq .data</code></pre>
         </div>
         <div class="choice" role="group" aria-label="选择控制台功能">
           <button aria-pressed="true" aria-controls="stats">运行统计</button>
+          <button aria-pressed="false" aria-controls="gb28181-dashboard">
+            国标收流
+          </button>
           <button aria-pressed="false" aria-controls="preview">多路预览</button>
           <button aria-pressed="false" aria-controls="sessions">
             连接管理
@@ -1303,6 +1358,91 @@ curl -fsS "$base/list" | jq .data</code></pre>
             </div>
           </figure>
         </div>
+        <div id="gb28181-dashboard" class="ops" hidden>
+          <div class="op-text">
+            <h3>共用一个端口，单独启停每路收流</h3>
+            <p>
+              选择「新建收流」，填写流名，选择 UDP、被动 TCP 或主动 TCP。端口填
+              0、SSRC 留空即可自动分配。使用 UDP 或被动 TCP 时，可用不同的 SSRC
+              在同一端口接收多路视频。
+            </p>
+            <p>
+              展开会话即可复制 SDP 参数，交给 SIP 平台点播。收到媒体后可查看 RTP
+              收包数、丢包率并预览画面。关闭一路动态会话不影响同端口的其他流。
+            </p>
+            <p>
+              <a class="link" href="#gb28181-api">动态收流 API ↑</a> ·
+              <a
+                class="link"
+                href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/23-gb28181.md#manage-receivers-in-the-dashboard"
+                >控制台接入指南 ↗</a
+              >
+            </p>
+            <details>
+              <summary>谁可以开启和关闭收流？</summary>
+              <p>
+                使用同时具备 <code>api</code> 和 <code>dashboardConfig</code>
+                权限的账号登录，即可管理动态会话，包括由外部平台通过 API
+                创建的会话。无需开启独立的 Control API
+                或配置写入。静态配置的收流只读，预览需要对应流的
+                <code>read</code> 权限。
+              </p>
+            </details>
+          </div>
+          <figure class="console receivers">
+            <div class="bar">
+              <b class="inline">
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                >
+                  <path
+                    d="M3 3l18 5-5 6L2 10zM17 13l3 1 2-4-2-1M10 13l-3 6H3M3 16v6"
+                  />
+                </svg>
+                收流会话
+              </b>
+              <small>模拟演示 · UDP 30012</small>
+            </div>
+            <table aria-label="同一端口上的模拟收流会话">
+              <thead>
+                <tr>
+                  <th>流名称</th>
+                  <th>SSRC</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>live/bridge</td>
+                  <td>0100000001</td>
+                  <td class="state">收流中</td>
+                </tr>
+                <tr id="dock-row">
+                  <td>live/dock</td>
+                  <td>0100000002</td>
+                  <td class="state waiting" id="dock-state">等待推流</td>
+                </tr>
+                <tr id="dock-closed" hidden>
+                  <td colspan="3" style="text-align: left">
+                    live/dock 已关闭，live/bridge 继续收流。
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <figcaption class="bar">
+              <span role="status" id="dock-hint"
+                >向 live/dock 发送模拟视频。</span
+              >
+              <button id="dock-action">模拟推流</button>
+            </figcaption>
+          </figure>
+        </div>
         <div id="preview" class="ops" hidden>
           <div class="op-text">
             <h3>同时查看四路画面</h3>
@@ -1340,7 +1480,9 @@ curl -fsS "$base/list" | jq .data</code></pre>
           <div class="op-text">
             <h3>按流名、协议或 IP 找到连接</h3>
             <p>
-              查看每个会话的持续时间、收发流量和丢帧情况。管理员可以断开支持此操作的单个会话。国标点播由信令平台结束。
+              查看每个会话的持续时间、收发流量和丢帧情况。管理员可以断开支持此操作的单个会话。
+              请在<a class="link" href="#gb28181-dashboard">国标收流</a
+              >中关闭动态收流会话，并在 SIP 平台结束点播。
             </p>
           </div>
           <figure class="console">
@@ -1526,6 +1668,51 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
           });
         }
       }
+      const receiverTab = document.querySelector(
+        '[aria-controls="gb28181-dashboard"]',
+      );
+      function showReceiverDemo() {
+        if (location.hash === "#gb28181-dashboard") {
+          receiverTab.click();
+          el("ops").scrollIntoView();
+        }
+      }
+      window.addEventListener("hashchange", showReceiverDemo);
+      window.addEventListener("load", showReceiverDemo);
+      for (const button of document.querySelectorAll("#ops .choice button")) {
+        button.addEventListener("click", () => {
+          if (
+            button !== receiverTab &&
+            location.hash === "#gb28181-dashboard"
+          ) {
+            history.replaceState(null, "", "#ops");
+          }
+        });
+      }
+
+      const dockAction = el("dock-action");
+      dockAction.addEventListener("click", () => {
+        const row = el("dock-row");
+        const state = el("dock-state");
+        const hint = el("dock-hint");
+        if (row.hidden) {
+          row.hidden = false;
+          state.classList.add("waiting");
+          state.textContent = "等待推流";
+          hint.textContent = "向 live/dock 发送模拟视频。";
+          dockAction.textContent = "模拟推流";
+        } else if (state.classList.contains("waiting")) {
+          state.classList.remove("waiting");
+          state.textContent = "收流中";
+          hint.textContent = "试着关闭其中一路 live/dock。";
+          dockAction.textContent = "关闭收流";
+        } else {
+          row.hidden = true;
+          hint.textContent = "重新创建 live/dock 收流会话。";
+          dockAction.textContent = "新建收流";
+        }
+        el("dock-closed").hidden = !row.hidden;
+      });
       const options = [...document.querySelectorAll(".switches button")];
       options.forEach((button, i) =>
         button.addEventListener("click", () => {
