@@ -584,9 +584,12 @@ pathDefaults:
   # * hlss://user:pass@host:port/stream.m3u8 -> the stream is pulled from another HLS server / camera with HTTPS
   # * udp+mpegts://ip:port -> the stream is pulled from MPEG-TS over UDP, by listening on the specified address
   # * unix+mpegts://socketPath -> the stream is pulled from MPEG-TS over a Unix socket
+  # * tcp+jt1078://ip:port?sim=13800000001&channel=1 -> receive JT/T 1078 over TCP
+  # * udp+jt1078://ip:port?sim=13800000001&channel=1 -> receive JT/T 1078 over UDP
   # * udp+gb28181://ip:port -> listen for GB28181 PS over RTP/UDP
   # * tcp+gb28181://ip:port -> listen for GB28181 PS over RTP/TCP (RFC 4571)
   # * tcp+gb28181://host:port?mode=active -> connect to a GB28181 media sender
+  # * udp+gb28181://ip:port?pt=96&passthrough=true -> relay PS/90000 without demuxing (also TCP)
   #   Optional filters: ?ssrc=0100000001&pt=96&source=192.0.2.10 (source IP is for listeners only).
   #   Use port 0 on listeners to allocate a port and retrieve it from the Control API.
   # * udp+rtp://ip:port -> the stream is pulled from RTP over UDP, by listening on the specified address

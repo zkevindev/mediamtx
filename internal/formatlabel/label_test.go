@@ -33,6 +33,7 @@ func TestFormatToLabel(t *testing.T) {
 		formatlabel.FormatToLabel(&format.G711{}),
 		formatlabel.FormatToLabel(&format.LPCM{}),
 		formatlabel.FormatToLabel(&format.MPEGTS{}),
+		formatlabel.FormatToLabel(&format.Generic{RTPMa: "ps/90000"}),
 		formatlabel.FormatToLabel(&format.KLV{}),
 		formatlabel.FormatToLabel(&format.Generic{}),
 	}
@@ -59,6 +60,7 @@ func TestFormatToLabel(t *testing.T) {
 		formatlabel.G711,
 		formatlabel.LPCM,
 		formatlabel.MPEGTS,
+		formatlabel.MPEGPS,
 		formatlabel.KLV,
 		formatlabel.Generic,
 	}, codecs)

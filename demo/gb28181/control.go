@@ -22,6 +22,7 @@ type callInfo struct {
 	SSRC          string     `json:"ssrc"`
 	Transport     string     `json:"transport"`
 	Port          int        `json:"port"`
+	Passthrough   bool       `json:"passthrough,omitempty"`
 	DownloadSpeed int        `json:"downloadSpeed,omitempty"`
 	RecoveredAt   *time.Time `json:"recoveredAt,omitempty"`
 }
@@ -50,6 +51,9 @@ func (p *platform) routes() http.Handler {
 	p.recordRoutes(mux)
 	mux.HandleFunc("POST /devices/{device}/talk/{channel}", p.talk)
 	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
+	if p.security != nil && p.securityControls {
+		mux.HandleFunc("POST /devices/{device}/security/{channel}", p.controlSecurity)
+	}
 	p.alarmRoutes(mux)
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
@@ -175,7 +179,8 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 
 func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *recordRange, downloadSpeed int) {
 	deviceID, channelID := r.PathValue("device"), r.PathValue("channel")
-	transport := r.URL.Query().Get("transport")
+	query := r.URL.Query()
+	transport := query.Get("transport")
 	if transport == "" {
 		transport = "udp"
 	}
@@ -183,7 +188,16 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		http.Error(w, "expected 20-digit device and channel IDs and transport=udp or tcp", 400)
 		return
 	}
-	recoverMode := r.URL.Query().Get("recover")
+	passthrough := query.Get("passthrough")
+	if values, ok := query["passthrough"]; ok && (len(values) != 1 || (passthrough != "true" && passthrough != "false")) {
+		http.Error(w, "passthrough must be true or false", http.StatusBadRequest)
+		return
+	}
+	if passthrough == "true" && downloadSpeed != 0 {
+		http.Error(w, "passthrough cannot be used for downloads", http.StatusBadRequest)
+		return
+	}
+	recoverMode := query.Get("recover")
 	if recoverMode != "" && (recoverMode != "once" || playback == nil || downloadSpeed != 0 || p.mediaTimeout == 0) {
 		http.Error(w, "recover=once requires playback with media timeout enabled", http.StatusBadRequest)
 		return
@@ -220,7 +234,10 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		return
 	}
 	c := &call{
-		callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc, DownloadSpeed: downloadSpeed},
+		callInfo: callInfo{
+			Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc,
+			DownloadSpeed: downloadSpeed, Passthrough: passthrough == "true",
+		},
 		playback: playback, addr: d.Addr, sipTransport: d.Transport,
 	}
 	if recoverMode == "once" {
@@ -275,7 +292,7 @@ func (p *platform) start(ctx context.Context, c *call) error {
 		p.id, p.mediaIP, session, p.mediaIP, period, port, proto, extra, c.SSRC)
 	req := p.request(sip.INVITE, c.Channel, c.addr, c.sipTransport, "application/sdp", sdp)
 	req.AppendHeader(sip.NewHeader("Subject", fmt.Sprintf("%s:%s,%s:0", c.Channel, c.SSRC, p.id)))
-	dlg, err := p.ua.WriteInvite(ctx, req)
+	dlg, err := p.sipFor(c.Device).WriteInvite(ctx, req)
 	if err != nil {
 		return err
 	}

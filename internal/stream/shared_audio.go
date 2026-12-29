@@ -18,7 +18,7 @@ type audioConversion struct {
 	create func() AudioTranscoder
 }
 
-// TranscodeAudio requests the GB28181 fallback for this input format. The
+// TranscodeAudio requests the camera audio fallback for this input format. The
 // reader still registers the source format with OnData for tracking purposes.
 // Each supported input has a single fixed output (G.711 to AAC, AAC to Opus).
 func (r *Reader) TranscodeAudio(input, output format.Format, create func() AudioTranscoder) {

@@ -77,6 +77,76 @@ func TestStream(t *testing.T) {
 	require.Equal(t, uint64(14), strm.OutboundBytes())
 }
 
+func TestStreamMPEGPSReaders(t *testing.T) {
+	f := &format.Generic{PayloadTyp: 103, RTPMa: "PS/90000"}
+	require.NoError(t, f.Init())
+	m := &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{f}}
+	strm := &stream.Stream{
+		OrigDesc:          &description.Session{Medias: []*description.Media{m}},
+		WriteQueueSize:    8,
+		UDPMaxPayloadSize: 100,
+		RTSPEncryption:    conf.EncryptionOptional,
+		Parent:            test.NilLogger,
+	}
+	require.NoError(t, strm.Initialize())
+	t.Cleanup(strm.Close)
+	ss := &stream.SubStream{Stream: strm, UseRTPPackets: true}
+	require.NoError(t, ss.Initialize())
+
+	addReader := func(preserve bool) func() []*rtp.Packet {
+		r := &stream.Reader{PreserveMPEGPSPackets: preserve, Parent: test.NilLogger}
+		got := make(chan []*rtp.Packet, 2)
+		r.OnData(m, f, func(u *unit.Unit) error {
+			got <- u.RTPPackets
+			return nil
+		})
+		strm.AddReader(r)
+		t.Cleanup(func() { strm.RemoveReader(r) })
+		return func() []*rtp.Packet {
+			t.Helper()
+			select {
+			case pkts := <-got:
+				return pkts
+			case <-time.After(time.Second):
+				t.Fatal("missing PS packet")
+				return nil
+			}
+		}
+	}
+
+	// No size-limited reader yet. An extension too large for RTSP must not
+	// trigger a processing error when only the original packets are needed.
+	readOriginal := addReader(true)
+	largeHeader := &rtp.Packet{
+		Version: 2, PayloadType: 103, Extension: true,
+		ExtensionProfile: 0xabac, Payload: []byte{1},
+	}
+	require.NoError(t, largeHeader.SetExtension(0, make([]byte, 80)))
+	ss.WriteUnit(m, f, &unit.Unit{RTPPackets: []*rtp.Packet{largeHeader}})
+	require.Equal(t, []*rtp.Packet{largeHeader}, readOriginal())
+	require.Zero(t, strm.InboundFramesInError())
+
+	// Exactly 100 bytes fit on UDP. The shared RTSP packet budget reserves
+	// 10 bytes for the SRTP tag, even on an unencrypted reader.
+	readLimited := addReader(false)
+	pkt := &rtp.Packet{
+		Version: 2, PayloadType: 103, SequenceNumber: 1, Marker: true,
+		Payload: bytes.Repeat([]byte{0x12, 0xab}, 44),
+	}
+	ss.WriteUnit(m, f, &unit.Unit{RTPPackets: []*rtp.Packet{pkt}})
+	original, limited := readOriginal(), readLimited()
+	require.Len(t, original, 1)
+	require.Equal(t, 100, original[0].MarshalSize())
+	require.Len(t, limited, 2)
+	require.Equal(t, 90, limited[0].MarshalSize())
+	require.Equal(t, 22, limited[1].MarshalSize())
+	require.Equal(t, pkt.Payload, bytes.Join([][]byte{limited[0].Payload, limited[1].Payload}, nil))
+	require.Equal(t, uint64(largeHeader.MarshalSize()+100), strm.InboundBytes())
+	require.Equal(t, strm.InboundBytes()+112, strm.OutboundBytes())
+	require.Equal(t, uint64(1), strm.InboundVideoFrames())
+	require.Zero(t, strm.InboundFramesInError())
+}
+
 func TestStreamOutDescMediaAttributes(t *testing.T) {
 	desc := &description.Session{Medias: []*description.Media{
 		{

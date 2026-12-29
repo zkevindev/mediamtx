@@ -27,7 +27,13 @@ _MediaMTX_ is a ready-to-use and zero-dependency live media server and media pro
 
 ## GB28181 receiver API in this fork
 
-Use [temporary GB28181 receivers](docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api) to allocate a PS/RTP listener, port and SSRC in one API call. The [standalone SIP demo](demo/gb28181/) uses this API for setup and teardown.
+Use [temporary GB28181 receivers](docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api) to allocate a PS/RTP listener, port and SSRC in one API call. The [standalone SIP demo](demo/gb28181/) uses this API for setup and teardown. Its experimental GB 35114 mode supports offline certificate checks, signed device controls, a [raw PS recorder](demo/gb28181/cmd/psrecord/), an [offline SVAC probe](demo/gb28181/cmd/svacprobe/) with optional security field inspection, and a [local OpenSSL device test](demo/gb28181/gb35114_test.py). These features are disabled by default. For encrypted or unsupported codecs, enable [PS/RTP passthrough](docs/3-publish/23-gb28181.md#psrtp-passthrough) to relay the original PS payload over RTSP or GB28181 cascade. The receiving endpoint handles SVAC verification, decryption and decoding.
+
+## JT/T 1078 and JT/T 808 in this fork
+
+Use [JT/T 1078 receivers](docs/3-publish/24-jt1078.md) for vehicle media over TCP or UDP. The [standalone JT/T 808 demo](demo/jt808/) uses [WuSim](https://github.com/xiaowu-iot/wusim) to test location queries, snapshots, shared TCP ports, live streaming, local recording, playback and two-way audio. Additional local tests cover reconnect authentication, fragment retransmission, stream switching across a TCP reconnect, terminal uploads to a loopback FTP server and G.711 talk over UDP.
+
+Both GB28181 and JT/T 1078 handle UDP reordering per route. The dashboard separates recovered packets, late or duplicate packets and sequence gaps. Run `python3 -B demo/protocol_stress_test.py` to exercise both controllers and one media server concurrently.
 
 ## Fast start with a GOP cache
 
@@ -78,7 +84,7 @@ Read it with FFplay or a browser player such as mpegts.js in live FLV mode.
 ffplay http://127.0.0.1:8080/live/cam.flv
 ```
 
-- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track. [GB28181 sources](docs/3-publish/23-gb28181.md#media-requirements) can also supply mono 8 kHz G.711 through a shared AAC encoder. Video-only and audio-only streams work. Without a [cached GOP](#fast-start-with-a-gop-cache), video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track. [GB28181](docs/3-publish/23-gb28181.md#media-requirements) and [JT/T 1078](docs/3-publish/24-jt1078.md) sources can also supply mono 8 kHz G.711 through a shared AAC encoder. Video-only and audio-only streams work. Without a [cached GOP](#fast-start-with-a-gop-cache), video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the existing `read` permission, HTTP Basic or Bearer credentials, and `runOnRead` / `runOnUnread` hooks. External authentication receives protocol `httpflv`. Path readers appear as `httpFlvConn`.
 - For remote access, set `httpFLVAddress` to the desired interface (`:8080` listens on all interfaces). Configure read permissions and HTTPS with `httpFLVEncryption`, `httpFLVServerCert` and `httpFLVServerKey`. Set `httpFLVAllowOrigins` for browser clients and `httpFLVTrustedProxies` for trusted reverse proxies. Disable proxy response buffering for live playback.
 
@@ -131,7 +137,7 @@ ffplay http://127.0.0.1:8081/live/cam.mp4
 ```
 
 - `GET /<path>.mp4` returns one continuous HTTP response containing an initialization segment and successive fragmented MP4 media segments. No recording or HLS playlist is required. Seeking and byte ranges are unavailable.
-- Without a [cached GOP](#fast-start-with-a-gop-cache), video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. GB28181 sources with mono 8 kHz G.711 share the same AAC encoder as HTTP-FLV, HLS and SRT playback. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- Without a [cached GOP](#fast-start-with-a-gop-cache), video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. GB28181 and JT/T 1078 sources with mono 8 kHz G.711 share the same AAC encoder as HTTP-FLV, HLS and SRT playback. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the same `read` permissions, Basic or Bearer authentication and read hooks as HTTP-FLV. The external authentication protocol is `httpfmp4` and the reader type is `httpFmp4Conn`. For HTTPS, CORS and forwarded client addresses, see the `httpFMP4` settings in [mediamtx.yml](mediamtx.yml).
 - The dashboard uses Media Source Extensions to play this response. Browser support depends on the codec, especially for H.265. For a single H.264 source shared with WebRTC, disable B-frames (for example, use `-bf 0` with FFmpeg).
 
@@ -175,7 +181,7 @@ MTX_DASHBOARD=true MTX_HTTPFLV=true MTX_HTTPFLVADDRESS=127.0.0.1:8080 ./tmp/medi
 For persistent settings, set `dashboard: true` in [mediamtx.yml](mediamtx.yml). The default `dashboardAddress` is `127.0.0.1:8088`.
 
 - **Overview** shows online streams, readers, uptime, CPU (100% per core), Go heap and goroutines. The page refreshes every three seconds. Bandwidth is estimated from path byte counters. Up to 15 minutes of samples are kept in memory while the dashboard is open. Sampling starts over after 10 seconds without requests.
-- **Protocol statistics** groups active inputs (publishers and online static sources), playback readers and forwards by protocol. It also shows sampled bitrates, codecs and HEVC framing. A streaming GB28181 cascade counts as a forward. Expand the HTTP output and configuration sections for totals since startup. GB28181 listener counters appear once per shared socket.
+- **Protocol statistics** groups active inputs (publishers and online static sources), playback readers and forwards by protocol. It also shows sampled bitrates, codecs and HEVC framing. A streaming GB28181 cascade counts as a forward. Expand the HTTP output and configuration sections for totals since startup. GB28181 and JT/T 1078 listener counters appear once per shared socket. For JT/T 1078, check for unmatched SIM/channel pairs, filtered packets and queue drops.
 - **Streams** lets you search paths, inspect codecs, video frame rates and bitrates, and copy playback URLs. URLs use the browser hostname and configured listener ports. Adjust them for proxies or port mappings.
 - **Preview** plays one or four available streams with HTTP-FLV, HTTP-fMP4, WebRTC or HLS. Enable the desired protocols in MediaMTX. Browser codec support varies. Previews count as readers.
 - **GB28181** ([国标收流](http://127.0.0.1:8088/#gb28181)) lists dynamic sessions and static paths, including receivers waiting for media. Inspect RTP statistics, copy the port, SSRC, SDP example and playback URLs, or preview an online stream. Administrators with both `api` and `dashboardConfig` can [open and close temporary receivers](docs/3-publish/23-gb28181.md#manage-receivers-in-the-dashboard) even when the Control API and configuration editing are disabled.
@@ -252,7 +258,7 @@ git push origin main
 
 <h3>Features</h3>
 
-- [Publish streams](https://mediamtx.org/docs/features/publish-and-read) to the server with Media-over-QUIC, SRT, WebRTC, RTSP, RTMP, HLS, MPEG-TS, RTP, [GB/T 28181](docs/3-publish/23-gb28181.md), using FFmpeg, GStreamer, OBS Studio, Python , Golang, Unity, Web browsers, Raspberry Pi Cameras and more.
+- [Publish streams](https://mediamtx.org/docs/features/publish-and-read) to the server with Media-over-QUIC, SRT, WebRTC, RTSP, RTMP, HLS, MPEG-TS, RTP, [GB/T 28181](docs/3-publish/23-gb28181.md) and [JT/T 1078](docs/3-publish/24-jt1078.md), using FFmpeg, GStreamer, OBS Studio, Python , Golang, Unity, Web browsers, Raspberry Pi Cameras and more.
 - [Read streams](https://mediamtx.org/docs/features/publish-and-read) from the server with Media-over-QUIC, SRT, WebRTC, RTSP, RTMP, HLS, using FFmpeg, GStreamer, VLC, OBS Studio, Python , Golang, Unity, Web browsers and more.
 - Streams are automatically converted from a protocol to another
 - Serve several streams at once in separate paths

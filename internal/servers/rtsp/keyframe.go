@@ -18,9 +18,9 @@ import (
 )
 
 // A shared ServerStream cannot delay video for just one late joiner.
-// Use a private stream for GB receivers and WHEP/MoQ relay sources.
+// Use a private stream for GB28181/JT1078 receivers and WHEP/MoQ relay sources.
 func waitForKeyframe(st *stream.Stream, source string) bool {
-	if !st.GB28181 && !strings.HasPrefix(source, "whep://") &&
+	if !st.CameraSource && !strings.HasPrefix(source, "whep://") &&
 		!strings.HasPrefix(source, "wheps://") && !strings.HasPrefix(source, "moqt://") {
 		return false
 	}

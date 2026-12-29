@@ -44,12 +44,20 @@ func readCommand(w http.ResponseWriter, r *http.Request, body any) bool {
 	return true
 }
 
-func (p *platform) sendXML(ctx context.Context, t target, body string) error {
+func (p *platform) doXML(ctx context.Context, t target, body string) (*sip.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req := p.request(sip.MESSAGE, t.channel, t.addr, t.transport, "Application/MANSCDP+xml",
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+body+"\r\n")
-	res, err := p.client.Do(ctx, req)
+	res, err := p.sipFor(t.device).Client.Do(ctx, req)
+	if err == nil && res == nil {
+		return nil, fmt.Errorf("MESSAGE transaction ended without a response")
+	}
+	return res, err
+}
+
+func (p *platform) sendXML(ctx context.Context, t target, body string) error {
+	res, err := p.doXML(ctx, t, body)
 	if err != nil {
 		return err
 	}

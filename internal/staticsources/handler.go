@@ -15,6 +15,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/logger"
 	ssgb28181 "github.com/bluenviron/mediamtx/internal/staticsources/gb28181"
 	sshls "github.com/bluenviron/mediamtx/internal/staticsources/hls"
+	ssjt1078 "github.com/bluenviron/mediamtx/internal/staticsources/jt1078"
 	ssmoq "github.com/bluenviron/mediamtx/internal/staticsources/moq"
 	ssmpegts "github.com/bluenviron/mediamtx/internal/staticsources/mpegts"
 	ssrpicamera "github.com/bluenviron/mediamtx/internal/staticsources/rpicamera"
@@ -82,6 +83,8 @@ type Handler struct {
 	PathManager        handlerPathManager
 	GB28181Pool        *ssgb28181.Pool
 	GB28181Receiver    *ssgb28181.Receiver
+	JT1078Pool         *ssjt1078.Pool
+	JT1078Receiver     *ssjt1078.Receiver
 	Parent             handlerParent
 
 	ctx       context.Context
@@ -181,6 +184,12 @@ func (s *Handler) Initialize() {
 			UDPWriteBufferSize: s.UDPWriteBufferSize,
 			SupportsIPv6:       s.SupportsIPv6,
 			Parent:             s,
+		}
+
+	case strings.HasPrefix(s.Conf.Source, "tcp+jt1078://") || strings.HasPrefix(s.Conf.Source, "udp+jt1078://"):
+		s.instance = &ssjt1078.Source{
+			Pool: s.JT1078Pool, Receiver: s.JT1078Receiver, Parent: s,
+			ReadTimeout: s.ReadTimeout, UDPReadBufferSize: s.UDPReadBufferSize,
 		}
 
 	case strings.HasPrefix(s.Conf.Source, "udp+gb28181://") ||
@@ -326,7 +335,7 @@ func (s *Handler) run() {
 
 			state = runStateRecreating
 			// Only configured sources retry. API receivers must keep the advertised port.
-			if s.GB28181Receiver == nil {
+			if s.GB28181Receiver == nil && s.JT1078Receiver == nil {
 				recreateTimer = time.NewTimer(retryPause)
 			}
 

@@ -5,12 +5,15 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/rtptime"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
+	"github.com/bluenviron/mediamtx/internal/protocols/rtpmpegps"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -23,10 +26,39 @@ type session struct {
 	stream               *stream.SubStream
 	video, audio         *description.Media
 	videoType, audioType byte
+	timeDecoder          rtptime.GlobalDecoder
 
+	recovering  bool
 	changing    bool
 	pending     []*unit.Unit
 	pendingSize int
+}
+
+// writeRTP publishes a single PS track. Only the RTP clock is decoded, so the
+// first packet can be a fragment of a pack or contain an unknown stream type.
+func (s *session) writeRTP(pkt *rtp.Packet) error {
+	if s.stream == nil {
+		f := &format.Generic{PayloadTyp: pkt.PayloadType, RTPMa: rtpmpegps.RTPMap}
+		if err := f.Init(); err != nil {
+			return err
+		}
+		s.video = &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{f}}
+		res := s.setReady(defs.PathSourceStaticSetReadyReq{
+			Desc:          &description.Session{Medias: []*description.Media{s.video}},
+			UseRTPPackets: true,
+			ReplaceNTP:    true,
+		})
+		if res.Err != nil {
+			return res.Err
+		}
+		s.stream = res.SubStream
+		s.timeDecoder.Initialize()
+	}
+
+	forma := s.video.Formats[0]
+	pts, _ := s.timeDecoder.Decode(forma, pkt)
+	s.stream.WriteUnit(s.video, forma, &unit.Unit{PTS: pts, RTPPackets: []*rtp.Packet{pkt}})
+	return nil
 }
 
 func (s *session) start(audioType byte, aac *mpeg4audio.AudioSpecificConfig) error {
@@ -109,6 +141,26 @@ func audioUnit(typ byte, f gb28181.Frame) (*unit.Unit, *mpeg4audio.AudioSpecific
 	return &unit.Unit{PTS: f.PTS * int64(cfg.SampleRate) / 90000, Payload: aus}, cfg, nil
 }
 
+func randomAccess(video *unit.Unit) bool {
+	switch au := video.Payload.(type) {
+	case unit.PayloadH264:
+		return h264.IsRandomAccess(au)
+	case unit.PayloadH265:
+		return h265.IsRandomAccess(au)
+	}
+	return false
+}
+
+func (s *session) lostPacket() {
+	if s.videoType != 0 {
+		s.recovering = true
+		s.pending, s.pendingSize = nil, 0
+		if s.receiver != nil {
+			s.receiver.waitingKeyFrame.Store(true)
+		}
+	}
+}
+
 func (s *session) updateKeyFrameState(video *unit.Unit) {
 	wasWaiting := s.receiver.WaitingKeyFrame()
 	waiting := wasWaiting
@@ -118,12 +170,7 @@ func (s *session) updateKeyFrameState(video *unit.Unit) {
 		waiting = s.videoType != 0
 	}
 	if waiting && video != nil {
-		switch au := video.Payload.(type) {
-		case unit.PayloadH264:
-			waiting = !h264.IsRandomAccess(au)
-		case unit.PayloadH265:
-			waiting = !h265.IsRandomAccess(au)
-		}
+		waiting = !randomAccess(video)
 	}
 	if waiting != wasWaiting {
 		s.receiver.waitingKeyFrame.Store(waiting)
@@ -147,6 +194,14 @@ func (s *session) write(pack gb28181.Pack) error {
 		video, err = videoUnit(pack.VideoType, pack.Video)
 		if err != nil {
 			s.onError(err)
+		}
+	}
+
+	if s.recovering && video != nil {
+		if randomAccess(video) {
+			s.recovering = false
+		} else {
+			video = nil
 		}
 	}
 

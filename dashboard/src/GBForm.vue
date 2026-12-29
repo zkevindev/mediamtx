@@ -13,6 +13,8 @@ const ip = ref("127.0.0.1");
 const port = ref(0);
 const remote = ref("");
 const ssrc = ref("");
+const payloadType = ref(96);
+const passthrough = ref(false);
 const timeout = ref(120);
 const multiplex = ref(true);
 const busy = ref(false);
@@ -51,6 +53,8 @@ async function submit() {
       stream: stream.value,
       transport: transport.value,
       ssrc: ssrc.value,
+      payloadType: payloadType.value,
+      passthrough: passthrough.value,
       timeout: timeout.value,
       ...(active.value
         ? { remoteAddr: remote.value }
@@ -96,13 +100,27 @@ async function submit() {
             autofocus
             placeholder="gb/cam01"
         /></label>
-        <label
-          >传输模式<select v-model="transport">
-            <option v-for="(label, key) in transports" :key="key" :value="key">
-              {{ label }}
-            </option>
-          </select></label
-        >
+        <div class="pair">
+          <label
+            >传输模式<select v-model="transport">
+              <option
+                v-for="(label, key) in transports"
+                :key="key"
+                :value="key"
+              >
+                {{ label }}
+              </option>
+            </select></label
+          >
+          <label
+            >RTP 载荷类型（PT）<input
+              v-model.number="payloadType"
+              required
+              type="number"
+              min="96"
+              max="127"
+          /></label>
+        </div>
         <template v-if="active">
           <label
             >对端地址<input
@@ -160,6 +178,14 @@ async function submit() {
             SSRC。</small
           >
         </template>
+        <label class="share"
+          ><input type="checkbox" v-model="passthrough" />原始 PS/RTP
+          透传</label
+        >
+        <small v-if="passthrough"
+          >保留 PS 载荷，可通过 RTSP
+          读取或级联转发。需关闭录制，网页无法预览。</small
+        >
       </fieldset>
       <p v-if="error" class="warning" role="alert">{{ error }}</p>
       <footer>

@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/rtpmpegps"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
@@ -16,6 +18,7 @@ type subStreamFormat struct {
 	streamFormat  *streamFormat
 	useRTPPackets bool
 
+	ps         *rtpmpegps.Repacketizer
 	rtpDecoder rtpDecoder
 	rtpSeen    bool
 	rtpSSRC    uint32
@@ -24,6 +27,9 @@ type subStreamFormat struct {
 
 func (ssf *subStreamFormat) initialize() error {
 	if ssf.useRTPPackets {
+		if rtpmpegps.IsFormat(ssf.inFormat) {
+			ssf.ps = &rtpmpegps.Repacketizer{MaxPacketSize: ssf.streamFormat.rtspRTPMaxUnencryptedPacketSize}
+		}
 		var err error
 		ssf.rtpDecoder, err = newRTPDecoder(ssf.inFormat)
 		if err != nil {
@@ -79,7 +85,7 @@ func (ssf *subStreamFormat) initialize2(
 					NTP:        time.Time{},
 					RTPPackets: nil,
 					Payload:    unit.PayloadH265([][]byte{inFormat.VPS, inFormat.SPS, inFormat.PPS}),
-				}, false)
+				}, false, false)
 			}
 
 		case *format.H264:
@@ -89,7 +95,7 @@ func (ssf *subStreamFormat) initialize2(
 					NTP:        time.Time{},
 					RTPPackets: nil,
 					Payload:    unit.PayloadH264([][]byte{inFormat.SPS, inFormat.PPS}),
-				}, false)
+				}, false, false)
 			}
 		}
 
@@ -99,8 +105,8 @@ func (ssf *subStreamFormat) initialize2(
 	}
 }
 
-func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound bool) {
-	err := ssf.writeUnitInner(u, inbound)
+func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound, hasRTSP bool) {
+	err := ssf.writeUnitInner(u, inbound, hasRTSP)
 	if err != nil {
 		if ssf.streamFormat.gopCache != nil && ssf.streamFormat.video {
 			ssf.streamFormat.gopCache.reset()
@@ -110,7 +116,7 @@ func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound bool) {
 	}
 }
 
-func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
+func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) error {
 	var rtpTimestamp uint32
 
 	if len(u.RTPPackets) != 0 {
@@ -159,7 +165,7 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 		u.NTP = ssf.streamFormat.ntpEstimator.Estimate(u.PTS)
 	}
 
-	if len(u.RTPPackets) != 0 {
+	if len(u.RTPPackets) != 0 && ssf.ps == nil {
 		if ssf.streamFormat.rtpEncoder == nil {
 			maxPacketSize := ssf.streamFormat.rtspRTPMaxUnencryptedPacketSize
 			for _, pkt := range u.RTPPackets {
@@ -219,6 +225,10 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 		ssf.streamFormat.inboundBytes.Add(size)
 	}
 
+	if ssf.ps != nil {
+		return ssf.writeMPEGPS(u, size, hasRTSP)
+	}
+
 	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
 
 	if ssf.streamFormat.gopCache != nil {
@@ -230,13 +240,59 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 	}
 
 	for sr, onData := range ssf.streamFormat.onDatas {
-		sr.push(func() error {
-			if !sr.SkipOutboundBytes {
-				ssf.streamFormat.outboundBytes.Add(size)
-			}
-			return onData(u)
-		})
+		ssf.push(sr, onData, u, size)
 	}
 
 	return nil
+}
+
+// PS has no elementary-stream decoder. Keep the input available to independent
+// cascade senders even when a header cannot fit in an RTSP packet.
+func (ssf *subStreamFormat) writeMPEGPS(u *unit.Unit, size uint64, hasRTSP bool) error {
+	hasLimitedReader := false
+	for sr, onData := range ssf.streamFormat.onDatas {
+		if sr.PreserveMPEGPSPackets {
+			ssf.push(sr, onData, u, size)
+		} else {
+			hasLimitedReader = true
+		}
+	}
+	if !hasRTSP && !hasLimitedReader {
+		return nil
+	}
+
+	pkts, err := ssf.ps.Process(u.RTPPackets)
+	if err != nil {
+		return err
+	}
+	if hasRTSP {
+		// gortsplib rewrites the SSRC. The original headers may already
+		// be in use by asynchronous cascade senders.
+		local := make([]*rtp.Packet, len(pkts))
+		for i, pkt := range pkts {
+			headerCopy := *pkt
+			local[i] = &headerCopy
+		}
+		ssf.streamFormat.writeRTSP(local, u.NTP)
+	}
+	if hasLimitedReader {
+		out := *u
+		out.RTPPackets = pkts
+		outSize := unitSize(&out)
+		for sr, onData := range ssf.streamFormat.onDatas {
+			if !sr.PreserveMPEGPSPackets {
+				ssf.push(sr, onData, &out, outSize)
+			}
+		}
+	}
+	return nil
+}
+
+func (ssf *subStreamFormat) push(sr *Reader, onData OnDataFunc, u *unit.Unit, size uint64) {
+	sr.push(func() error {
+		if !sr.SkipOutboundBytes {
+			ssf.streamFormat.outboundBytes.Add(size)
+		}
+		return onData(u)
+	})
 }

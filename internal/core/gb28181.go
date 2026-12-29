@@ -14,14 +14,15 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/defs"
-	"github.com/bluenviron/mediamtx/internal/staticsources/gb28181"
+	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
+	gbsource "github.com/bluenviron/mediamtx/internal/staticsources/gb28181"
 )
 
 // All session mutations run on the path manager goroutine. Binding and dialing
 // happen on the source goroutine, so a slow peer cannot block the path manager.
 type gbSession struct {
 	request  defs.APIGB28181Open
-	receiver *gb28181.Receiver
+	receiver *gbsource.Receiver
 	id       string
 	created  time.Time
 	ssrc     string
@@ -29,15 +30,27 @@ type gbSession struct {
 	opened   bool
 }
 
-func validateGBStream(name string) error {
+func validateReceiverStream(name string) error {
 	if name == "all" || name == "all_others" {
 		return fmt.Errorf("reserved stream name")
 	}
 	return conf.IsValidPathName(name)
 }
 
+func normalizeGBPayloadType(pt *uint8) error {
+	if *pt == 0 {
+		*pt = gb28181.DefaultPayloadType
+	} else if *pt < 96 || *pt > 127 {
+		return fmt.Errorf("payloadType must be between 96 and 127")
+	}
+	return nil
+}
+
 func normalizeGB(req *defs.APIGB28181Open) error {
-	if err := validateGBStream(req.Stream); err != nil {
+	if err := validateReceiverStream(req.Stream); err != nil {
+		return err
+	}
+	if err := normalizeGBPayloadType(&req.PayloadType); err != nil {
 		return err
 	}
 	if req.SSRC != "" {
@@ -80,10 +93,10 @@ func normalizeGB(req *defs.APIGB28181Open) error {
 	return nil
 }
 
-func (pm *pathManager) gbDo(ctx context.Context, fn func() error) error {
+func (pm *pathManager) receiverDo(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
 	select {
-	case pm.chGB <- func() { done <- fn() }:
+	case pm.chReceiver <- func() { done <- fn() }:
 		return <-done
 	case <-ctx.Done():
 		return ctx.Err()
@@ -120,8 +133,8 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 	if pm.paths[req.Stream] != nil || pm.pathConfs[req.Stream] != nil {
 		return nil, fmt.Errorf("%w: stream already exists", defs.ErrGB28181Conflict)
 	}
-	c := pm.gbConfig()
-	r := &gb28181.Receiver{Ready: make(chan struct{})}
+	c := pm.receiverConfig()
+	r := &gbsource.Receiver{Ready: make(chan struct{})}
 	if req.Port == 0 && req.Transport != "tcp-active" {
 		r.First, r.Last, _ = c.GB28181Ports()
 	}
@@ -139,14 +152,20 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 		}
 		source = network + "+gb28181://" + net.JoinHostPort(req.IP, strconv.Itoa(int(req.Port))) + "?ssrc=" + s.ssrc
 	}
-	pc, err := c.GB28181Path(req.Stream, source, req.Multiplex, req.Record, pm)
+	if req.PayloadType != gb28181.DefaultPayloadType {
+		source += "&pt=" + strconv.Itoa(int(req.PayloadType))
+	}
+	if req.Passthrough {
+		source += "&passthrough=true"
+	}
+	pc, err := c.ReceiverPath(req.Stream, source, req.Multiplex, req.Record, pm)
 	if err != nil {
 		return nil, err
 	}
 	pm.pathConfs[req.Stream] = pc
 	pm.gbSessions[req.Stream] = s
-	if len(pm.gbSessions) == 1 {
-		pm.gbTicker.Reset(250 * time.Millisecond)
+	if len(pm.gbSessions)+len(pm.jtSessions) == 1 {
+		pm.receiverTicker.Reset(250 * time.Millisecond)
 	}
 	pm.createPath(pc, req.Stream, nil)
 	return s, nil
@@ -158,8 +177,8 @@ func (pm *pathManager) removeGB(name string) {
 	if pa := pm.paths[name]; pa != nil {
 		pm.doClosePath(pa)
 	}
-	if len(pm.gbSessions) == 0 {
-		pm.gbTicker.Stop()
+	if len(pm.gbSessions)+len(pm.jtSessions) == 0 {
+		pm.receiverTicker.Stop()
 	}
 }
 
@@ -187,6 +206,7 @@ func (pm *pathManager) gbItem(s *gbSession) (*defs.APIGB28181Session, error) {
 		ID: s.id, Stream: s.request.Stream, Created: s.created, LocalAddr: info.LocalAddr, RemoteAddr: info.RemoteAddr,
 		Port: addr.Port(), SSRC: s.ssrc, Transport: info.Transport, Multiplex: info.Multiplex, Timeout: s.request.Timeout,
 		Listening: info.Transport != "tcp-active", Online: pm.paths[s.request.Stream].available,
+		PayloadType: info.PayloadType, Passthrough: info.Passthrough,
 		InboundRTPPackets: info.InboundRTPPackets,
 		WaitingKeyFrame:   s.receiver.WaitingKeyFrame(),
 		Record:            pm.pathConfs[s.request.Stream].Record,
@@ -199,7 +219,7 @@ func (pm *pathManager) GB28181Open(ctx context.Context, req defs.APIGB28181Open)
 		return nil, err
 	}
 	var s *gbSession
-	err := pm.gbDo(ctx, func() error {
+	err := pm.receiverDo(ctx, func() error {
 		var e error
 		s, e = pm.reserveGB(req)
 		if e == nil {
@@ -220,7 +240,7 @@ func (pm *pathManager) GB28181Open(ctx context.Context, req defs.APIGB28181Open)
 	var item *defs.APIGB28181Session
 	// Even when the client goes away, release its reservation. Check identity
 	// before touching a path that may have been closed and opened again.
-	err = pm.gbDo(pm.ctx, func() error {
+	err = pm.receiverDo(pm.ctx, func() error {
 		if pm.gbSessions[req.Stream] != s {
 			return fmt.Errorf("%w: session replaced or closed", defs.ErrGB28181Conflict)
 		}
@@ -248,13 +268,13 @@ func (pm *pathManager) GB28181Open(ctx context.Context, req defs.APIGB28181Open)
 
 // GB28181KeepAlive refreshes the read and idle deadlines of one receiver.
 func (pm *pathManager) GB28181KeepAlive(ctx context.Context, req defs.APIGB28181KeepAlive) error {
-	if err := validateGBStream(req.Stream); err != nil {
+	if err := validateReceiverStream(req.Stream); err != nil {
 		return err
 	}
 	if req.ID == "" {
 		return fmt.Errorf("session ID is required")
 	}
-	return pm.gbDo(ctx, func() error {
+	return pm.receiverDo(ctx, func() error {
 		s := pm.gbSessions[req.Stream]
 		if s == nil || !s.opened {
 			return conf.ErrPathNotFound
@@ -271,10 +291,10 @@ func (pm *pathManager) GB28181KeepAlive(ctx context.Context, req defs.APIGB28181
 
 // GB28181Close releases only the matching transient stream.
 func (pm *pathManager) GB28181Close(ctx context.Context, req defs.APIGB28181Close) error {
-	if err := validateGBStream(req.Stream); err != nil {
+	if err := validateReceiverStream(req.Stream); err != nil {
 		return err
 	}
-	return pm.gbDo(ctx, func() error {
+	return pm.receiverDo(ctx, func() error {
 		s := pm.gbSessions[req.Stream]
 		if s == nil {
 			return conf.ErrPathNotFound
@@ -290,7 +310,7 @@ func (pm *pathManager) GB28181Close(ctx context.Context, req defs.APIGB28181Clos
 // GB28181List snapshots bound sessions, optionally restricted to a stream.
 func (pm *pathManager) GB28181List(ctx context.Context, name string) ([]defs.APIGB28181Session, error) {
 	items := []defs.APIGB28181Session{}
-	err := pm.gbDo(ctx, func() error {
+	err := pm.receiverDo(ctx, func() error {
 		if name != "" {
 			s := pm.gbSessions[name]
 			if s == nil || !s.opened {

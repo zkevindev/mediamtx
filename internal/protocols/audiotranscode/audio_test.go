@@ -19,7 +19,7 @@ func TestAudioFallback(t *testing.T) {
 	for _, mu := range []bool{false, true} {
 		g := &format.G711{MULaw: mu, SampleRate: 8000, ChannelCount: 1}
 		require.Nil(t, SetupAAC(&stream.Reader{}, g))
-		r := &stream.Reader{GB28181: true}
+		r := &stream.Reader{CameraSource: true}
 		f := SetupAAC(r, g)
 		require.NotNil(t, f)
 		require.Same(t, f, SetupAAC(r, f))
@@ -73,7 +73,7 @@ func TestTimelineDiscontinuity(t *testing.T) {
 
 func TestSharedAudioFallback(t *testing.T) {
 	g := &format.G711{PayloadTyp: 8, SampleRate: 8000, ChannelCount: 1}
-	aac := SetupAAC(&stream.Reader{GB28181: true}, g)
+	aac := SetupAAC(&stream.Reader{CameraSource: true}, g)
 	aac.PayloadTyp, aac.SizeLength, aac.IndexLength, aac.IndexDeltaLength = 96, 13, 3, 3
 
 	// The first subscriber uses the HTTP track selector, the second uses the
@@ -83,7 +83,7 @@ func TestSharedAudioFallback(t *testing.T) {
 		t.Helper()
 		media := &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{f}}
 		s := &stream.Stream{
-			GB28181: true, OrigDesc: &description.Session{Medias: []*description.Media{media}},
+			CameraSource: true, OrigDesc: &description.Session{Medias: []*description.Media{media}},
 			WriteQueueSize: 64, UDPMaxPayloadSize: 1462, Parent: test.NilLogger,
 		}
 		require.NoError(t, s.Initialize())
@@ -93,7 +93,7 @@ func TestSharedAudioFallback(t *testing.T) {
 
 		var outputs [2]chan *unit.Unit
 		for i := range outputs {
-			r := &stream.Reader{GB28181: true, Parent: test.NilLogger}
+			r := &stream.Reader{CameraSource: true, Parent: test.NilLogger}
 			outputs[i] = make(chan *unit.Unit, 64)
 			cb := func(u *unit.Unit) error {
 				outputs[i] <- u

@@ -102,7 +102,7 @@ func (mi *muxerInstance) initialize() error {
 	}
 
 	mi.reader = &stream.Reader{
-		GB28181:           mi.stream.GB28181,
+		CameraSource:      mi.stream.CameraSource,
 		SkipOutboundBytes: true,
 		Parent:            mi,
 	}

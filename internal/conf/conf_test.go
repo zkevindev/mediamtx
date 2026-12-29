@@ -1582,6 +1582,18 @@ func TestPathDefaultsValidation(t *testing.T) {
 			"pathDefaults: 'rtspUDPSourcePortRange' must contain exactly two ports",
 		},
 		{
+			"JT1078 duplicate SIM and channel",
+			"paths:\n  a:\n    source: tcp+jt1078://127.0.0.1:30001?sim=123&channel=1\n" +
+				"  b:\n    source: tcp+jt1078://127.0.0.1:30001?sim=0123&channel=1\n",
+			"duplicate JT1078 route on tcp:127.0.0.1:30001 in paths 'a' and 'b'",
+		},
+		{
+			"JT1078 mixed SIM sizes",
+			"paths:\n  a:\n    source: udp+jt1078://127.0.0.1:30001?sim=123&channel=1\n" +
+				"  b:\n    source: udp+jt1078://127.0.0.1:30001?sim=1234567890123&channel=2\n",
+			"mixed JT1078 SIM widths on udp:127.0.0.1:30001",
+		},
+		{
 			"GB28181 shared source without SSRC",
 			"paths:\n  camera:\n    source: udp+gb28181://127.0.0.1:30000\n    gb28181Multiplex: true\n",
 			"'gb28181Multiplex' requires a UDP or passive TCP source with an explicit SSRC",

@@ -52,9 +52,12 @@ def ready(url):
 
 
 @contextlib.contextmanager
-def service(args, cwd):
+def service(args, cwd, *, password=PASSWORD):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MTX_", "RTSP_"))}
-    env["GB28181_PASSWORD"] = PASSWORD
+    if password is None:
+        env.pop("GB28181_PASSWORD", None)
+    else:
+        env["GB28181_PASSWORD"] = password
     proc = subprocess.Popen(args, cwd=cwd, env=env)
     try:
         yield
@@ -130,8 +133,8 @@ class Camera:
         self.sock.send(msg.encode())
         self.receive(f"SIP/2.0 {status}")
 
-    def answer(self, method, status="200 OK"):
-        req = self.receive(method + " ")
+    def answer(self, method, status="200 OK", *, request=None):
+        req = request or self.receive(method + " ")
         head, body = req.split("\r\n\r\n", 1)
         headers = dict(line.split(": ", 1) for line in head.split("\r\n")[1:])
         out = f"SIP/2.0 {status}\r\n"

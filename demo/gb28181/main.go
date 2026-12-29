@@ -24,6 +24,8 @@ import (
 var validID = regexp.MustCompile(`^[0-9]{20}$`)
 
 type config struct {
+	securityCheck, securityControls                            bool
+	securityDir, securityTrust                                 string
 	alarmFile                                                  string
 	id, realm, ip, mediaIP, mediaAddr, api, httpAddr, password string
 	sipPort                                                    int
@@ -33,10 +35,10 @@ type config struct {
 
 type platform struct {
 	config
-	client *sipgo.Client
-	ua     *sipgo.DialogUA
-	serial atomic.Uint32
-	moving sync.Map // device/channel with a pending PTZ stop
+	security signalingSecurity
+	ua       *sipgo.DialogUA
+	serial   atomic.Uint32
+	moving   sync.Map // device/channel with a pending PTZ stop
 
 	mu          sync.Mutex
 	talks       map[string]*talkSession
@@ -62,6 +64,10 @@ func main() {
 	flag.StringVar(&c.api, "mtx", "http://127.0.0.1:9997", "MediaMTX Control API base URL")
 	flag.StringVar(&c.httpAddr, "http", "127.0.0.1:18080", "local control HTTP address")
 	flag.StringVar(&c.alarmFile, "alarm-file", "", "optional JSON file for the last 100 alarms")
+	flag.StringVar(&c.securityDir, "experimental-gb35114", "", "experimental GB 35114 SM2 signaling certificate directory (requires -tags gb35114)")
+	flag.StringVar(&c.securityTrust, "gb35114-trust", "", "optional GB 35114 local CA and CRL directory (requires -experimental-gb35114)")
+	flag.BoolVar(&c.securityCheck, "gb35114-check", false, "check the GB 35114 certificate files and exit without opening listeners")
+	flag.BoolVar(&c.securityControls, "gb35114-media-controls", false, "allow experimental signed video signature/encryption commands on test devices")
 	flag.Parse()
 	if uint64(c.mediaTimeout) > 1<<32-1 || c.heartbeatTimeout < 0 {
 		log.Fatal("invalid timeout")
@@ -78,7 +84,7 @@ func main() {
 			log.Fatal("use a reachable IPv4 address for -ip and -media-ip")
 		}
 	}
-	if c.password == "" {
+	if c.password == "" && c.securityDir == "" {
 		log.Print("GB28181_PASSWORD unset: registration authentication disabled for testing")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -89,6 +95,25 @@ func main() {
 }
 
 func run(ctx context.Context, c config) error {
+	var security signalingSecurity
+	if (c.securityCheck || c.securityTrust != "" || c.securityControls) && c.securityDir == "" {
+		return fmt.Errorf("GB 35114 options require -experimental-gb35114")
+	}
+	if c.securityDir != "" {
+		if c.password != "" {
+			return fmt.Errorf("unset GB28181_PASSWORD when using experimental GB 35114")
+		}
+		var err error
+		security, err = loadSecurity(c.id, c.securityDir, c.securityTrust)
+		if err != nil {
+			return fmt.Errorf("experimental GB 35114: %w", err)
+		}
+		if c.securityCheck {
+			log.Print("GB 35114 certificate checks passed, no listeners started")
+			return nil
+		}
+		log.Print("experimental GB 35114 signaling enabled, no media verification or decryption")
+	}
 	pc, err := net.ListenPacket("udp4", fmt.Sprintf("%s:%d", c.ip, c.sipPort))
 	if err != nil {
 		return err
@@ -115,7 +140,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	p := &platform{talks: make(map[string]*talkSession), config: c, client: client, devices: make(map[string]*device),
+	p := &platform{security: security, talks: make(map[string]*talkSession), config: c, devices: make(map[string]*device),
 		challenges: make(map[string]challenge), calls: make(map[string]*call)}
 	if err := p.loadAlarms(); err != nil {
 		return fmt.Errorf("load alarms: %w", err)
@@ -124,11 +149,11 @@ func run(ctx context.Context, c config) error {
 		Address: sip.Uri{Scheme: "sip", User: c.id, Host: c.ip, Port: c.sipPort},
 	}}
 	server.OnRegister(p.register)
-	server.OnMessage(p.message)
-	server.OnBye(p.bye)
-	server.OnInvite(p.talkInvite)
-	server.OnAck(p.talkAck)
-	server.OnOptions(func(req *sip.Request, tx sip.ServerTransaction) { reply(req, tx, 200, "OK") })
+	server.OnMessage(p.secureHandler(p.message))
+	server.OnBye(p.secureHandler(p.bye))
+	server.OnInvite(p.secureHandler(p.talkInvite))
+	server.OnAck(p.secureHandler(p.talkAck))
+	server.OnOptions(p.secureHandler(func(req *sip.Request, tx sip.ServerTransaction) { reply(req, tx, 200, "OK") }))
 
 	ln, err := net.Listen("tcp", c.httpAddr)
 	if err != nil {

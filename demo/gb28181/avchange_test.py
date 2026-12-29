@@ -87,11 +87,17 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
             pack = bytes.fromhex("000001ba440004000401000003f8") + psm + pes(224, pts, frame)
             if a:
                 pack += pes(192, pts, audio)
-            for pos in range(0, len(pack), 1200):
-                pt = 224 if pos + 1200 >= len(pack) else 96
-                pkt = struct.pack("!BBHII", 128, pt, seq % 65536, pts, int(call["ssrc"])) + pack[pos:pos+1200]
-                sock.sendall(struct.pack("!H", len(pkt)) + pkt if mode == "tcp" else pkt)
+            mtu = min(1200, len(pack)//4) if mode == "udp" else 1200
+            packets = []
+            for pos in range(0, len(pack), mtu):
+                pt = 224 if pos + mtu >= len(pack) else 96
+                packets.append(struct.pack("!BBHII", 128, pt, seq % 65536, pts, int(call["ssrc"])) + pack[pos:pos+mtu])
                 seq += 1
+            if mode == "udp":
+                # Check source and relay decoding while every PS pack arrives out of order.
+                packets[1:3] = [packets[2], packets[2], packets[1], packets[1]]
+            for pkt in packets:
+                sock.sendall(struct.pack("!H", len(pkt)) + pkt if mode == "tcp" else pkt)
             pts += step
             stop.wait(step / 90000)
 
@@ -143,6 +149,8 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
                 for name in (path, "relay"):
                     info = http(api + "paths/get/" + name)["source"]["gb28181"]
                     assert info["decodeErrors"] == info["inboundRTPPacketsLost"] == 0, info
+                    if name == path and mode == "udp":
+                        assert info["inboundRTPPacketsReordered"] > 0 and info["inboundRTPPacketsLate"] > 0, info
                 if not index:
                     player = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-rtsp_transport", "tcp",
                                                "-analyzeduration", "300000", "-i", f"rtsp://{HOST}:{rtsp}/relay",

@@ -172,7 +172,10 @@ async function closeSession(session: GBSession) {
             <ChevronDown :size="16" />
             <span
               ><b :title="r.name">{{ r.name }}</b
-              ><small>{{ r.session ? "动态" : "静态配置" }} · 详情</small></span
+              ><small
+                >{{ r.session ? "动态" : "静态配置" }} ·
+                {{ r.passthrough ? "PS 透传" : "详情" }}</small
+              ></span
             >
           </button>
           <span
@@ -207,6 +210,7 @@ async function closeSession(session: GBSession) {
               ><Copy :size="13" />
             </button>
             <span v-else>自动识别</span>
+            <small v-if="r.payloadType">PT {{ r.payloadType }}</small>
           </div>
           <div class="counts">
             <span
@@ -217,9 +221,11 @@ async function closeSession(session: GBSession) {
           </div>
           <div class="ops">
             <button
-              title="预览"
+              :title="
+                r.passthrough ? 'PS 透传需使用支持该格式的 RTSP 客户端' : '预览'
+              "
               aria-label="预览"
-              :disabled="!r.path?.available"
+              :disabled="!r.path?.available || r.passthrough"
               @click="emit('preview', r.name)"
             >
               <Play :size="16" />
@@ -276,8 +282,21 @@ async function closeSession(session: GBSession) {
                   {{ r.stats.inboundRTPPacketsLost }} /
                   {{ r.stats.inboundRTPPacketsInError }}
                 </dd>
-                <dt>解复用错误 / 队列丢包</dt>
-                <dd>{{ r.stats.decodeErrors }} / {{ r.stats.queueDrops }}</dd>
+                <template v-if="r.passthrough">
+                  <dt>队列丢包</dt>
+                  <dd>{{ r.stats.queueDrops }}</dd>
+                </template>
+                <template v-else>
+                  <dt>解复用错误 / 队列丢包</dt>
+                  <dd>{{ r.stats.decodeErrors }} / {{ r.stats.queueDrops }}</dd>
+                </template>
+                <template v-if="r.stats.transport === 'udp'">
+                  <dt>乱序恢复 / 迟到或重复</dt>
+                  <dd>
+                    {{ r.stats.inboundRTPPacketsReordered }} /
+                    {{ r.stats.inboundRTPPacketsLate }}
+                  </dd>
+                </template>
                 <template v-if="r.stats.listener">
                   <dt>共享路数 / 未知 SSRC</dt>
                   <dd>

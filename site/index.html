@@ -10,7 +10,7 @@
     />
     <meta
       name="description"
-      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过中文控制台或动态收流 API 管理国标收流端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 GOP 缓存快速起播、按秒快发、HEVC 转推、配置热加载和 Prometheus 监控。"
+      content="面向直播、视频监控和车载视频的开源媒体服务器。接入 RTMP、RTSP、GB/T 28181 和 JT/T 1078，支持国标 PS 透传、UDP 乱序恢复和 GOP 缓存快速起播。通过中文控制台和 API 管理收流，分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC。"
     />
     <meta property="og:type" content="website" />
     <meta
@@ -581,6 +581,8 @@
       .choice {
         margin: 22px 0;
       }
+      #routes .choice,
+      #gb28181-api .choice,
       #ops .choice {
         justify-content: space-between;
         gap: 6px;
@@ -1620,10 +1622,7 @@
       <section class="view" id="top" aria-labelledby="headline">
         <div class="pitch">
           <h1 id="headline">多协议接入<br />多终端分发</h1>
-          <p>
-            面向直播和监控的开源媒体服务器。<br />支持国标收流和 GOP
-            缓存快速起播。
-          </p>
+          <p>接入直播、国标监控和车载视频。<br />用 GOP 缓存加快首帧显示。</p>
           <noscript>
             <p>
               <a class="link" href="media/mediamtx-fusion.mp4?v=3"
@@ -1727,6 +1726,9 @@
             <button aria-pressed="true" aria-controls="rtmp">RTMP 推流</button>
             <button aria-pressed="false" aria-controls="rtsp">RTSP 拉流</button>
             <button aria-pressed="false" aria-controls="gb">GB/T 28181</button>
+            <button aria-pressed="false" aria-controls="jt1078">
+              JT/T 1078
+            </button>
           </div>
         </div>
         <div class="op-text">
@@ -1750,9 +1752,29 @@
               >或<a class="link" href="#gb28181-api">动态收流 API</a>申请端口和
               SSRC。
             </p>
-            <button class="link" data-open="gb-static" aria-haspopup="dialog">
-              单端口接入示例
-            </button>
+            <div class="tools">
+              <button class="link" data-open="gb-static" aria-haspopup="dialog">
+                单端口接入示例
+              </button>
+              <a class="link" href="#gb-passthrough">加密 PS 透传</a>
+            </div>
+          </div>
+          <div class="ingest" id="jt1078" hidden>
+            <p>
+              车载终端通过 TCP 或 UDP 上传音视频。按 SIM
+              和逻辑通道号分流，多辆车可共用一个端口。外部 JT/T 808
+              平台负责注册、鉴权和点播。
+            </p>
+            <div class="tools">
+              <button class="link" data-open="jt-open" aria-haspopup="dialog">
+                申请收流端口
+              </button>
+              <a
+                class="link"
+                href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/jt808"
+                >用 WuSim 联调</a
+              >
+            </div>
           </div>
 
           <div class="tools">
@@ -1909,6 +1931,9 @@
             <button aria-pressed="false" aria-controls="gb-close">
               关闭会话
             </button>
+            <button aria-pressed="false" aria-controls="gb-passthrough">
+              PS 透传
+            </button>
           </div>
         </div>
         <div class="ops" id="gb-open">
@@ -1949,6 +1974,45 @@ result=$(curl -fsS "$base/open" --json '{
   "stream": "live/bridge",
   "ip": "127.0.0.1", "port": 0,
   "transport": "udp", "multiplex": true,
+  "timeout": 120
+}')
+echo "$result" | jq .data</code></pre>
+          </div>
+        </div>
+        <div class="ops" id="gb-passthrough" hidden>
+          <div class="op-text">
+            <h3>保留加密视频的原始 PS 数据</h3>
+            <p>
+              开启 <code>passthrough</code> 后，可通过 RTSP 或国标级联转发整条
+              PS 流。接收端需支持 PS 和对应编码，并负责验签、解密和解码。
+            </p>
+            <p>
+              GB 35114 实验工具可录制原始 PS 样本，离线查看 SVAC
+              安全参数。收流在线只表示媒体已到达。
+            </p>
+            <a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/demo/gb28181/GB35114.md"
+              >查看 GB 35114 联调说明</a
+            >
+          </div>
+          <div class="console">
+            <div class="bar">
+              <code>POST /v3/gb28181/open</code>
+              <button
+                class="copy"
+                data-target="gb-ps-cmd"
+                aria-label="复制 PS 透传收流命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="gb-ps-cmd">base=http://127.0.0.1:9997/v3/gb28181
+result=$(curl -fsS "$base/open" --json '{
+  "stream": "gb/relay",
+  "ip": "127.0.0.1",
+  "transport": "udp",
+  "passthrough": true,
   "timeout": 120
 }')
 echo "$result" | jq .data</code></pre>
@@ -2120,8 +2184,8 @@ curl -fsS "$base/list" | jq .data</code></pre>
               留空可自动分配。UDP 和被动 TCP 可按 SSRC 分流。
             </p>
             <p>
-              复制 SDP 参数交给 SIP 平台点播。收流后可查看 RTP
-              收包数、丢包率和画面。
+              复制 SDP 参数交给 SIP 平台点播。收流后可区分 UDP
+              乱序恢复、迟到或重复包和丢包，并预览已解复用的视频。
             </p>
             <div class="tools">
               <a class="link" href="#gb28181-api">动态收流 API</a
@@ -2516,7 +2580,7 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
           </p>
           <p>
             Fusion 在此基础上增加 HTTP-FLV、HTTP-fMP4、GOP
-            缓存快发、统一播放入口和国标媒体接入，扩展了 HEVC
+            缓存快发、统一播放入口、国标和车载媒体接入，扩展了 HEVC
             兼容性与协议统计，并提供中文控制台和可视化配置管理。
           </p>
           <div class="inline">
@@ -2599,6 +2663,50 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
         playsinline
         preload="metadata"
       ></video>
+    </dialog>
+    <dialog id="jt-open" aria-labelledby="jt-open-heading" closedby="any">
+      <div class="bar">
+        <h2 id="jt-open-heading">接入一辆车的前置摄像头</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+      <p>
+        开启 Control API 后，在本机申请临时端口。SIM
+        和通道号须与终端上报的媒体包一致。
+      </p>
+      <div class="bar">
+        <code>POST /v3/jt1078/open</code>
+        <button
+          class="copy"
+          data-target="jt-open-cmd"
+          aria-label="复制车载收流命令"
+        >
+          复制
+        </button>
+      </div>
+      <pre><code id="jt-open-cmd">base=http://127.0.0.1:9997/v3/jt1078
+result=$(curl -fsS "$base/open" --json '{
+  "stream": "live/bridge",
+  "sim": "13800000001", "channel": 1,
+  "transport": "tcp", "timeout": 30
+}')
+echo "$result" | jq .data</code></pre>
+      <p>
+        让 JT/T 808 平台把媒体地址和返回的 <code>data.port</code> 写入
+        <code>0x9101</code
+        >。本例仅监听本机。跨机器测试请设置终端可达的监听地址。
+      </p>
+      <p>
+        等 <code>online</code> 为真且视频帧数增长后，使用本页的播放地址。UDP
+        收流还可在控制台查看乱序恢复和迟到包。<a
+          class="link"
+          href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/24-jt1078.md"
+          >查看固定端口、对讲和关流示例</a
+        >
+      </p>
     </dialog>
     <dialog id="gb-static" aria-labelledby="gb-static-heading" closedby="any">
       <div class="bar">

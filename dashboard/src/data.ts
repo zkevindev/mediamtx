@@ -6,35 +6,64 @@ export type GBSession = {
   remoteAddr: string;
   port: number;
   ssrc: string;
+  payloadType: number;
+  passthrough: boolean;
   transport: "udp" | "tcp-passive" | "tcp-active";
   multiplex: boolean;
   timeout: number;
   listening: boolean;
   online: boolean;
 };
+export type MediaListener = {
+  routes: number;
+  packets: number;
+  queueDrops: number;
+  filteredPackets: number;
+  invalidPackets: number;
+  bytes: number;
+};
+export type JT1078 = {
+  sim: string;
+  channel: number;
+  missingPackets: number;
+  reorderedPackets: number;
+  latePackets: number;
+  localAddr: string;
+  remoteAddr: string;
+  transport: "tcp" | "udp";
+  inboundPackets: number;
+  outboundPackets: number;
+  decodeErrors: number;
+  queueDrops: number;
+  listener?: MediaListener & { unknownRoutes: number };
+};
+export function jtRoute(j: JT1078) {
+  return "SIM 尾号 " + j.sim.slice(-4) + " · 通道 " + j.channel;
+}
 export type GB = {
   ssrc: number | null;
+  payloadType: number;
+  passthrough: boolean;
   localAddr: string;
   remoteAddr: string;
   transport: string;
   multiplex: boolean;
   inboundRTPPackets: number;
   inboundRTPPacketsLost: number;
+  inboundRTPPacketsReordered: number;
+  inboundRTPPacketsLate: number;
   inboundRTPPacketsInError: number;
   decodeErrors: number;
   queueDrops: number;
   inboundBytes: number;
-  listener?: {
-    routes: number;
-    packets: number;
-    unknownSSRC: number;
-    queueDrops: number;
-    filteredPackets: number;
-    invalidPackets: number;
-    bytes: number;
-  };
+  listener?: MediaListener & { unknownSSRC: number };
 };
-export type Client = { type: string; id: string; gb28181?: GB };
+export type Client = {
+  type: string;
+  id: string;
+  gb28181?: GB;
+  jt1078?: JT1078;
+};
 export type Connection = Client & {
   state: "publish" | "read" | "forward";
   created: string;
@@ -134,6 +163,7 @@ export function protocol(value: string) {
     (
       {
         gb28181: "GB28181",
+        jt1078: "JT/T 1078",
         httpFlv: "HTTP-FLV",
         httpFmp4: "HTTP-fMP4",
         webRTC: "WebRTC",
@@ -148,6 +178,12 @@ export function codecName(codec: string) {
   return codec === "MPEG-4 Audio"
     ? "AAC"
     : codec.replace(/^([HG])(\d{3})$/, "$1.$2");
+}
+export function isPS(s: Stream) {
+  return (
+    s.source?.gb28181?.passthrough ||
+    (s.tracks2.length === 1 && s.tracks2[0].codec === "MPEG-PS")
+  );
 }
 export function codecs(s: Stream) {
   return s.tracks2.map((t) => codecName(t.codec)).join(" · ") || "—";

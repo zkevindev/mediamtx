@@ -23,6 +23,12 @@ var structs = []struct {
 	externalName string
 	typ          reflect.Type
 }{
+	{externalName: "JT1078Open", typ: reflect.TypeOf(defs.APIJT1078Open{})},
+	{externalName: "JT1078Target", typ: reflect.TypeOf(defs.APIJT1078Target{})},
+	{externalName: "JT1078Audio", typ: reflect.TypeOf(defs.APIJT1078Audio{})},
+	{externalName: "JT1078Listener", typ: reflect.TypeOf(defs.APIJT1078Listener{})},
+	{externalName: "JT1078Source", typ: reflect.TypeOf(defs.APIJT1078Source{})},
+	{externalName: "JT1078Session", typ: reflect.TypeOf(defs.APIJT1078Session{})},
 	{externalName: "GB28181Open", typ: reflect.TypeOf(defs.APIGB28181Open{})},
 	{externalName: "GB28181KeepAlive", typ: reflect.TypeOf(defs.APIGB28181KeepAlive{})},
 	{externalName: "GB28181Close", typ: reflect.TypeOf(defs.APIGB28181Close{})},
@@ -492,6 +498,9 @@ func isStructEnum(rt reflect.Type) bool {
 		return true
 
 	case reflect.TypeOf(defs.APIForwardDestState("")):
+		return true
+
+	case reflect.TypeOf(defs.APIGB28181SendState("")):
 		return true
 
 	case reflect.TypeOf(defs.APIPathTrackCodec("")):

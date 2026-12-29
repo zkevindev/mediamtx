@@ -1,0 +1,192 @@
+package jt1078
+
+import (
+	"errors"
+	"sync/atomic"
+	"time"
+
+	"github.com/bluenviron/mediamtx/internal/conf"
+	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/jt1078"
+	"github.com/bluenviron/mediamtx/internal/protocols/udp"
+)
+
+type parent interface {
+	logger.Writer
+	SetReady(defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
+	SetNotReady()
+}
+
+// Source receives an explicitly configured SIM and channel.
+type Source struct {
+	Parent            parent
+	Pool              *Pool
+	Receiver          *Receiver
+	ReadTimeout       conf.Duration
+	UDPReadBufferSize uint
+	active            atomic.Pointer[Receiver]
+}
+
+// Log implements logger.Writer.
+func (s *Source) Log(level logger.Level, format string, args ...any) {
+	s.Parent.Log(level, "[JT1078 source] "+format, args...)
+}
+
+// APISourceDescribe returns the path's source type and media statistics.
+func (s *Source) APISourceDescribe() *defs.APIPathSource {
+	item := &defs.APIPathSource{Type: defs.APIPathSourceTypeJT1078Source}
+	if r := s.active.Load(); r != nil {
+		item.JT1078 = r.Status()
+	}
+	return item
+}
+
+// Info implements staticSource.
+func (s *Source) Info() defs.StaticSourceInfo {
+	if r := s.active.Load(); r != nil {
+		return defs.StaticSourceInfo{TypeSpecific: r.Status()}
+	}
+	return defs.StaticSourceInfo{}
+}
+
+// Run starts receiving and isolates decoder state across TCP connections and UDP timeouts.
+func (s *Source) Run(params defs.StaticSourceRunParams) error {
+	u, err := jt1078.ParseURL(params.ResolvedSource)
+	if err != nil {
+		return err
+	}
+	r := s.Receiver
+	if r == nil {
+		if s.Pool == nil {
+			return errors.New("JT1078 listener pool unavailable")
+		}
+		r, err = s.Pool.Subscribe(u, time.Duration(s.ReadTimeout), s.UDPReadBufferSize)
+		if err != nil {
+			return err
+		}
+	}
+	defer r.Close()
+	s.active.Store(r)
+	defer s.active.Store(nil)
+	s.Log(logger.Info, "listening on %s (%s)", r.l.addr, u.Network)
+
+	var decoder jt1078.Decoder
+	var reorder udp.Reorderer[jt1078.Packet]
+	var gap <-chan time.Time
+	ready := make([]*jt1078.Packet, 0, 1)
+	ss := &session{parent: s.Parent}
+	reset := func() {
+		if r.online.Swap(false) {
+			s.Parent.SetNotReady()
+		}
+		decoder = jt1078.Decoder{}
+		reorder = udp.Reorderer[jt1078.Packet]{}
+		gap = nil
+		ss = &session{parent: s.Parent}
+	}
+	idle := time.NewTimer(time.Hour)
+	idle.Stop()
+	defer idle.Stop()
+	var probe <-chan time.Time
+	for {
+		var input *jt1078.Packet
+		select {
+		case <-params.Context.Done():
+			return params.Context.Err()
+		case <-params.ReloadConf:
+			continue
+		case <-r.l.done:
+			return r.l.err
+		case <-r.renew:
+			idle.Reset(r.l.timeout)
+			continue
+		case <-idle.C:
+			r.mu.Lock()
+			remaining := r.l.timeout - time.Since(r.activity)
+			if remaining > 0 || len(r.packets) > 0 {
+				r.mu.Unlock()
+				idle.Reset(max(remaining, time.Millisecond))
+				continue
+			}
+			r.info.RemoteAddr = ""
+			r.mu.Unlock()
+			probe = nil
+			reset()
+			continue
+		case <-probe:
+			probe = nil
+			if err = ss.start(); err != nil {
+				return err
+			}
+			r.online.Store(true)
+			continue
+		case <-gap:
+			// Drain even if the missing fragment was the last datagram.
+		case input = <-r.packets:
+			if input == nil {
+				probe = nil
+				reset()
+				continue
+			}
+			if u.Network == "udp" {
+				idle.Reset(r.l.timeout)
+			}
+		}
+		if u.Network == "udp" {
+			var seq uint16
+			if input != nil {
+				seq = input.Sequence
+			}
+			var counts udp.ReorderCounts
+			ready, counts = reorder.Push(ready[:0], seq, input)
+			if reorder.Deadline.IsZero() {
+				gap = nil
+			} else if gap == nil {
+				gap = time.After(time.Until(reorder.Deadline))
+			}
+			if counts != (udp.ReorderCounts{}) {
+				r.mu.Lock()
+				r.info.MissingPackets += counts.Missing
+				r.info.ReorderedPackets += counts.Reordered
+				r.info.LatePackets += counts.Late
+				r.mu.Unlock()
+			}
+		} else {
+			ready = append(ready[:0], input)
+		}
+		for _, p := range ready {
+			frame, decodeErr := decoder.Decode(p)
+			if decodeErr != nil {
+				ss.waitKey = true
+				ss.audioClock = audioClock{}
+				r.decodeError()
+			}
+			if frame == nil {
+				continue
+			}
+			f, parseErr := parseFrame(frame)
+			if parseErr != nil {
+				r.decodeError()
+				continue
+			}
+			if err = ss.write(f); err != nil {
+				return err
+			}
+			if ss.stream != nil {
+				probe = nil
+				r.online.Store(true)
+			} else if len(ss.pending) != 0 && probe == nil {
+				// JT1078 has no track map. Keep the first keyframe while probing for audio.
+				probe = time.After(400 * time.Millisecond)
+			}
+		}
+		clear(ready)
+	}
+}
+
+func (r *Receiver) decodeError() {
+	r.mu.Lock()
+	r.info.DecodeErrors++
+	r.mu.Unlock()
+}

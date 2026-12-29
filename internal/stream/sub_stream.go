@@ -215,5 +215,5 @@ func (ss *SubStream) WriteUnit(inMedia *description.Media, inFormat format.Forma
 	ssm := ss.medias[inMedia]
 	ssf := ssm.formats[inFormat]
 
-	ssf.writeUnit(u, !ss.offline)
+	ssf.writeUnit(u, !ss.offline, ss.Stream.rtspStream != nil || ss.Stream.rtspsStream != nil)
 }

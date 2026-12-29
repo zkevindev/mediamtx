@@ -43,6 +43,7 @@ type device struct {
 	CatalogComplete bool   `json:"catalogComplete"`
 	catalogSN       string
 	pending         map[string]channel
+	controls        map[string]*securityControl
 	Addr            string             `json:"address"`
 	Expires         time.Time          `json:"expires"`
 	LastSeen        time.Time          `json:"lastSeen"`
@@ -99,9 +100,6 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	id := req.From().Address.User
-	if !p.authorize(req, tx, id) {
-		return
-	}
 	expires := "3600"
 	if h := req.GetHeader("Expires"); h != nil {
 		expires = h.Value()
@@ -113,11 +111,57 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 		reply(req, tx, 400, "Invalid Expires")
 		return
 	}
-	now := time.Now()
+	if p.security == nil && !p.authorize(req, tx, id) {
+		return
+	}
+	// Publish the negotiated key and registration together. Expiry must
+	// never discard the key of a replacement registration.
+	var securityInfo string
 	p.mu.Lock()
+	now := time.Now()
+	deadline := now.Add(time.Duration(seconds) * time.Second)
+	if p.security != nil {
+		if req.To() == nil || req.To().Address.User != id || len(req.GetHeaders("From")) != 1 ||
+			len(req.GetHeaders("To")) != 1 || len(req.GetHeaders("Expires")) > 1 {
+			p.mu.Unlock()
+			reply(req, tx, 400, "Invalid registration identity or expiry")
+			return
+		}
+		if until := p.security.validUntil(id); seconds > 0 && until.Before(deadline) {
+			if until.Sub(now) < time.Second {
+				p.mu.Unlock()
+				reply(req, tx, 403, "Registration failed")
+				return
+			}
+			seconds = uint64(until.Sub(now) / time.Second)
+			expires = strconv.FormatUint(seconds, 10)
+			deadline = now.Add(time.Duration(seconds) * time.Second)
+		}
+		var auth string
+		h := req.GetHeaders("Authorization")
+		if len(h) > 1 {
+			p.mu.Unlock()
+			reply(req, tx, 400, "Ambiguous Authorization")
+			return
+		}
+		if len(h) == 1 {
+			auth = h[0].Value()
+		}
+		code, value := p.security.register(id, req.Transport()+"/"+req.Source(), auth, deadline)
+		if code != 200 {
+			p.mu.Unlock()
+			if code == 401 {
+				reply(req, tx, 401, "Unauthorized", sip.NewHeader("WWW-Authenticate", value))
+			} else {
+				reply(req, tx, code, "Registration failed")
+			}
+			return
+		}
+		securityInfo = value
+	}
 	if seconds == 0 {
 		p.stats.Unregistrations++
-		delete(p.devices, id)
+		p.removeDevice(id)
 	} else {
 		p.stats.Registrations++
 		d := p.devices[id]
@@ -128,11 +172,18 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 		if t := p.talks[id]; t != nil && !t.matches(req) {
 			t.cancel()
 		}
+		d.cancelControls()
 		d.Transport = req.Transport()
-		d.Addr, d.LastSeen, d.Expires = req.Source(), now, now.Add(time.Duration(seconds)*time.Second)
+		d.Addr, d.LastSeen, d.Expires = req.Source(), now, deadline
 	}
 	p.mu.Unlock()
+	if p.security != nil {
+		now = now.UTC()
+	}
 	headers := []sip.Header{sip.NewHeader("Expires", expires), sip.NewHeader("Date", now.Format("2006-01-02T15:04:05.000"))}
+	if securityInfo != "" {
+		headers = append(headers, sip.NewHeader("SecurityInfo", securityInfo))
+	}
 	if h := req.Contact(); h != nil {
 		headers = append(headers, sip.HeaderClone(h))
 	}
@@ -143,12 +194,23 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 	}
 }
 
+// Called with p.mu held.
+func (p *platform) removeDevice(id string) {
+	if d := p.devices[id]; d != nil {
+		d.cancelControls()
+	}
+	delete(p.devices, id)
+	if p.security != nil {
+		p.security.forget(id)
+	}
+}
+
 func (p *platform) expire(now time.Time) {
 	p.mu.Lock()
 	var expired []string
 	for id, d := range p.devices {
 		if now.After(d.Expires) || (p.heartbeatTimeout > 0 && now.Sub(d.LastSeen) > p.heartbeatTimeout) {
-			delete(p.devices, id)
+			p.removeDevice(id)
 			expired = append(expired, id)
 			p.stats.Expirations++
 		}
@@ -164,6 +226,19 @@ func (p *platform) expire(now time.Time) {
 	}
 }
 
+func mansDecoder(body []byte) *xml.Decoder {
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	decoder.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "gb2312", "gbk", "gb18030":
+			return simplifiedchinese.GB18030.NewDecoder().Reader(r), nil
+		default:
+			return nil, fmt.Errorf("unsupported charset %s", label)
+		}
+	}
+	return decoder
+}
+
 func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	var msg struct {
 		RootType   string `xml:"AlarmType"`
@@ -177,17 +252,12 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		SumNum *int
 		Items  []channel `xml:"DeviceList>Item"`
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(req.Body()))
-	decoder.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
-		switch strings.ToLower(label) {
-		case "gb2312", "gbk", "gb18030":
-			return simplifiedchinese.GB18030.NewDecoder().Reader(r), nil
-		default:
-			return nil, fmt.Errorf("unsupported charset %s", label)
-		}
-	}
-	if err := decoder.Decode(&msg); err != nil {
+	if err := mansDecoder(req.Body()).Decode(&msg); err != nil {
 		reply(req, tx, 400, "Invalid XML")
+		return
+	}
+	if msg.CmdType == "SignatureControl" || msg.CmdType == "EncryptionControl" {
+		p.securityResponse(req, tx)
 		return
 	}
 	if msg.CmdType == "MediaStatus" && msg.XMLName.Local == "Notify" {
@@ -197,7 +267,7 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	p.mu.Lock()
 	if msg.CmdType == "Broadcast" && msg.XMLName.Local == "Response" {
 		for _, t := range p.talks {
-			if t.sn == msg.SN && (t.channel == msg.DeviceID || t.device == msg.DeviceID) && t.matches(req) {
+			if authenticatedFor(tx, t.device) && t.sn == msg.SN && (t.channel == msg.DeviceID || t.device == msg.DeviceID) && t.matches(req) {
 				if msg.Result == "OK" {
 					t.accepted = true
 				} else {
@@ -214,7 +284,7 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	if msg.CmdType == "RecordInfo" && msg.XMLName.Local == "Response" {
 		q := p.queries[msg.SN]
-		if q == nil || q.channel != msg.DeviceID || req.From() == nil ||
+		if q == nil || !authenticatedFor(tx, q.device) || q.channel != msg.DeviceID || req.From() == nil ||
 			(req.From().Address.User != q.device && req.From().Address.User != q.channel) ||
 			q.addr != req.Source() || q.transport != req.Transport() {
 			p.mu.Unlock()
@@ -238,7 +308,7 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		id = req.From().Address.User
 	}
 	d := p.devices[id]
-	if d == nil || d.Addr != req.Source() || d.Transport != req.Transport() ||
+	if !authenticatedFor(tx, id) || d == nil || d.Addr != req.Source() || d.Transport != req.Transport() ||
 		(id != msg.DeviceID && d.Channels[msg.DeviceID].ID == "") || time.Now().After(d.Expires) {
 		p.mu.Unlock()
 		reply(req, tx, 403, "Registration required")
@@ -315,7 +385,7 @@ func (p *platform) catalog(ctx context.Context, id, addr, transport, sn string) 
 	body := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+
 		"<Query><CmdType>Catalog</CmdType><SN>%s</SN><DeviceID>%s</DeviceID></Query>\r\n", sn, id)
 	req := p.request(sip.MESSAGE, id, addr, transport, "Application/MANSCDP+xml", body)
-	res, err := p.client.Do(ctx, req)
+	res, err := p.sipFor(id).Client.Do(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -342,7 +412,7 @@ func (p *platform) requestKeyFrame(ctx context.Context, c *call) error {
 }
 
 func (p *platform) bye(req *sip.Request, tx sip.ServerTransaction) {
-	if t := p.talkDialog(req); t != nil && req.CSeq() != nil {
+	if t := p.talkDialog(req); t != nil && authenticatedFor(tx, t.device) && req.CSeq() != nil {
 		if err := t.dialog.ReadBye(req, tx); err != nil {
 			reply(req, tx, 400, "Invalid BYE")
 			return
@@ -354,7 +424,7 @@ func (p *platform) bye(req *sip.Request, tx sip.ServerTransaction) {
 	if err == nil {
 		p.mu.Lock()
 		for _, c := range p.calls {
-			if c.dialogID == id && c.addr == req.Source() {
+			if c.dialogID == id && c.addr == req.Source() && authenticatedFor(tx, c.Device) {
 				dlg := c.dialog
 				c.dialog, c.dialogID = nil, ""
 				p.mu.Unlock()

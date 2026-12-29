@@ -223,8 +223,8 @@ func (s *Source) runShared(ctx context.Context, u *gb28181.URL) error {
 	if u.TCP {
 		transport = "tcp-passive"
 	}
-	s.bound(&defs.APIStaticSourceTypeSpecificGB28181{
-		LocalAddr: l.addr, Transport: transport, Multiplex: true, SSRC: u.SSRC,
+	s.bound(u, &defs.APIStaticSourceTypeSpecificGB28181{
+		LocalAddr: l.addr, Transport: transport, Multiplex: true,
 	})
 	defer s.info.Store(nil)
 	s.Log(logger.Info, "listening on %s (%s, SSRC %d)", l.addr, transport, *u.SSRC)
@@ -232,7 +232,7 @@ func (s *Source) runShared(ctx context.Context, u *gb28181.URL) error {
 	timer := time.NewTimer(0)
 	timer.Stop()
 	defer timer.Stop()
-	if s.Receiver != nil {
+	if u.TCP && s.Receiver != nil {
 		// Renew only this SSRC's timer and the TCP connection carrying it.
 		// Other SSRCs on that connection still expire independently.
 		s.Receiver.setRefresh(func(deadline time.Time) error {

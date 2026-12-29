@@ -16,6 +16,7 @@ import (
 
 // Connection contains only monitoring fields. Do not expose the URL query or credentials.
 type Connection struct {
+	JT1078                  *defs.APIJT1078Source                    `json:"jt1078,omitempty"`
 	GB28181                 *defs.APIStaticSourceTypeSpecificGB28181 `json:"gb28181,omitempty"`
 	ID                      string                                   `json:"id"`
 	Type                    string                                   `json:"type"`

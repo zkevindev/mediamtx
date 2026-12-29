@@ -9,6 +9,30 @@ import (
 	"testing"
 )
 
+func TestPassthroughParameters(t *testing.T) {
+	p := &platform{}
+	for _, tc := range []struct {
+		query         string
+		downloadSpeed int
+		status        int
+	}{
+		{"passthrough=true", 0, http.StatusNotFound}, // passes validation, device is offline
+		{"passthrough=false", 1, http.StatusNotFound},
+		{"passthrough=true", 1, http.StatusBadRequest},
+		{"passthrough=bad", 0, http.StatusBadRequest},
+		{"passthrough=false&passthrough=true", 0, http.StatusBadRequest},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/?"+tc.query, nil)
+		r.SetPathValue("device", "34020000001110000001")
+		r.SetPathValue("channel", "34020000001320000001")
+		w := httptest.NewRecorder()
+		p.openCall(w, r, nil, tc.downloadSpeed)
+		if w.Code != tc.status {
+			t.Errorf("%s (download=%d): got %d, expected %d", tc.query, tc.downloadSpeed, w.Code, tc.status)
+		}
+	}
+}
+
 func TestRetryPlaybackClose(t *testing.T) {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -14,11 +14,13 @@ func TestParseURL(t *testing.T) {
 		Address: "0.0.0.0:30000", SSRC: new(uint32(100000001)), Source: net.ParseIP("192.0.2.1"), PayloadType: 100,
 	}, u)
 
-	u, err = ParseURL("tcp+gb28181://[::1]:30000?mode=active")
+	u, err = ParseURL("tcp+gb28181://[::1]:30000?mode=active&passthrough=true")
 	require.NoError(t, err)
-	require.Equal(t, &URL{Address: "[::1]:30000", TCP: true, Active: true, PayloadType: 96}, u)
+	require.Equal(t, &URL{Address: "[::1]:30000", TCP: true, Active: true, PayloadType: 96, Passthrough: true}, u)
 
 	for _, raw := range []string{
+		"udp+gb28181://localhost:30000?passthrough=yes", "tcp+gb28181://localhost:30000?passthrough=",
+		"udp+gb28181://localhost:30000?passthrough=true&passthrough=false",
 		"udp+gb28181://localhost", "tcp+gb28181://localhost:65536", "tcp+gb28181://localhost:0?mode=active",
 		"udp+gb28181://localhost:30000?ssrc=4294967296", "udp+gb28181://localhost:30000?pt=128",
 		"tcp+gb28181://localhost:30000?pt=95", "udp+gb28181://localhost:30000?source=invalid",

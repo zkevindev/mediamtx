@@ -25,6 +25,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/protocols/httpp"
+	"github.com/bluenviron/mediamtx/internal/protocols/jt1078"
 )
 
 // ErrPathNotFound is returned when a path is not found.
@@ -1291,11 +1292,34 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	digest := rtspDigestEnabled(conf)
 	gbRoutes := make(map[gb28181.ListenerKey]map[uint32]string)
+	jtRoutes := make(map[string]map[jt1078.Route]string)
+	jtWidths := make(map[string]int)
 
 	for _, name := range pathNames {
 		path := conf.Paths[name]
 		if err := path.validate(conf, name, digest, l); err != nil {
 			return err
+		}
+		if path.Regexp == nil &&
+			(strings.HasPrefix(path.Source, "tcp+jt1078://") || strings.HasPrefix(path.Source, "udp+jt1078://")) {
+			u, err := jt1078.ParseURL(path.Source)
+			if err != nil {
+				return err
+			}
+			if u.Address.Port() != 0 {
+				key := u.Network + ":" + u.Address.String()
+				if jtRoutes[key] == nil {
+					jtRoutes[key] = make(map[jt1078.Route]string)
+					jtWidths[key] = len(u.SIM)
+				}
+				if jtWidths[key] != len(u.SIM) {
+					return fmt.Errorf("mixed JT1078 SIM widths on %s", key)
+				}
+				if prev, ok := jtRoutes[key][u.Route]; ok {
+					return fmt.Errorf("duplicate JT1078 route on %s in paths '%s' and '%s'", key, prev, name)
+				}
+				jtRoutes[key][u.Route] = name
+			}
 		}
 		if path.GB28181Multiplex && path.Regexp == nil &&
 			(strings.HasPrefix(path.Source, "udp+gb28181://") || strings.HasPrefix(path.Source, "tcp+gb28181://")) {

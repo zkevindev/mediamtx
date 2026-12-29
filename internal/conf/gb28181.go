@@ -22,8 +22,8 @@ func (c *Conf) GB28181Ports() (int, int, error) {
 	return int(first), int(last), nil
 }
 
-// GB28181Path uses the current path defaults without adding a persisted configuration.
-func (c *Conf) GB28181Path(name, source string, multiplex, record bool, l logger.Writer) (*Path, error) {
+// ReceiverPath uses the current path defaults without adding a persisted configuration.
+func (c *Conf) ReceiverPath(name, source string, multiplex, record bool, l logger.Writer) (*Path, error) {
 	p := c.PathDefaults.Clone()
 	p.Source = source
 	p.SourceOnDemand = false
