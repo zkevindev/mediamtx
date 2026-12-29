@@ -35,6 +35,8 @@ python3 -Bu demo/protocol_stress_test.py --terminals 16 --rounds 12 --seconds 3
 
 该脚本还需支持 SM2、SM3 和 SM4 的 OpenSSL。两个独立控制器共用一个启用竞态检测的媒体进程。每轮交替使用 UDP、TCP 接收签名点播后的合成加密 PS，多台 JT808 终端同时共用 JT1078 端口。检查心跳、乱序恢复、断线重鉴权、旧会话拒绝和所有路径回收。参数分别控制终端数、轮数和每轮的目标发送秒数。
 
+JT1078 与 GB28181 共用 UDP 乱序处理代码，每路独立维护序号和超时。可用[乱序基准](../gb28181/REORDER.md)单独测量每包处理耗时和分配量。JT808 信令分包重组由独立控制器处理。
+
 ### WuSim TCP 联调
 
 这部分另外需要 JDK 21 以上及 WuSim 命令行 JAR。

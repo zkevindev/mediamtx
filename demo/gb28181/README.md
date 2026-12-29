@@ -24,6 +24,8 @@ python3 demo/gb28181/smoke_test.py
 
 脚本将两路流通过共享 UDP 端口或主动 TCP 连接级联到同一实例的两个上级接收路径。FFmpeg 解码 HTTP-FLV 和 HTTP-fMP4，校验级联前后的视频帧摘要一致且音频可解码。测试还会检查停一路不影响另一路、设备主动挂断、拒接回收和注销。成功后打印 `PASS udp` 和 `PASS tcp`，退出时关闭测试进程。
 
+运行 `python3 -B demo/gb28181/reorder_bench.py` 可以单独测试 4 路共用一个 UDP 端口时的乱序转推。脚本逐包核对 RTP 头和载荷，输出每批 64 包的中位延迟和 P95。详见[乱序基准、复现步骤和实测结果](REORDER.md)。
+
 ## GB 35114 实验性信令
 
 默认关闭，仅在独立 SIP Demo 中启用。当前覆盖 [GB 35114-2017](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=B7F5589329EF98B32F0EB8ACEC341C81) 的部分 A 级信令流程，参考 [MiBeeNvr](https://github.com/Mi-Bee-Studio/MiBeeNvr) 和 [gb28181-go 的 security35114 包](https://github.com/mickeyzzc/gb28181-go/tree/v0.15.1/security35114)。[签名与加密控制、SVAC 离线检查](GB35114.md) 可用于研究 B/C 级媒体安全。常规联调使用明文 PS/RTP，也可选择[透传含 SVAC 的 PS/RTP](GB35114.md#透传带安全信息的-psrtp)。媒体服务尚不支持 SVAC 在线验签、解密和解码。未做真机互通和符合性测试。
