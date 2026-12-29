@@ -278,9 +278,10 @@ def long_pause(pool, cam, base, api, transport):
     print("PASS long pause, rejected controls, RTP resume and idle expiry", transport)
 
 
-def talk(pool, cam, base, tcp, codec, payload):
+def talk(pool, cam, base, mode, codec, payload, *, want="auto", delayed=False, refuse=False):
+    tcp = mode != "udp"
     ch = CHANNELS[0]
-    url = f"{base}/devices/{DEVICE}/talk/{ch}"
+    url = f"{base}/devices/{DEVICE}/talk/{ch}?transport={want}"
     samples = bytes(range(160)) * 5
 
     def acknowledge(response):
@@ -295,16 +296,25 @@ def talk(pool, cam, base, tcp, codec, payload):
     def upload():
         req = urllib.request.Request(url, data=samples, headers={"Content-Type": "audio/" + codec})
         with urllib.request.urlopen(req, timeout=15) as response:
+            assert response.headers["X-GB28181-Transport"] == mode
             return response.status
 
     with contextlib.ExitStack() as stack:
         media = stack.enter_context(socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM))
         media.bind((HOST, 0))
         proto = "TCP/RTP/AVP" if tcp else "RTP/AVP"
-        extra = "a=setup:active\r\na=connection:new\r\n" if tcp else ""
+        setup = "passive" if mode == "tcp-active" else "active"
+        extra = f"a=setup:{setup}\r\na=connection:new\r\n" if tcp else ""
+        if mode == "tcp-active" and not (delayed or refuse):
+            media.listen(1)
         sdp = (f"v=0\r\no={DEVICE} 0 0 IN IP4 {HOST}\r\ns=Play\r\nc=IN IP4 {HOST}\r\nt=0 0\r\n"
                f"m=audio {media.getsockname()[1]} {proto} {payload}\r\na=recvonly\r\n"
                f"a=rtpmap:{payload} {codec}/8000\r\n{extra}y=0100000001\r\n")
+        if mode == "udp" and codec == "PCMA":
+            # Dahua offers both raw G.711 and PS and can put the SSRC in a=y.
+            sdp = sdp.replace("RTP/AVP 8\r", "RTP/AVP 8 96\r").replace(
+                "PCMA/8000\r\ny=", "PCMA/8000/1\r\na=rtpmap:96 PS/90000\r\na=y:")
+            sdp += "a=f:v/0/0/0/0/0a/1/8/1\r\nf=v/0/0/0/0/0a/1/8/1\r\n"
         denied = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
         assert denied.startswith("SIP/2.0 403")
         acknowledge(denied)
@@ -315,19 +325,45 @@ def talk(pool, cam, base, tcp, codec, payload):
         cam.message(f"<Response><CmdType>Broadcast</CmdType><SN>{sn}</SN><DeviceID>{ch}</DeviceID>"
                     "<Result>OK</Result></Response>")
         answer = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
-        assert "200 OK" in answer and "a=sendonly" in answer, answer
+        if want not in ("auto", mode):
+            assert "488 " in answer, answer
+            acknowledge(answer)
+            assert job.exception().code == 502
+            print("PASS rejected mismatched transport", mode, want)
+            return
+        assert "200 OK" in answer and "a=sendonly" in answer and "y=0100000001\r\n" in answer, answer
+        if codec == "PCMA":
+            assert "f=v/////a/1/8/1" in answer
         port = int(re.search(rf"m=audio (\d+) {proto} {payload}", answer).group(1))
         if tcp:
-            assert "a=setup:passive" in answer
+            assert "a=setup:" + mode.removeprefix("tcp-") + "\r\na=connection:new" in answer
+        if mode == "tcp-passive":
             media.settimeout(3)
             media.connect((HOST, port))
-        media.settimeout(0.08)
-        try:
-            media.recv(512)
-            raise AssertionError("audio sent before ACK")
-        except TimeoutError:
-            pass
+        if not (delayed or refuse):
+            media.settimeout(0.08)
+            try:
+                if mode == "tcp-active":
+                    media.accept()[0].close()
+                else:
+                    media.recv(512)
+                raise AssertionError("media started before ACK")
+            except TimeoutError:
+                pass
         acknowledge(answer)
+        if refuse:
+            cam.answer("BYE")
+            assert job.exception().code == 502
+            print("PASS failed active dial released the dialog")
+            return
+        if mode == "tcp-active":
+            if delayed:
+                time.sleep(0.1)
+                media.listen(1)
+            media.settimeout(3)
+            conn, peer = media.accept()
+            assert peer == (HOST, port)
+            media = stack.enter_context(conn)
         media.settimeout(3)
         if tcp:
             reader = stack.enter_context(media.makefile("rb"))
@@ -337,7 +373,9 @@ def talk(pool, cam, base, tcp, codec, payload):
                 size, = struct.unpack("!H", reader.read(2))
                 pkt = reader.read(size)
             else:
-                pkt = media.recv(512)
+                pkt, peer = media.recvfrom(512)
+                assert peer == (HOST, port)
+            assert len(pkt) == 172
             version, pt, seq, stamp, ssrc = struct.unpack("!BBHII", pkt[:12])
             assert version == 128 and pt == (payload + (128 if not i else 0)) and ssrc == 100000001
             if i:
@@ -347,7 +385,7 @@ def talk(pool, cam, base, tcp, codec, payload):
         assert received == samples
         cam.answer("BYE")
         assert job.result() == 204
-    print("PASS Broadcast, reverse INVITE, ACK, 5 RTP packets and BYE", proto, codec)
+    print("PASS Broadcast, reverse INVITE, ACK, 5 RTP packets and BYE", mode, codec)
 
 
 def duplex(pool, cam, base, rtsp):
@@ -375,7 +413,7 @@ def duplex(pool, cam, base, rtsp):
                                  f"rtsp://{HOST}:{rtsp}/{info['path']}", "-t", "1", "-map", "0:a",
                                  "-f", "framemd5", "-"], capture_output=True, timeout=10, check=True)
             time.sleep(0.2)
-            talk(pool, cam, base, False, "PCMA", 8)
+            talk(pool, cam, base, "udp", "PCMA", 8)
             assert http(base + "/sessions")[0]["online"]
             assert reader.result().stdout.count(b"\n0,") >= 10
         finally:
@@ -436,9 +474,12 @@ paths: {{}}
         assert http(base + "/stats")["alarms"] == 1
         print("PASS alarm acknowledgement, deduplication and filtering")
         duplex(pool, cam, base, rtsp)
-        talk(pool, cam, base, True, "PCMA", 8)
-        talk(pool, cam, base, False, "PCMU", 0)
-        talk(pool, cam, base, True, "PCMU", 0)
+        talk(pool, cam, base, "udp", "PCMA", 8, want="tcp-active")
+        talk(pool, cam, base, "tcp-active", "PCMA", 8, refuse=True)
+        talk(pool, cam, base, "tcp-active", "PCMA", 8, delayed=True)
+        talk(pool, cam, base, "tcp-passive", "PCMA", 8)
+        for mode in ("udp", "tcp-passive", "tcp-active"):
+            talk(pool, cam, base, mode, "PCMU", 0, want=mode)
         cam.register(0)
 
 
