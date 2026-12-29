@@ -195,6 +195,18 @@ TCP 兼容 `TCP/RTP/AVP` 和 `RTP/AVP/TCP`，每包前加两字节大端长度�
 
 大华等设备联调时先核实具备扬声器的通道和编码，用默认模式发送短暂静音，检查协商方向和收包，再经允许播放测试音。HTTP 204 不能证明扬声器出声。这里只处理国标对讲，不接入厂商私有协议。请在可信网络使用，控制接口没有身份认证。
 
+### 大华设备验收
+
+实测一台大华 GB/T 28181-2022 设备通过反向 INVITE 提供 `RTP/AVP 8 96`，分别映射到 `PCMA/8000/1` 和 `PS/90000`。Demo 选择 PT 8 发送裸 G.711，保留十进制 SSRC，兼容 `y=` 和 `a=y:`，若同时给出不同值则拒绝。此设备协商的是 UDP，两种 TCP 方向由回环模拟器覆盖。
+
+首次 0.36 秒低电平测试音未得到现场确认。复测同时增加了电平、时长和首尾静音，现场确认听到声音，上行点播也保持在线。无法据此区分各项改动的影响。经现场允许后可用下列命令复现第二次输入，先确认扬声器音量合适。命令不修改设备音量。
+
+```sh
+ffmpeg -v error -f lavfi -i 'sine=frequency=530:sample_rate=8000:duration=1.2' \
+  -af 'volume=1.4,afade=t=in:d=0.08,afade=t=out:st=1.10:d=0.1,adelay=1200,apad=pad_dur=1' \
+  -f alaw - | curl -fi -T - -X POST -H 'Content-Type: audio/PCMA' "$base/devices/$device/talk/$speaker"
+```
+
 ## 控制功能回归
 
 从仓库根目录运行 `python3 -B demo/gb28181/controls_test.py`。使用回环地址模拟设备和合成音视频，覆盖云台停止、录像控制、检索重复分包、独立回放和点播、告警回执、UDP、主动 TCP、被动 TCP 下的 PCMA 与 PCMU 对讲握手、逐包校验、设备延迟监听和连接拒绝后的释放、双向音频。无需连接摄像机或打开麦克风。

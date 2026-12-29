@@ -13,6 +13,13 @@ func TestTalkOffer(t *testing.T) {
 	if err != nil || audio.remote.String() != "127.0.0.1:30000" || audio.ssrc != 100000001 {
 		t.Fatalf("invalid offer: %v %v %v", audio.remote, audio.ssrc, err)
 	}
+	// Some devices include both encodings of the same SSRC.
+	if _, err := session.talkOffer([]byte(offer+"a=y:0100000001\r\n"), "127.0.0.1:5060"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.talkOffer([]byte(offer+"a=y:0100000002\r\n"), "127.0.0.1:5060"); err == nil {
+		t.Fatal("accepted conflicting SSRCs")
+	}
 	for from, to := range map[string]string{
 		"c=IN IP4 127.0.0.1": "c=IN IP4 127.0.0.2",
 		"recvonly":           "sendonly", "30000": "0", "RTP/AVP 8": "TCP/RTP/AVP 8", "PCMA": "PCMU", "audio": "video", "0100000001": "bad",

@@ -251,9 +251,14 @@ func (t *talkSession) talkOffer(body []byte, peer string) (audioOffer, error) {
 	var ssrc uint32
 	for line := range strings.SplitSeq(string(body), "\n") {
 		line = strings.TrimSpace(line)
-		if y, ok := strings.CutPrefix(line, "y="); ok {
+		// Dahua can also advertise the GB SSRC as an SDP attribute.
+		y, ok := strings.CutPrefix(line, "y=")
+		if !ok {
+			y, ok = strings.CutPrefix(line, "a=y:")
+		}
+		if ok {
 			id, err := strconv.ParseUint(y, 10, 32)
-			if err != nil {
+			if err != nil || (ssrc != 0 && uint32(id) != ssrc) {
 				return audioOffer{}, invalid
 			}
 			ssrc = uint32(id)

@@ -104,6 +104,11 @@ def talk(pool, cam, base, mode, codec, payload, *, want="auto", delayed=False, r
         sdp = (f"v=0\r\no={DEVICE} 0 0 IN IP4 {HOST}\r\ns=Play\r\nc=IN IP4 {HOST}\r\nt=0 0\r\n"
                f"m=audio {media.getsockname()[1]} {proto} {payload}\r\na=recvonly\r\n"
                f"a=rtpmap:{payload} {codec}/8000\r\n{extra}y=0100000001\r\n")
+        if mode == "udp" and codec == "PCMA":
+            # Dahua offers both raw G.711 and PS and can put the SSRC in a=y.
+            sdp = sdp.replace("RTP/AVP 8\r", "RTP/AVP 8 96\r").replace(
+                "PCMA/8000\r\ny=", "PCMA/8000/1\r\na=rtpmap:96 PS/90000\r\na=y:")
+            sdp += "a=f:v/0/0/0/0/0a/1/8/1\r\nf=v/0/0/0/0/0a/1/8/1\r\n"
         denied = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
         assert denied.startswith("SIP/2.0 403")
         acknowledge(denied)
@@ -120,7 +125,7 @@ def talk(pool, cam, base, mode, codec, payload, *, want="auto", delayed=False, r
             assert job.exception().code == 502
             print("PASS rejected mismatched transport", mode, want)
             return
-        assert "200 OK" in answer and "a=sendonly" in answer, answer
+        assert "200 OK" in answer and "a=sendonly" in answer and "y=0100000001\r\n" in answer, answer
         if codec == "PCMA":
             assert "f=v/////a/1/8/1" in answer
         port = int(re.search(rf"m=audio (\d+) {proto} {payload}", answer).group(1))
