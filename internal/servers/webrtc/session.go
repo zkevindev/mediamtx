@@ -658,7 +658,7 @@ func (s *session) runRead(errGroupCtx context.Context, errGroup *errgroup.Group,
 	})
 	defer onUnreadHook()
 
-	res.Stream.AddReader(r)
+	res.Stream.AddLiveReader(r, s.query)
 	defer res.Stream.RemoveReader(r)
 
 	s.mutex.Lock()

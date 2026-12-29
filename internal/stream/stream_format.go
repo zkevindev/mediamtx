@@ -63,6 +63,7 @@ type streamFormat struct {
 	ntpEstimator  *ntpestimator.Estimator
 	onDatas       map[*Reader]OnDataFunc
 	audio         *sharedAudio
+	gopCache      *gopCache
 
 	timeInitialized bool
 	lastPTS         time.Duration

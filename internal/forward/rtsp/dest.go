@@ -168,7 +168,10 @@ func (d *Dest) runInner(
 		for _, forma := range media.Formats {
 			r.OnData(media, forma, func(u *unit.Unit) error {
 				for _, pkt := range u.RTPPackets {
-					writeErr := client.WritePacketRTPWithNTP(outMedia, pkt, u.NTP)
+					// The client assigns its own SSRC. Other readers and the GOP
+					// cache can still be using the original packet.
+					local := *pkt
+					writeErr := client.WritePacketRTPWithNTP(outMedia, &local, u.NTP)
 					if writeErr != nil {
 						return writeErr
 					}

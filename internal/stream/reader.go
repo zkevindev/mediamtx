@@ -25,6 +25,7 @@ type Reader struct {
 	onDatas                 map[*description.Media]map[format.Format]OnDataFunc
 	queueSize               int
 	buffer                  *ringbuffer.RingBuffer
+	done                    chan struct{}
 	outboundFramesDiscarded *counterdumper.Dumper
 
 	// out
@@ -90,9 +91,15 @@ func (r *Reader) Error() chan error {
 	return r.err
 }
 
-func (r *Reader) start() {
+// Done is closed when the reader is being removed.
+func (r *Reader) Done() <-chan struct{} {
+	return r.done
+}
+
+func (r *Reader) start(replay func() error) {
 	buffer, _ := ringbuffer.New(uint64(r.queueSize))
 	r.buffer = buffer
+	r.done = make(chan struct{})
 	r.err = make(chan error)
 
 	r.outboundFramesDiscarded = &counterdumper.Dumper{
@@ -109,17 +116,26 @@ func (r *Reader) start() {
 	}
 	r.outboundFramesDiscarded.Start()
 
-	go r.run()
+	go r.run(replay)
 }
 
 func (r *Reader) stop() {
+	close(r.done)
 	r.buffer.Close()
 	r.outboundFramesDiscarded.Stop()
 	<-r.err //nolint:errcheck
 }
 
-func (r *Reader) run() {
-	r.err <- r.runInner()
+func (r *Reader) run(replay func() error) {
+	// Keep the entire live queue available while sending the snapshot.
+	var err error
+	if replay != nil {
+		err = replay()
+	}
+	if err == nil {
+		err = r.runInner()
+	}
+	r.err <- err
 	close(r.err)
 }
 

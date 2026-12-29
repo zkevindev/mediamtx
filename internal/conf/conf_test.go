@@ -87,6 +87,8 @@ func TestConfFromFile(t *testing.T) {
 			Source:                     "publisher",
 			SourceOnDemandStartTimeout: 10 * conf.Duration(time.Second),
 			SourceOnDemandCloseAfter:   10 * conf.Duration(time.Second),
+			GOPCacheMaxDuration:        10 * conf.Duration(time.Second),
+			GOPCacheMaxSize:            16 * 1024 * 1024,
 			OverridePublisher:          true,
 			Forward:                    conf.Forward{},
 			AlwaysAvailableTracks:      []conf.AlwaysAvailableTrack{},
@@ -1472,12 +1474,52 @@ func TestConfErrors(t *testing.T) {
 	}
 }
 
+func TestGOPCache(t *testing.T) {
+	tmpf := createTempFile(t, []byte(`pathDefaults:
+  gopCache: true
+  gopCacheMaxDuration: 6s
+  gopCacheMaxSize: 8M
+  gopCacheFastSend: 2500ms
+paths:
+  cam:
+  other:
+    gopCache: false
+`))
+	cfg, _, err := conf.Load(tmpf, nil, nil)
+	require.NoError(t, err)
+	require.True(t, cfg.Paths["cam"].GOPCache)
+	require.Equal(t, conf.Duration(6*time.Second), cfg.Paths["cam"].GOPCacheMaxDuration)
+	require.Equal(t, conf.StringSize(8<<20), cfg.Paths["cam"].GOPCacheMaxSize)
+	require.Equal(t, conf.Duration(2500*time.Millisecond), cfg.Paths["cam"].GOPCacheFastSend)
+	require.False(t, cfg.Paths["other"].GOPCache)
+}
+
 func TestPathDefaultsValidation(t *testing.T) {
 	for _, ca := range []struct {
 		name string
 		cfg  string
 		err  string
 	}{
+		{
+			"invalid GOP cache duration",
+			"pathDefaults:\n  gopCacheMaxDuration: 0s\n",
+			"pathDefaults: 'gopCacheMaxDuration' must be positive",
+		},
+		{
+			"invalid GOP cache size",
+			"pathDefaults:\n  gopCacheMaxSize: 0M\n",
+			"pathDefaults: 'gopCacheMaxSize' must be positive",
+		},
+		{
+			"negative fast send",
+			"pathDefaults:\n  gopCacheFastSend: -1s\n",
+			"pathDefaults: 'gopCacheFastSend' must be between zero and 'gopCacheMaxDuration'",
+		},
+		{
+			"fast send longer than cache",
+			"pathDefaults:\n  gopCacheFastSend: 11s\n",
+			"pathDefaults: 'gopCacheFastSend' must be between zero and 'gopCacheMaxDuration'",
+		},
 		{
 			"invalid record path without paths",
 			"pathDefaults:\n  recordPath: invalid\n",

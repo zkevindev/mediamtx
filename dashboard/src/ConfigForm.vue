@@ -155,6 +155,26 @@ const fields = computed<Field[]>(() => {
               label: "录制此路径",
               initial: inheritedBoolean("record"),
             },
+            {
+              key: "gopCache",
+              label: "启用 GOP 缓存",
+              initial: inheritedBoolean("gopCache"),
+            },
+            {
+              key: "gopCacheMaxDuration",
+              label: "最长缓存时长",
+              initial: inheritedString("gopCacheMaxDuration", "10s"),
+            },
+            {
+              key: "gopCacheMaxSize",
+              label: "缓存大小上限",
+              initial: inheritedString("gopCacheMaxSize", "16M"),
+            },
+            {
+              key: "gopCacheFastSend",
+              label: "起播快发时长（0s 只发当前 GOP）",
+              initial: inheritedString("gopCacheFastSend", "0s"),
+            },
           ]
         : [];
     case 3:
@@ -201,6 +221,9 @@ function keys(key: string) {
 function inheritedBoolean(key: string) {
   const v = doc.value.getIn(["pathDefaults", key]);
   return v === true || (typeof v === "string" && /^(yes|true|on)$/i.test(v));
+}
+function inheritedString(key: string, fallback: string) {
+  return String(doc.value.getIn(["pathDefaults", key]) ?? fallback);
 }
 function value(key: string, fallback: unknown) {
   const v = doc.value.getIn(keys(key)) ?? fallback;

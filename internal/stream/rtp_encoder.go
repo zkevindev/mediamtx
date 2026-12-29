@@ -37,6 +37,37 @@ type rtpEncoder interface {
 	encode(unit.Payload) ([]*rtp.Packet, error)
 }
 
+// VideoPacketizer maps complete video access units to a private RTP sequence.
+type VideoPacketizer func(*unit.Unit) ([]*rtp.Packet, error)
+
+// NewVideoPacketizer creates a packetizer for a cached RTSP reader.
+// An RTP input can carry only the last fragment alongside a complete AU.
+// Repacketize both replay and live video so that they share a sequence space.
+func (s *Stream) NewVideoPacketizer(forma format.Format) VideoPacketizer {
+	var enc rtpEncoder
+	var offset uint32
+	return func(u *unit.Unit) ([]*rtp.Packet, error) {
+		if u.NilPayload() {
+			return nil, nil
+		}
+		if enc == nil {
+			var err error
+			enc, err = newRTPEncoder(forma, s.rtspRTPMaxPayloadSize, nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			if len(u.RTPPackets) != 0 {
+				offset = u.RTPPackets[0].Timestamp - uint32(u.PTS)
+			}
+		}
+		pkts, err := enc.encode(u.Payload)
+		for _, pkt := range pkts {
+			pkt.Timestamp += offset + uint32(u.PTS)
+		}
+		return pkts, err
+	}
+}
+
 type rtpEncoderH265 rtph265.Encoder
 
 func (e *rtpEncoderH265) encode(payload unit.Payload) ([]*rtp.Packet, error) {

@@ -319,6 +319,7 @@ type Stream struct {
 	inboundBytes         atomic.Uint64
 	outboundBytes        atomic.Uint64
 	medias               map[*description.Media]*streamMedia
+	gopCache             *gopCache
 	rtspStream           *gortsplib.ServerStream
 	rtspsStream          *gortsplib.ServerStream
 	readers              map[*Reader]struct{}
@@ -531,22 +532,47 @@ func (s *Stream) RTSPSStream(server *gortsplib.Server) (*gortsplib.ServerStream,
 // AddReader adds a reader.
 // Most RTSP sessions use the shared ServerStream instead.
 func (s *Stream) AddReader(r *Reader) {
-	r.queueSize = s.WriteQueueSize
-	r.start()
+	s.addReader(r, false, "")
+}
 
+// AddLiveReader subscribes a playback client, including cached history when enabled.
+func (s *Stream) AddLiveReader(r *Reader, rawQuery string) {
+	s.addReader(r, true, rawQuery)
+}
+
+func (s *Stream) addReader(r *Reader, live bool, rawQuery string) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	r.queueSize = s.WriteQueueSize
 	s.readers[r] = struct{}{}
 
+	var callbacks map[*streamFormat]OnDataFunc
+	var timeline playbackTimeline
+	if c := s.gopCache; live && c != nil && r.onDatas[c.videoMedia][c.video.origFormat] != nil {
+		callbacks = make(map[*streamFormat]OnDataFunc)
+	}
 	for origMedia, origFormats := range r.onDatas {
 		sm := s.medias[origMedia]
 
 		for origFormat, onData := range origFormats {
 			sf := sm.formats[origFormat]
+			if callbacks != nil {
+				onData = timeline.wrap(r, sf, onData)
+				callbacks[sf] = onData
+			}
 			sf.addReader(r, onData)
 		}
 	}
+
+	var replay func() error
+	if callbacks != nil {
+		d := fastSendDuration(rawQuery, s.gopCache.fastSend)
+		if groups := s.gopCache.snapshot(d); len(groups) != 0 {
+			replay = func() error { return r.replay(groups, callbacks) }
+		}
+	}
+	r.start(replay)
 
 	select {
 	case <-s.hasReaders:
@@ -593,6 +619,11 @@ func (s *Stream) updateOutDesc(update func()) {
 	s.outDescMutex.Lock()
 	defer s.outDescMutex.Unlock()
 
+	// A parameter-only unit can change the decoder configuration before
+	// the next random access unit arrives.
+	if s.gopCache != nil {
+		s.gopCache.reset()
+	}
 	update()
 
 	if s.rtspStream != nil {

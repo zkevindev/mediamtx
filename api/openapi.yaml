@@ -1588,6 +1588,15 @@ components:
         gb28181Multiplex:
           type: boolean
           description: GB28181 source
+        gopCache:
+          type: boolean
+          description: GOP cache
+        gopCacheFastSend:
+          type: string
+        gopCacheMaxDuration:
+          type: string
+        gopCacheMaxSize:
+          type: string
         maxReaders:
           type: integer
           format: int64

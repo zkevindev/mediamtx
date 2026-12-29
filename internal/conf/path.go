@@ -315,6 +315,12 @@ type Path struct {
 	Fallback                   *string  `json:"fallback,omitempty" deprecated:"true"`
 	UseAbsoluteTimestamp       bool     `json:"useAbsoluteTimestamp"`
 
+	// GOP cache
+	GOPCache            bool       `json:"gopCache"`
+	GOPCacheMaxDuration Duration   `json:"gopCacheMaxDuration"`
+	GOPCacheMaxSize     StringSize `json:"gopCacheMaxSize"`
+	GOPCacheFastSend    Duration   `json:"gopCacheFastSend"`
+
 	// Always available
 	AlwaysAvailable         bool                   `json:"alwaysAvailable"`
 	AlwaysAvailableTracks   []AlwaysAvailableTrack `json:"alwaysAvailableTracks"`
@@ -466,6 +472,10 @@ func (pconf *Path) setDefaults() {
 	pconf.Source = "publisher"
 	pconf.SourceOnDemandStartTimeout = 10 * Duration(time.Second)
 	pconf.SourceOnDemandCloseAfter = 10 * Duration(time.Second)
+
+	// GOP cache
+	pconf.GOPCacheMaxDuration = 10 * Duration(time.Second)
+	pconf.GOPCacheMaxSize = 16 * 1024 * 1024
 
 	// Always available
 	pconf.AlwaysAvailableRecorded = true
@@ -639,6 +649,18 @@ func (pconf *Path) validateShared(conf *Conf) error {
 		if err := checkRedirect(*pconf.Fallback); err != nil {
 			return fmt.Errorf("'fallback': %w", err)
 		}
+	}
+
+	// GOP cache
+
+	if pconf.GOPCacheMaxDuration <= 0 {
+		return fmt.Errorf("'gopCacheMaxDuration' must be positive")
+	}
+	if pconf.GOPCacheMaxSize == 0 {
+		return fmt.Errorf("'gopCacheMaxSize' must be positive")
+	}
+	if pconf.GOPCacheFastSend < 0 || pconf.GOPCacheFastSend > pconf.GOPCacheMaxDuration {
+		return fmt.Errorf("'gopCacheFastSend' must be between zero and 'gopCacheMaxDuration'")
 	}
 
 	// Always available

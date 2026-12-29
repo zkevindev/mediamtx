@@ -248,7 +248,7 @@ func (s *Server) onRequest(ctx *gin.Context) {
 			}
 		}
 	}
-	res.Stream.AddReader(r)
+	res.Stream.AddLiveReader(r, req.URL.RawQuery)
 	defer s.Stats.Track(req, writer, info, r.OutboundFramesDiscarded, cancel)()
 	defer res.Stream.RemoveReader(r)
 

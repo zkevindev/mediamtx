@@ -17,6 +17,9 @@ type subStreamFormat struct {
 	useRTPPackets bool
 
 	rtpDecoder rtpDecoder
+	rtpSeen    bool
+	rtpSSRC    uint32
+	rtpNextSeq uint16
 }
 
 func (ssf *subStreamFormat) initialize() error {
@@ -99,6 +102,9 @@ func (ssf *subStreamFormat) initialize2(
 func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound bool) {
 	err := ssf.writeUnitInner(u, inbound)
 	if err != nil {
+		if ssf.streamFormat.gopCache != nil && ssf.streamFormat.video {
+			ssf.streamFormat.gopCache.reset()
+		}
 		ssf.streamFormat.inboundFramesInError.Add(err)
 		return
 	}
@@ -110,6 +116,16 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 	if len(u.RTPPackets) != 0 {
 		pkt := u.RTPPackets[0]
 		rtpTimestamp = pkt.Timestamp
+
+		if c := ssf.streamFormat.gopCache; c != nil && ssf.streamFormat.video {
+			// A lost whole frame is invisible to the depacketizer.
+			if ssf.rtpSeen && (pkt.SSRC != ssf.rtpSSRC || pkt.SequenceNumber != ssf.rtpNextSeq) {
+				c.reset()
+			}
+			ssf.rtpSeen = true
+			ssf.rtpSSRC = pkt.SSRC
+			ssf.rtpNextSeq = u.RTPPackets[len(u.RTPPackets)-1].SequenceNumber + 1
+		}
 
 		if ssf.rtpDecoder != nil {
 			var err error
@@ -204,6 +220,10 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 	}
 
 	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
+
+	if ssf.streamFormat.gopCache != nil {
+		ssf.streamFormat.gopCache.write(ssf.streamFormat, u, size)
+	}
 
 	if ssf.streamFormat.audio != nil {
 		ssf.streamFormat.pushAudio(u, size)

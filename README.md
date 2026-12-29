@@ -29,6 +29,26 @@ _MediaMTX_ is a ready-to-use and zero-dependency live media server and media pro
 
 Use [temporary GB28181 receivers](docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api) to allocate a PS/RTP listener, port and SSRC in one API call. The [standalone SIP demo](demo/gb28181/) uses this API for setup and teardown.
 
+## Fast start with a GOP cache
+
+Enable `gopCache` on a path with a single H.264 or H.265 video track to start new viewers at a cached keyframe. The cache is off by default. You can also set these options in `pathDefaults` or edit a path in **配置管理 → 直播流**. Changing them keeps the publisher connected and affects new viewers.
+
+```yaml
+paths:
+  live/cam:
+    gopCache: true
+    gopCacheMaxDuration: 10s
+    gopCacheMaxSize: 16M
+    gopCacheFastSend: 3s
+```
+
+- `gopCacheFastSend: 0s` (the default) sends the current GOP. A positive duration sends recent audio and video immediately from the closest keyframe at or before the requested start. With keyframes at 0, 2, 4 and 6 seconds and a live position of 6.5 seconds, a 3-second request starts at 2 seconds and sends 4.5 seconds of media. If less history is available, playback starts at the oldest retained keyframe.
+- Override the duration for one viewer with `?fastsend=3` (seconds), `?fastsend=1500ms` or `?fastsend=0`. For example, open `http://127.0.0.1:8080/live/cam.flv?fastsend=3`. Invalid values use the path setting. A query cannot enable a disabled cache.
+- The server retains whole GOPs within the configured duration and media byte limits, with a hard cap of 16,384 units per path. Allow room for an extra keyframe interval. If a single GOP exceeds a limit, new viewers wait for the next keyframe. Cache size counts media bytes. Memory also includes packet structures and snapshots in flight.
+- Source changes, parameter set changes, video packet loss and clock discontinuities invalidate cached history. A cold cache needs a new keyframe. Cached and live units use one timeline per viewer. The server sends the backlog without pacing, so a player that presents every frame at normal speed can remain behind live.
+
+Supported outputs are HTTP-FLV, HTTP-fMP4, RTMP, unicast RTSP, WebRTC and SRT. RTSP resumes after PAUSE without another burst. HLS, MoQ, RTSP multicast, recording, forwarding and GB28181 cascade senders keep their existing behavior.
+
 ## HTTP-FLV playback in this fork
 
 Build this fork from source with the Go version specified in [go.mod](go.mod), Node.js 22.12+ and npm. The frontend is compiled during `go generate` and embedded in the binary. Running MediaMTX does not require Node.js. HTTP-FLV is disabled by default and runs independently of HLS and RTMP.
@@ -58,7 +78,7 @@ Read it with FFplay or a browser player such as mpegts.js in live FLV mode.
 ffplay http://127.0.0.1:8080/live/cam.flv
 ```
 
-- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track. [GB28181 sources](docs/3-publish/23-gb28181.md#media-requirements) can also supply mono 8 kHz G.711 through a shared AAC encoder. Video-only and audio-only streams work. Video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track. [GB28181 sources](docs/3-publish/23-gb28181.md#media-requirements) can also supply mono 8 kHz G.711 through a shared AAC encoder. Video-only and audio-only streams work. Without a [cached GOP](#fast-start-with-a-gop-cache), video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the existing `read` permission, HTTP Basic or Bearer credentials, and `runOnRead` / `runOnUnread` hooks. External authentication receives protocol `httpflv`. Path readers appear as `httpFlvConn`.
 - For remote access, set `httpFLVAddress` to the desired interface (`:8080` listens on all interfaces). Configure read permissions and HTTPS with `httpFLVEncryption`, `httpFLVServerCert` and `httpFLVServerKey`. Set `httpFLVAllowOrigins` for browser clients and `httpFLVTrustedProxies` for trusted reverse proxies. Disable proxy response buffering for live playback.
 
@@ -111,7 +131,7 @@ ffplay http://127.0.0.1:8081/live/cam.mp4
 ```
 
 - `GET /<path>.mp4` returns one continuous HTTP response containing an initialization segment and successive fragmented MP4 media segments. No recording or HLS playlist is required. Seeking and byte ranges are unavailable.
-- Video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. GB28181 sources with mono 8 kHz G.711 share the same AAC encoder as HTTP-FLV, HLS and SRT playback. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- Without a [cached GOP](#fast-start-with-a-gop-cache), video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. GB28181 sources with mono 8 kHz G.711 share the same AAC encoder as HTTP-FLV, HLS and SRT playback. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the same `read` permissions, Basic or Bearer authentication and read hooks as HTTP-FLV. The external authentication protocol is `httpfmp4` and the reader type is `httpFmp4Conn`. For HTTPS, CORS and forwarded client addresses, see the `httpFMP4` settings in [mediamtx.yml](mediamtx.yml).
 - The dashboard uses Media Source Extensions to play this response. Browser support depends on the codec, especially for H.265. For a single H.264 source shared with WebRTC, disable B-frames (for example, use `-bf 0` with FFmpeg).
 

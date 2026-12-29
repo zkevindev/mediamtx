@@ -1,10 +1,14 @@
 package rtsp
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/pion/rtp"
@@ -79,17 +83,34 @@ func (s *session) startReader() {
 		if !slices.Contains(selected, out) {
 			continue
 		}
-		for _, f := range media.Formats {
+		for j, f := range media.Formats {
 			gate := keyframeGate{ready: true}
+			var packetize stream.VideoPacketizer
 			switch f.(type) {
 			case *format.H264, *format.H265:
 				gate.ready = false
+				if s.fastSend {
+					if s.videoPacketizer == nil {
+						s.videoPacketizer = s.stream.NewVideoPacketizer(out.Formats[j])
+					}
+					packetize = s.videoPacketizer
+				}
 			}
 			s.reader.OnData(media, f, func(u *unit.Unit) error {
+				if packetize != nil {
+					pkts, err := packetize(u)
+					if err != nil {
+						s.Close()
+						return err
+					}
+					local := *u
+					local.RTPPackets = pkts
+					u = &local
+				}
 				for _, pkt := range gate.filter(u) {
 					// gortsplib assigns a session-specific SSRC.
 					local := *pkt
-					if err := s.rtspStream.WritePacketRTPWithNTP(out, &local, u.NTP); err != nil {
+					if err := s.writePacket(out, &local, u.NTP); err != nil {
 						s.Close()
 						return err
 					}
@@ -98,5 +119,34 @@ func (s *session) startReader() {
 			})
 		}
 	}
-	s.stream.AddReader(s.reader)
+	if s.fastSend && !s.played {
+		s.stream.AddLiveReader(s.reader, s.rsession.Query())
+	} else {
+		// Resuming a paused session must never send history a second time.
+		s.stream.AddReader(s.reader)
+	}
+	s.played = true
+}
+
+func (s *session) writePacket(media *description.Media, pkt *rtp.Packet, ntp time.Time) error {
+	if !s.fastSend {
+		return s.rtspStream.WritePacketRTPWithNTP(media, pkt, ntp)
+	}
+
+	// The session queue exists during PLAY, before ServerStream marks the
+	// session active. A burst can exceed that queue. Wait only on this reader.
+	err := s.rsession.WritePacketRTPWithNTP(media, pkt, ntp)
+	if err == nil {
+		return nil
+	}
+	deadline := time.Now().Add(s.rserver.WriteTimeout)
+	for errors.Is(err, liberrors.ErrServerWriteQueueFull{}) && time.Now().Before(deadline) {
+		select {
+		case <-s.reader.Done():
+			return nil
+		case <-time.After(time.Millisecond):
+		}
+		err = s.rsession.WritePacketRTPWithNTP(media, pkt, ntp)
+	}
+	return err
 }

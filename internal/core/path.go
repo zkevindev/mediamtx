@@ -480,6 +480,10 @@ func (pa *path) doReloadConf(newConf *conf.Path) {
 
 	pa.forwardManager.ReloadConf(newConf.Forward)
 
+	if pa.stream != nil {
+		pa.stream.ConfigureGOPCache(newConf)
+	}
+
 	if pa.recorder != nil &&
 		(newConf.Record != oldConf.Record ||
 			newConf.RecordPath != oldConf.RecordPath ||
@@ -1020,6 +1024,7 @@ func (pa *path) setAvailable(
 	if err != nil {
 		return err
 	}
+	strm.ConfigureGOPCache(pa.conf)
 	pa.stream = strm
 
 	pa.availableTime = time.Now()

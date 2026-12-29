@@ -60,6 +60,9 @@ type session struct {
 	stream                      *stream.Stream
 	rtspStream                  *gortsplib.ServerStream
 	privateStream               bool
+	fastSend                    bool
+	played                      bool
+	videoPacketizer             stream.VideoPacketizer
 	reader                      *stream.Reader
 	onUnreadHook                func()
 	inboundRTPPacketsLost       *counterdumper.Dumper
@@ -320,9 +323,10 @@ func (s *session) onSetup(c *conn, ctx *gortsplib.ServerHandlerOnSetupCtx,
 		}
 
 		var rtspStream *gortsplib.ServerStream
+		s.fastSend = ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast && res.Stream.GOPCacheEnabled()
 		switch {
-		case ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast &&
-			waitForKeyframe(res.Stream, res.Path.SafeConf().Source):
+		case s.fastSend || (ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast &&
+			waitForKeyframe(res.Stream, res.Path.SafeConf().Source)):
 			rtspStream = &gortsplib.ServerStream{Server: s.rserver, Desc: res.Stream.OutDescCopy()}
 			err = rtspStream.Initialize()
 			s.privateStream = err == nil

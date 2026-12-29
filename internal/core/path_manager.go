@@ -28,6 +28,11 @@ func pathConfCanBeUpdated(oldPathConf *conf.Path, newPathConf *conf.Path) bool {
 	clone.Regexp = newPathConf.Regexp
 	clone.Forward = newPathConf.Forward
 
+	clone.GOPCache = newPathConf.GOPCache
+	clone.GOPCacheMaxDuration = newPathConf.GOPCacheMaxDuration
+	clone.GOPCacheMaxSize = newPathConf.GOPCacheMaxSize
+	clone.GOPCacheFastSend = newPathConf.GOPCacheFastSend
+
 	clone.Record = newPathConf.Record
 	clone.RecordPath = newPathConf.RecordPath
 	clone.RecordFormat = newPathConf.RecordFormat

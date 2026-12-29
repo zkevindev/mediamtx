@@ -249,7 +249,7 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group) er
 
 	c.nconn.SetReadDeadline(time.Time{})
 
-	res.Stream.AddReader(r)
+	res.Stream.AddLiveReader(r, c.rconn.URL.RawQuery)
 	defer res.Stream.RemoveReader(r)
 
 	c.mutex.Lock()

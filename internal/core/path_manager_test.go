@@ -158,6 +158,39 @@ func TestPathManagerAuthExpiration(t *testing.T) {
 	require.Equal(t, &expiresAt, res.AuthRes.ExpiresAt)
 }
 
+func TestPathManagerGOPCacheHotReload(t *testing.T) {
+	pc := &conf.Path{Name: "cam", Source: "publisher"}
+	pm := &pathManager{
+		authManager: test.NilAuthManager, parent: test.NilLogger,
+		pathConfs: map[string]*conf.Path{"cam": pc}, writeQueueSize: 8, udpMaxPayloadSize: 1462,
+	}
+	pm.initialize()
+	defer pm.close()
+
+	res, err := pm.AddPublisher(defs.PathAddPublisherReq{
+		Author:        &dummyPublisher{},
+		Desc:          &description.Session{Medias: []*description.Media{test.UniqueMediaH264()}},
+		AccessRequest: defs.PathAccessRequest{Name: "cam", Publish: true},
+	})
+	require.NoError(t, err)
+	st := res.SubStream.Stream
+	require.False(t, st.GOPCacheEnabled())
+	for _, enabled := range []bool{true, false} {
+		next := pc.Clone()
+		next.GOPCache = enabled
+		next.GOPCacheMaxDuration = conf.Duration(5 * time.Second)
+		next.GOPCacheMaxSize = 1 << 20
+		next.GOPCacheFastSend = conf.Duration(3 * time.Second)
+		pm.ReloadPathConfs(map[string]*conf.Path{"cam": next})
+		require.Eventually(t, func() bool {
+			return st.GOPCacheEnabled() == enabled
+		}, 3*time.Second, 10*time.Millisecond)
+		desc, err2 := pm.Describe(defs.PathDescribeReq{AccessRequest: defs.PathAccessRequest{Name: "cam"}})
+		require.NoError(t, err2)
+		require.Same(t, st, desc.Stream)
+	}
+}
+
 func TestPathManagerConfigHotReload(t *testing.T) {
 	// Start MediaMTX with basic configuration
 	p, ok := newInstance(t, "api: yes\n"+

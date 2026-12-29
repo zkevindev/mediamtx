@@ -621,6 +621,18 @@ pathDefaults:
   useAbsoluteTimestamp: false
 
   ###############################################
+  # Default path settings -> GOP cache
+
+  # Cache recent video and audio for new live readers. Requires a single H264 or H265 video track.
+  gopCache: false
+  # Evict entire GOPs when either the media duration or the media size exceeds these limits.
+  gopCacheMaxDuration: 10s
+  gopCacheMaxSize: 16M
+  # Immediately send this much history, starting at the preceding keyframe.
+  # Zero sends just the current GOP. Readers can override this with ?fastsend=3 (seconds).
+  gopCacheFastSend: 0s
+
+  ###############################################
   # Default path settings -> Always available
 
   # Enable always-available mode, in which an offline segment is played on repeat when the stream is not available.

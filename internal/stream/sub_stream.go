@@ -178,6 +178,9 @@ func (ss *SubStream) Initialize() error {
 	ss.Stream.mutex.Lock()
 	defer ss.Stream.mutex.Unlock()
 
+	if ss.Stream.gopCache != nil {
+		ss.Stream.gopCache.reset()
+	}
 	ss.Stream.subStream = ss
 
 	return nil

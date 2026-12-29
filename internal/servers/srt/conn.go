@@ -415,7 +415,7 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group, st
 	// disable read deadline
 	sconn.SetReadDeadline(time.Time{})
 
-	res.Stream.AddReader(r)
+	res.Stream.AddLiveReader(r, streamID.query)
 	defer res.Stream.RemoveReader(r)
 
 	c.mutex.Lock()
