@@ -27,6 +27,7 @@ func (o *offlineSubStream) initialize() error {
 		Stream:        o.stream,
 		InDesc:        o.stream.offlineDesc,
 		UseRTPPackets: false,
+		offline:       true,
 	}
 	err := o.subStream.Initialize()
 	if err != nil {

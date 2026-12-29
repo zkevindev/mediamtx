@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -1193,6 +1195,59 @@ func TestForwardMetrics(t *testing.T) {
 		string(byts))
 }
 
+func TestFilterByPath(t *testing.T) {
+	m := &Metrics{
+		pathManager: &forwardPathManager{}, hlsServer: &dummyHLSServer{},
+		rtspServer: &dummyRTSPServer{}, rtspsServer: &dummyRTSPServer{},
+		rtmpServer: &dummyRTMPServer{}, rtmpsServer: &dummyRTMPServer{},
+		srtServer: &dummySRTServer{}, webRTCServer: &dummyWebRTCServer{}, moqServer: &dummyMoQServer{},
+	}
+	scrape := func(query string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/metrics?"+query, nil)
+		m.onMetrics(ctx)
+		require.Equal(t, http.StatusOK, w.Code)
+		var samples strings.Builder
+		for line := range strings.SplitSeq(w.Body.String(), "\n") {
+			if line != "" && !strings.HasPrefix(line, "#") {
+				samples.WriteString(line + "\n")
+			}
+		}
+		return samples.String()
+	}
+
+	all := scrape("path=mypath")
+	for _, group := range []string{
+		"paths", "forward_dests", "hls_sessions", "hls_muxers", "rtsp_sessions", "rtsps_sessions",
+		"rtmp_conns", "rtmps_conns", "srt_conns", "webrtc_sessions", "moq_sessions",
+	} {
+		require.Contains(t, all, group+"{")
+		single := scrape("path=mypath&type=" + group)
+		require.Contains(t, single, group+"{")
+		require.Contains(t, all, single)
+	}
+	require.NotContains(t, all, "rtsp_conns")
+	require.NotContains(t, all, "rtsps_conns")
+	require.Empty(t, scrape("path=other"))
+
+	const session = "rtsp_session=124b22ce-9c34-4387-b045-44caf98049f7"
+	require.Equal(t, scrape(session), scrape("path=mypath&"+session))
+	require.Empty(t, scrape("path=other&"+session))
+	require.Empty(t, scrape("path=mypath&rtsp_session=missing"))
+	require.Empty(t, scrape("path=mypath&hls_muxer=other"))
+	require.Empty(t, scrape("path=mypath&rtsp_conn=18294761-f9d1-4ea9-9a35-fe265b62eb41"))
+
+	// A path-specific scrape must never include unlabelled zero totals.
+	m.hlsServer = &emptyHLSServer{}
+	m.rtspServer = &emptyRTSPServer{}
+	m.srtServer = &emptySRTServer{}
+	m.webRTCServer = &emptyWebRTCServer{}
+	m.moqServer = &emptyMoQServer{}
+	require.Empty(t, scrape("path=other"))
+}
+
 func TestFilter(t *testing.T) {
 	for _, ca := range []string{
 		"path",
@@ -1239,7 +1294,7 @@ func TestFilter(t *testing.T) {
 
 			switch ca {
 			case "path":
-				u += "?path=mypath"
+				u += "?type=paths&path=mypath"
 			case "hls_muxer":
 				u += "?hls_muxer=mypath"
 			case "hls_session":

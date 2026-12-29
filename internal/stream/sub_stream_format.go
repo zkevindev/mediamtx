@@ -76,7 +76,7 @@ func (ssf *subStreamFormat) initialize2(
 					NTP:        time.Time{},
 					RTPPackets: nil,
 					Payload:    unit.PayloadH265([][]byte{inFormat.VPS, inFormat.SPS, inFormat.PPS}),
-				})
+				}, false)
 			}
 
 		case *format.H264:
@@ -86,7 +86,7 @@ func (ssf *subStreamFormat) initialize2(
 					NTP:        time.Time{},
 					RTPPackets: nil,
 					Payload:    unit.PayloadH264([][]byte{inFormat.SPS, inFormat.PPS}),
-				})
+				}, false)
 			}
 		}
 
@@ -96,15 +96,15 @@ func (ssf *subStreamFormat) initialize2(
 	}
 }
 
-func (ssf *subStreamFormat) writeUnit(u *unit.Unit) {
-	err := ssf.writeUnitInner(u)
+func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound bool) {
+	err := ssf.writeUnitInner(u, inbound)
 	if err != nil {
 		ssf.streamFormat.inboundFramesInError.Add(err)
 		return
 	}
 }
 
-func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit) error {
+func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound bool) error {
 	var rtpTimestamp uint32
 
 	if len(u.RTPPackets) != 0 {
@@ -194,12 +194,14 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit) error {
 		}
 	}
 
-	marked := ssf.rtpDecoder == nil && len(u.RTPPackets) > 0 && u.RTPPackets[len(u.RTPPackets)-1].Marker
-	if ssf.streamFormat.video && (!u.NilPayload() || marked) {
-		ssf.streamFormat.videoFrames.Add(1)
-	}
 	size := unitSize(u)
-	ssf.streamFormat.inboundBytes.Add(size)
+	if inbound {
+		marked := ssf.rtpDecoder == nil && len(u.RTPPackets) > 0 && u.RTPPackets[len(u.RTPPackets)-1].Marker
+		if ssf.streamFormat.video && (!u.NilPayload() || marked) {
+			ssf.streamFormat.videoFrames.Add(1)
+		}
+		ssf.streamFormat.inboundBytes.Add(size)
+	}
 
 	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
 

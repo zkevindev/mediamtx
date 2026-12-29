@@ -510,9 +510,17 @@ func TestStreamAlwaysAvailableAbsoluteTimestamps(t *testing.T) {
 	require.NoError(t, err)
 	defer strm.Close()
 
+	// Offline media reaches readers but is not inbound traffic.
+	offlineReader := &stream.Reader{Parent: test.NilLogger}
+	video := strm.OrigDesc.Medias[0]
+	offlineReader.OnData(video, video.Formats[0], func(*unit.Unit) error { return nil })
+	strm.AddReader(offlineReader)
 	require.Eventually(t, func() bool {
-		return strm.InboundBytes() > 0
+		return strm.OutboundBytes() > 0
 	}, time.Second, 10*time.Millisecond)
+	strm.RemoveReader(offlineReader)
+	require.Zero(t, strm.InboundBytes())
+	require.Zero(t, strm.InboundVideoFrames())
 
 	desc := &description.Session{
 		Medias: []*description.Media{
@@ -563,6 +571,8 @@ func TestStreamAlwaysAvailableAbsoluteTimestamps(t *testing.T) {
 		require.GreaterOrEqual(t, pts, time.Duration(0))
 		require.Less(t, pts, time.Minute)
 	}
+	require.Positive(t, strm.InboundBytes())
+	require.Equal(t, uint64(1), strm.InboundVideoFrames())
 }
 
 func TestStreamAlwaysAvailableFirstUnitDelay(t *testing.T) {
@@ -1024,6 +1034,9 @@ func TestStreamAlwaysAvailable(t *testing.T) {
 			defer strm.RemoveReader(r)
 
 			wg.Wait()
+			require.Zero(t, strm.InboundBytes())
+			require.Zero(t, strm.InboundVideoFrames())
+			require.Positive(t, strm.OutboundBytes())
 
 			subStream := &stream.SubStream{
 				Stream: strm,

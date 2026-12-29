@@ -21,7 +21,7 @@ type Reader struct {
 	SkipOutboundBytes bool
 	Parent            logger.Writer
 
-	audioTranscoders        map[format.Format]func() AudioTranscoder
+	audioTranscoders        map[format.Format]audioConversion
 	onDatas                 map[*description.Media]map[format.Format]OnDataFunc
 	queueSize               int
 	buffer                  *ringbuffer.RingBuffer
@@ -66,6 +66,17 @@ func (r *Reader) Formats() []format.Format {
 	}
 
 	return out
+}
+
+// OutputFormats returns the formats delivered to callbacks after audio conversion.
+func (r *Reader) OutputFormats() []format.Format {
+	formats := r.Formats()
+	for i, f := range formats {
+		if conversion, ok := r.audioTranscoders[f]; ok {
+			formats[i] = conversion.output
+		}
+	}
+	return formats
 }
 
 // OutboundFramesDiscarded returns the number of frames discarded because the reader is too slow.

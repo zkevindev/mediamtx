@@ -224,7 +224,8 @@ func (s *Server) onRequest(ctx *gin.Context) {
 		return
 	}
 
-	c.Log(logger.Info, "is reading from path '%s', %s", name, defs.FormatsInfo(r.Formats()))
+	formats := r.OutputFormats()
+	c.Log(logger.Info, "is reading from path '%s', %s", name, defs.FormatsInfo(formats))
 	onUnread := hooks.OnRead(hooks.OnReadParams{
 		Logger:          c,
 		ExternalCmdPool: s.ExternalCmdPool,
@@ -239,7 +240,7 @@ func (s *Server) onRequest(ctx *gin.Context) {
 		ID: c.id.String(), Type: string(c.readerType), Path: name, State: "read",
 		Created: time.Now(), RemoteAddr: httpp.RemoteAddr(ctx), Kickable: true,
 	}
-	for _, codec := range formatlabel.FormatsToLabels(r.Formats()) {
+	for _, codec := range formatlabel.FormatsToLabels(formats) {
 		info.Codecs = append(info.Codecs, string(codec))
 		if codec == formatlabel.H265 {
 			if h, supportsMode := m.(interface{ HEVCMode() string }); supportsMode {

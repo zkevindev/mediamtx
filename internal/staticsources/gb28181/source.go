@@ -239,11 +239,14 @@ func (s *Source) readTCP(ctx context.Context, u *gb28181.URL, conn net.Conn) err
 
 // RFC 4571 uses a two-byte length prefix. A null frame is a keepalive.
 func readTCPPacket(r io.Reader, buf []byte) (int, error) {
-	if _, err := io.ReadFull(r, buf[:2]); err != nil {
-		return 0, err
+	for {
+		if _, err := io.ReadFull(r, buf[:2]); err != nil {
+			return 0, err
+		}
+		if size := binary.BigEndian.Uint16(buf); size != 0 {
+			return io.ReadFull(r, buf[:size])
+		}
 	}
-	size := binary.BigEndian.Uint16(buf)
-	return io.ReadFull(r, buf[:size])
 }
 
 func (s *Source) readConn(ctx context.Context, u *gb28181.URL, conn net.Conn) error {
@@ -321,18 +324,21 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		}
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))
-		if u.TCP && started {
-			if gap := pkt.SequenceNumber - prev - 1; gap > 0 && gap < 32768 {
-				s.lost.Add(uint64(gap))
-			}
-		}
-		prev = pkt.SequenceNumber
 		if !started {
+			prev = pkt.SequenceNumber
 			s.peer.Store(&peer{addr.String(), pkt.SSRC})
 			started = true
 			ssrc = new(pkt.SSRC)
 			if err = setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
 				return err
+			}
+		} else if u.TCP {
+			// Advance across wraparound, but never rewind on a late or duplicate packet.
+			if delta := pkt.SequenceNumber - prev; delta > 0 && delta < 1<<15 {
+				if delta > 1 {
+					s.lost.Add(uint64(delta - 1))
+				}
+				prev = pkt.SequenceNumber
 			}
 		}
 

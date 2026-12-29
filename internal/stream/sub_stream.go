@@ -113,7 +113,8 @@ type SubStream struct {
 	InDesc        *description.Session
 	UseRTPPackets bool
 
-	medias map[*description.Media]*subStreamMedia
+	offline bool
+	medias  map[*description.Media]*subStreamMedia
 
 	firstUnitOnce sync.Once
 }
@@ -211,5 +212,5 @@ func (ss *SubStream) WriteUnit(inMedia *description.Media, inFormat format.Forma
 	ssm := ss.medias[inMedia]
 	ssf := ssm.formats[inFormat]
 
-	ssf.writeUnit(u)
+	ssf.writeUnit(u, !ss.offline)
 }

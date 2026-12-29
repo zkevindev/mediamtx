@@ -50,8 +50,10 @@ func TestSharedAudio(t *testing.T) {
 	var c countingAudio
 	subscribe := func(cb stream.OnDataFunc) *stream.Reader {
 		r := &stream.Reader{GB28181: true, Parent: test.NilLogger}
-		r.TranscodeAudio(g, c.create)
+		r.TranscodeAudio(g, &format.MPEG4Audio{}, c.create)
 		r.OnData(m, g, cb)
+		require.Equal(t, []format.Format{g}, r.Formats())
+		require.Equal(t, []format.Format{&format.MPEG4Audio{}}, r.OutputFormats())
 		s.AddReader(r)
 		return r
 	}
@@ -72,6 +74,7 @@ func TestSharedAudio(t *testing.T) {
 	raw := make(chan *unit.Unit, 64)
 	native := &stream.Reader{GB28181: true, Parent: test.NilLogger}
 	native.OnData(m, g, func(u *unit.Unit) error { raw <- u; return nil })
+	require.Equal(t, []format.Format{g}, native.OutputFormats())
 	s.AddReader(native)
 	defer s.RemoveReader(native)
 	write(0)
