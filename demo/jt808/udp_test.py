@@ -77,8 +77,8 @@ def send_frame(sock, seq, ts, kind, payload, *, scramble=False):
         batch.append(data + struct.pack(">H", len(part)) + part)
         seq = (seq + 1) & 65535
     if scramble:
-        # Swap two fragments across the sequence wrap and duplicate both.
-        batch[1:3] = [batch[2], batch[2], batch[1], batch[1]]
+        # The very first datagram is a continuation after the sequence wrap.
+        batch[:2] = [batch[1], batch[1], batch[0], batch[0]]
     for packet in batch:
         sock.sendall(packet)
     return seq
@@ -112,11 +112,14 @@ def exercise(control, api, rtsp, port, v, a):
         session = opened.result()
         assert session["transport"] == "udp" and session["port"] == udp
         stream = session["stream"]
+        pending = request(url)
+        assert pending["id"] == session["id"] and pending["state"] == "waitingMedia" and not pending["online"]
+        expect_error(404, url.replace("/live/", "/talk/"), None)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect((HOST, udp))
             start = time.monotonic()
             reader = None
-            seq, i, j = 65534, 0, 0
+            seq, i, j = 65535, 0, 0
             while reader is None or not reader.done():
                 ts = min(i * 100, j * 64)
                 assert ts < 15000, "reader timeout"
@@ -145,12 +148,43 @@ def exercise(control, api, rtsp, port, v, a):
             assert len(inputs) == 1 and inputs[0]["jt1078"]["listener"]["routes"] == 1
             assert inputs[0]["jt1078"]["inboundPackets"] >= source["inboundPackets"]
             print("PASS UDP H.265/AAC RTSP decode,", source["inboundPackets"], "packets including sequence wrap")
+
+            # Skip one sequence number, then send only predictive pictures and audio.
+            # Keep the audio track and withhold video until an actual IRAP arrives.
+            ts += 100
+            seq = send_frame(sock, (seq+1) & 65535, ts, 1, v[1][0])
+            wait_for(lambda: request(url)["source"]["skippedVideoFrames"] == 1)
+            before = request(path_url)
+            seq = send_frame(sock, seq, ts, 3, a[0][0])
+            seq = send_frame(sock, seq, ts+100, 1, v[2][0])
+            wait_for(lambda: request(url)["source"]["skippedVideoFrames"] == 2)
+            stalled = request(url)
+            assert stalled["id"] == session["id"] and stalled["state"] == "waitingKeyFrame" and stalled["online"]
+            assert stalled["source"]["missingPackets"] == stalled["source"]["reorderedPackets"] == 1
+            assert "remoteAddr" not in stalled["source"] and "listener" not in stalled["source"]
+            wait_for(lambda: request(path_url)["inboundBytes"] > before["inboundBytes"])
+            assert request(path_url)["inboundVideoFrames"] == before["inboundVideoFrames"]
+            seq = send_frame(sock, seq, ts+200, 0, v[0][0])
+            wait_for(lambda: request(path_url)["inboundVideoFrames"] == before["inboundVideoFrames"]+1)
+            assert request(url)["state"] == "online"
+
+            # A malformed video access unit also breaks prediction without a wire gap.
+            seq = send_frame(sock, seq, ts+300, 0, b"\x00\x00\x01\x26")
+            seq = send_frame(sock, seq, ts+400, 1, v[1][0])
+            wait_for(lambda: request(url)["source"]["skippedVideoFrames"] == 3)
+            assert request(url)["source"]["decodeErrors"] == 2
+            assert request(path_url)["inboundVideoFrames"] == before["inboundVideoFrames"]+1
+            send_frame(sock, seq, ts+500, 0, v[0][0])
+            wait_for(lambda: request(url)["state"] == "online")
+            assert request(url)["id"] == session["id"]
+            print("PASS JT808 waitingMedia, gap, audio continuity, malformed video and keyframe recovery")
         stopped = task.submit(request, url, method="DELETE")
         seq, body = receive(conn, 0x9102)
         assert body == bytes([2, 0, 0, 0])
         send(conn, 1, 4, struct.pack(">HHB", seq, 0x9102, 0))
         assert stopped.result()["id"] == session["id"]
         assert request(api + "/jt1078/list")["data"] == []
+        expect_error(404, url, None)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as check:
             check.bind((HOST, udp))
         print("PASS JT808 UDP negotiation, stop and port release")

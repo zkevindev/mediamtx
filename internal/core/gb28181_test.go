@@ -138,12 +138,28 @@ func TestGB28181TCPPacketCounters(t *testing.T) {
 			require.NoError(t, err)
 			defer conn.Close()
 
-			// A null frame, wraparound, an old duplicate and a single missing packet (2).
+			// Duplicate both an old packet across wrap and a fragment of
+			// the current pack. Only the real gap at sequence 3 should break PS.
 			data := []byte{0, 0}
-			seqs := []uint16{65535, 0, 65535, 1, 3}
-			for _, seq := range seqs {
+			pack := gbPack()
+			inputs := []struct {
+				seq     uint16
+				ts      uint32
+				end     bool
+				payload []byte
+			}{
+				{65535, 90000, true, pack},
+				{0, 93600, true, pack},
+				{65535, 90000, true, pack},
+				{1, 97200, false, pack[:26]},
+				{1, 97200, false, pack[:26]},
+				{2, 97200, true, pack[26:]},
+				{4, 104400, true, pack},
+			}
+			for _, in := range inputs {
 				pkt, marshalErr := (&rtp.Packet{
-					Version: 2, Marker: true, PayloadType: 96, SSRC: 1, SequenceNumber: seq, Payload: gbPack(),
+					Version: 2, Marker: in.end, PayloadType: 96, SSRC: 1,
+					SequenceNumber: in.seq, Timestamp: in.ts, Payload: in.payload,
 				}).Marshal()
 				require.NoError(t, marshalErr)
 				data = binary.BigEndian.AppendUint16(data, uint16(len(pkt)))
@@ -157,11 +173,14 @@ func TestGB28181TCPPacketCounters(t *testing.T) {
 				require.NoError(c, getErr)
 				g := item.Source.GB28181
 				require.NotNil(c, g)
-				require.Equal(c, uint64(len(seqs)), g.InboundRTPPackets)
+				require.Equal(c, uint64(len(inputs)), g.InboundRTPPackets)
 				require.Equal(c, uint64(1), g.InboundRTPPacketsLost)
+				require.Equal(c, uint64(2), g.InboundRTPPacketsLate)
+				require.Equal(c, uint64(1), g.DecodeErrors)
+				require.Equal(c, uint64(4), item.InboundVideoFrames)
 				if multiplex {
 					require.NotNil(c, g.Listener)
-					require.Equal(c, uint64(len(seqs)), g.Listener.Packets)
+					require.Equal(c, uint64(len(inputs)), g.Listener.Packets)
 					require.Zero(c, g.Listener.InvalidPackets)
 				}
 			}, 2*time.Second, 10*time.Millisecond)

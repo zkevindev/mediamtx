@@ -112,6 +112,7 @@ func (p *platform) routes() http.Handler {
 	mux.HandleFunc("GET /devices/{sim}/uploads", p.control((*terminal).uploads))
 	mux.HandleFunc("POST /devices/{sim}/uploads/{channel}", p.control((*terminal).uploads))
 	mux.HandleFunc("POST /devices/{sim}/uploads/{serial}/{action}", p.control((*terminal).uploads))
+	mux.HandleFunc("GET /devices/{sim}/{mode}/{channel}", p.control((*terminal).mediaControl))
 	mux.HandleFunc("POST /devices/{sim}/{mode}/{channel}", p.control((*terminal).mediaControl))
 	mux.HandleFunc("DELETE /devices/{sim}/{mode}/{channel}", p.control((*terminal).mediaControl))
 	mux.HandleFunc("POST /devices/{sim}/{mode}/{channel}/{action}", p.control((*terminal).mediaControl))

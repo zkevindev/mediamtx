@@ -297,6 +297,10 @@ async function closeSession(session: GBSession) {
                     {{ r.stats.inboundRTPPacketsLate }}
                   </dd>
                 </template>
+                <template v-else-if="r.stats.inboundRTPPacketsLate">
+                  <dt>重复 RTP 包</dt>
+                  <dd>{{ r.stats.inboundRTPPacketsLate }}</dd>
+                </template>
                 <template v-if="r.stats.listener">
                   <dt>共享路数 / 未知 SSRC</dt>
                   <dd>

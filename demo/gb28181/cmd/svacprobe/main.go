@@ -7,13 +7,11 @@ package main
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 
@@ -44,61 +42,73 @@ func readFile(path string, limit int64) ([]byte, error) {
 	return readLimited(f, limit)
 }
 
-// This checks a detached lab vector against an explicit public key. The
-// key is never taken from the stream and no trust in a device is implied.
-func checkSignature(keyPath, sigPath string, digest []byte) error {
+// The public key must come from a separate file, never from the stream.
+func readPublicKey(keyPath string) (*ecdsa.PublicKey, error) {
 	b, err := readFile(keyPath, 4096)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	block, rest := pem.Decode(b)
 	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		return errors.New("expected a single PEM public key")
+		return nil, errors.New("expected a single PEM public key")
 	}
 	key, err := smx509.ParsePKIXPublicKey(block.Bytes)
 	pub, ok := key.(*ecdsa.PublicKey)
 	if err != nil || !ok || !sm2.IsSM2PublicKey(pub) {
-		return errors.New("expected an SM2 public key")
+		return nil, errors.New("expected an SM2 public key")
 	}
-	b, err = readFile(sigPath, 256)
-	if err != nil {
-		return err
-	}
-	sig, err := base64.StdEncoding.Strict().DecodeString(string(bytes.TrimSpace(b)))
-	if err != nil || !sm2.VerifyASN1WithSM2(pub, nil, digest, sig) {
-		return errors.New("detached SM2 signature mismatch or invalid Base64 DER")
-	}
-	return nil
+	return pub, nil
 }
 
-func probe(in io.Reader, format, keyPath, sigPath, layout string) (report, error) {
-	var digest hash.Hash
-	if keyPath != "" || sigPath != "" {
-		if keyPath == "" || sigPath == "" {
-			return report{}, errors.New("provide both -pubkey and -signature")
-		}
-		digest = sm3.New()
-	}
-	if format != "ps" && format != "es" {
+type options struct {
+	format, keyPath, sigPath, layout string
+	embedded                         bool
+}
+
+func probe(in io.Reader, opt options) (report, error) {
+	if opt.format != "ps" && opt.format != "es" {
 		return report{}, errors.New("expected -format ps or es")
+	}
+	if opt.embedded && (opt.layout != "nangbd" || opt.sigPath != "" || opt.keyPath == "") {
+		return report{}, errors.New("-embedded requires -security-layout nangbd and -pubkey, and excludes -signature")
+	}
+	var check *verifier
+	if opt.keyPath != "" || opt.sigPath != "" {
+		if opt.keyPath == "" || (!opt.embedded && opt.sigPath == "") {
+			return report{}, errors.New("provide -pubkey and either -signature or -embedded")
+		}
+		pub, err := readPublicKey(opt.keyPath)
+		if err != nil {
+			return report{}, err
+		}
+		check = &verifier{key: pub, digest: sm3.New(), embedded: opt.embedded}
 	}
 	es, err := readLimited(in, maxSample)
 	if err != nil {
 		return report{}, err
 	}
-	if format == "ps" {
+	if opt.format == "ps" {
 		es, err = extractPS(es)
 		if err != nil {
 			return report{}, err
 		}
 	}
-	r, err := inspect(es, digest, layout)
+	r, err := inspect(es, check, opt.layout)
 	if err != nil {
 		return report{}, err
 	}
-	if digest != nil {
-		if err = checkSignature(keyPath, sigPath, digest.Sum(nil)); err != nil {
+	if opt.embedded {
+		if check.params != nil || r.AuthenticationData == 0 {
+			return report{}, errors.New("missing final embedded signature")
+		}
+		r.EmbeddedSignaturesMatched = r.AuthenticationData
+	} else if check != nil {
+		sig, err := readFile(opt.sigPath, 256)
+		if err != nil {
 			return report{}, err
+		}
+		if !check.matches(bytes.TrimSpace(sig)) {
+			return report{}, errors.New("detached SM2 signature mismatch or invalid Base64 DER")
 		}
 		r.DetachedSignatureMatched = true
 	}
@@ -106,16 +116,18 @@ func probe(in io.Reader, format, keyPath, sigPath, layout string) (report, error
 }
 
 func main() {
-	format := flag.String("format", "ps", "stdin format: MPEG-2 PS (ps) or SVAC 2.0 byte stream (es), max 32 MiB")
-	key := flag.String("pubkey", "", "SM2 public key PEM for a detached lab vector")
-	sig := flag.String("signature", "", "file containing a Base64 DER signature for the selected group")
-	layout := flag.String("security-layout", "", "optional experimental field layout: nangbd (non-spatial)")
+	var opt options
+	flag.StringVar(&opt.format, "format", "ps", "stdin format: MPEG-2 PS (ps) or SVAC 2.0 byte stream (es), max 32 MiB")
+	flag.StringVar(&opt.keyPath, "pubkey", "", "independently supplied SM2 public key PEM for lab vectors")
+	flag.StringVar(&opt.sigPath, "signature", "", "file containing a detached Base64 DER signature for one group")
+	flag.StringVar(&opt.layout, "security-layout", "", "optional experimental field layout: nangbd (non-spatial)")
+	flag.BoolVar(&opt.embedded, "embedded", false, "check embedded signatures in self-contained single-slice lab groups")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "svacprobe: read the sample from stdin")
 		os.Exit(2)
 	}
-	r, err := probe(os.Stdin, *format, *key, *sig, *layout)
+	r, err := probe(os.Stdin, opt)
 	if err == nil {
 		err = json.NewEncoder(os.Stdout).Encode(r)
 	}

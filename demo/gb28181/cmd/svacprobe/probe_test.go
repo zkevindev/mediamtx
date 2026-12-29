@@ -33,7 +33,7 @@ func TestProbePS(t *testing.T) {
 	ps = append(ps, m.WriteAudio([]byte{0, 0, 1, 0xcb, 0x80}, 90000)...)
 	ps = append(ps, m.WriteAU([]byte{0, 0, 1, 0x84, 0x80}, 93600, false)...)
 	ps = append(ps, 0, 0, 1, 0xb9)
-	r, err := probe(bytes.NewReader(ps), "ps", "", "", "")
+	r, err := probe(bytes.NewReader(ps), options{format: "ps"})
 	want := report{NALUnits: 5, SecurityParameters: 1, Extensions: 1, VideoSlices: 2,
 		EncryptedSlices: 1, MarkedSlices: 1, AuthenticationData: 1}
 	if err != nil || r != want {
@@ -43,7 +43,7 @@ func TestProbePS(t *testing.T) {
 
 func TestProbeOrdering(t *testing.T) {
 	es := []byte{0, 0, 1, 0xcb, 0x80, 0, 0, 1, 0xa8, 0x80, 0, 0, 1, 0xe4, 0x80, 0, 0, 1, 0x87, 0x80}
-	r, err := probe(bytes.NewReader(es), "es", "", "", "")
+	r, err := probe(bytes.NewReader(es), options{format: "es"})
 	if err != nil || r.EncryptedBeforeParameters != 1 || r.AuthDataBeforeParameters != 1 ||
 		r.EncryptedSlices != 2 || r.MarkedSlices != 2 || r.MediaVerified {
 		t.Fatalf("unexpected ES report: %+v, %v", r, err)
@@ -71,12 +71,12 @@ func TestRejectInvalidSample(t *testing.T) {
 		"program descriptors": changed(psm+8, 0xff), "stream descriptors": changed(psm+14, 0xff),
 		"changed codec": append(bytes.Clone(ps), samplePS("h264", es)...),
 	} {
-		if _, err := probe(bytes.NewReader(b), "ps", "", "", ""); err == nil {
+		if _, err := probe(bytes.NewReader(b), options{format: "ps"}); err == nil {
 			t.Errorf("accepted %s", name)
 		}
 	}
 	for i := range ps {
-		if _, err := probe(bytes.NewReader(ps[:i]), "ps", "", "", ""); err == nil {
+		if _, err := probe(bytes.NewReader(ps[:i]), options{format: "ps"}); err == nil {
 			t.Fatalf("accepted truncated PS of length %d", i)
 		}
 	}
@@ -85,11 +85,11 @@ func TestRejectInvalidSample(t *testing.T) {
 		{0, 0, 1, 0xa8, 0x80}, {0, 0, 1, 0x84, 0x80, 0, 0, 1},
 		{0, 0, 1, 0x84, 0, 0, 3}, {0, 0, 1, 0x84, 0, 0, 3, 4}, {0, 0, 1, 0x84, 0, 0, 2},
 	} {
-		if _, err := probe(bytes.NewReader(b), "es", "", "", ""); err == nil {
+		if _, err := probe(bytes.NewReader(b), options{format: "es"}); err == nil {
 			t.Errorf("accepted malformed byte stream %x", b)
 		}
 	}
-	if _, err := inspect(es, sm3.New(), ""); err == nil {
+	if _, err := inspect(es, &verifier{digest: sm3.New()}, ""); err == nil {
 		t.Fatal("accepted an unmarked slice for detached verification")
 	}
 	if _, err := readLimited(bytes.NewReader(es), int64(len(es)-1)); err == nil {
@@ -129,7 +129,7 @@ func FuzzProbe(f *testing.F) {
 			t.Skip()
 		}
 		for _, format := range []string{"ps", "es"} {
-			r, err := probe(bytes.NewReader(b), format, "", "", "")
+			r, err := probe(bytes.NewReader(b), options{format: format})
 			if err == nil && (r.VideoSlices == 0 || r.MediaVerified || r.DetachedSignatureMatched) {
 				t.Fatalf("unexpected probe result: %+v", r)
 			}

@@ -78,6 +78,53 @@ func (p *platform) release(s *session) {
 	}
 }
 
+// Only return the media counters for this session, excluding the shared
+// listener, peer address and information about other routes on the socket.
+type mediaStatus struct {
+	ID     string `json:"id"`
+	Stream string `json:"stream"`
+	Online bool   `json:"online"`
+	Paused bool   `json:"paused"`
+	State  string `json:"state"`
+	Source struct {
+		InboundPackets     uint64 `json:"inboundPackets"`
+		OutboundPackets    uint64 `json:"outboundPackets"`
+		MissingPackets     uint64 `json:"missingPackets"`
+		ReorderedPackets   uint64 `json:"reorderedPackets"`
+		LatePackets        uint64 `json:"latePackets"`
+		DecodeErrors       uint64 `json:"decodeErrors"`
+		QueueDrops         uint64 `json:"queueDrops"`
+		WaitingKeyFrame    bool   `json:"waitingKeyFrame"`
+		SkippedVideoFrames uint64 `json:"skippedVideoFrames"`
+		RemoteAddr         string `json:"remoteAddr,omitempty"`
+	} `json:"source"`
+}
+
+func (p *platform) status(ctx context.Context, s *session) (*mediaStatus, error) {
+	var cur mediaStatus
+	if err := p.apiCall(ctx, "get/"+s.Stream, nil, &cur); err != nil {
+		return nil, err
+	}
+	if cur.ID != s.ID || cur.Stream != s.Stream {
+		return nil, errConflict
+	}
+	cur.Paused = s.paused
+	switch {
+	case cur.Source.WaitingKeyFrame:
+		cur.State = "waitingKeyFrame"
+	case cur.Online:
+		cur.State = "online"
+	case cur.Source.InboundPackets == 0:
+		cur.State = "waitingMedia"
+	case cur.Source.RemoteAddr == "":
+		cur.State = "reconnecting"
+	default:
+		cur.State = "probing"
+	}
+	cur.Source.RemoteAddr = ""
+	return &cur, nil
+}
+
 func (p *platform) reconcile(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -98,19 +145,11 @@ func (p *platform) reconcile(ctx context.Context) {
 				continue
 			}
 			for key, s := range t.media {
-				var cur struct {
-					ID     string `json:"id"`
-					Online bool   `json:"online"`
-				}
-				err := p.apiCall(ctx, "get/"+s.Stream, nil, &cur)
+				cur, err := p.status(ctx, s)
 				if err != nil {
-					if errors.Is(err, errMissing) {
+					if errors.Is(err, errMissing) || errors.Is(err, errConflict) {
 						delete(t.media, key)
 					}
-					continue
-				}
-				if cur.ID != s.ID {
-					delete(t.media, key)
 					continue
 				}
 				// A live terminal may reconnect to the same port after a
@@ -233,13 +272,22 @@ func (t *terminal) mediaControl(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no session", 404)
 			return
 		}
-		if r.Method == http.MethodDelete {
-			action = "stop"
-		}
-		err = t.update(r, s, mode, channel, action)
-		if err == nil && action == "stop" {
-			err = t.p.apiCall(context.Background(), "close", s.target(), nil)
-			delete(t.media, key)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			var status *mediaStatus
+			status, err = t.p.status(r.Context(), s)
+			if err == nil {
+				writeJSON(w, status)
+				return
+			}
+		} else {
+			if r.Method == http.MethodDelete {
+				action = "stop"
+			}
+			err = t.update(r, s, mode, channel, action)
+			if err == nil && action == "stop" {
+				err = t.p.apiCall(context.Background(), "close", s.target(), nil)
+				delete(t.media, key)
+			}
 		}
 	}
 	if err != nil {

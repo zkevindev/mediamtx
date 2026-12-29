@@ -72,18 +72,29 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	s.Log(logger.Info, "listening on %s (%s)", r.l.addr, u.Network)
 
 	var decoder jt1078.Decoder
-	var reorder udp.Reorderer[jt1078.Packet]
+	initial := udp.Reorderer[jt1078.Packet]{IsStart: func(p *jt1078.Packet) bool {
+		return p.Fragment <= 1
+	}}
+	reorder := initial
+	var gapTimer *time.Timer
 	var gap <-chan time.Time
 	ready := make([]*jt1078.Packet, 0, 1)
-	ss := &session{parent: s.Parent}
+	ss := &session{parent: s.Parent, receiver: r}
+	var sawVideo bool
 	reset := func() {
 		if r.online.Swap(false) {
 			s.Parent.SetNotReady()
 		}
 		decoder = jt1078.Decoder{}
-		reorder = udp.Reorderer[jt1078.Packet]{}
-		gap = nil
-		ss = &session{parent: s.Parent}
+		reorder = initial
+		if gapTimer != nil {
+			gapTimer.Stop()
+		}
+		ss = &session{parent: s.Parent, receiver: r}
+		sawVideo = false
+		r.mu.Lock()
+		r.info.WaitingKeyFrame = false
+		r.mu.Unlock()
 	}
 	idle := time.NewTimer(time.Hour)
 	idle.Stop()
@@ -139,11 +150,19 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 				seq = input.Sequence
 			}
 			var counts udp.ReorderCounts
+			prevDeadline := reorder.Deadline
 			ready, counts = reorder.Push(ready[:0], seq, input)
-			if reorder.Deadline.IsZero() {
-				gap = nil
-			} else if gap == nil {
-				gap = time.After(time.Until(reorder.Deadline))
+			if prevDeadline != reorder.Deadline {
+				switch {
+				case reorder.Deadline.IsZero():
+					gapTimer.Stop()
+				case gapTimer == nil:
+					gapTimer = time.NewTimer(time.Until(reorder.Deadline))
+					defer gapTimer.Stop()
+					gap = gapTimer.C
+				default:
+					gapTimer.Reset(time.Until(reorder.Deadline))
+				}
 			}
 			if counts != (udp.ReorderCounts{}) {
 				r.mu.Lock()
@@ -156,18 +175,18 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 			ready = append(ready[:0], input)
 		}
 		for _, p := range ready {
+			sawVideo = sawVideo || p.Type < jt1078.Audio
 			frame, decodeErr := decoder.Decode(p)
 			if decodeErr != nil {
-				ss.waitKey = true
 				ss.audioClock = audioClock{}
-				r.decodeError()
+				r.decodeError(sawVideo)
 			}
 			if frame == nil {
 				continue
 			}
 			f, parseErr := parseFrame(frame)
 			if parseErr != nil {
-				r.decodeError()
+				r.decodeError(frame.Type < jt1078.Audio)
 				continue
 			}
 			if err = ss.write(f); err != nil {
@@ -185,8 +204,23 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	}
 }
 
-func (r *Receiver) decodeError() {
+func (r *Receiver) decodeError(waitKey bool) {
 	r.mu.Lock()
 	r.info.DecodeErrors++
+	if waitKey {
+		r.info.WaitingKeyFrame = true
+	}
 	r.mu.Unlock()
+}
+
+// Audio can be online while video is waiting for its first or next random access frame.
+func (r *Receiver) acceptVideo(key, changed bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.info.WaitingKeyFrame = !key && (changed || r.info.WaitingKeyFrame)
+	if r.info.WaitingKeyFrame {
+		r.info.SkippedVideoFrames++
+		return false
+	}
+	return true
 }

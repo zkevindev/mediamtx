@@ -128,7 +128,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 
 	readerErr := make(chan error)
 	go func() {
-		readerErr <- s.runReader(&desc, nc)
+		readerErr <- s.runReader(&desc, nc, u.Scheme != "unix+rtp")
 	}()
 
 	for {
@@ -147,7 +147,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	}
 }
 
-func (s *Source) runReader(desc *description.Session, nc net.Conn) error {
+func (s *Source) runReader(desc *description.Session, nc net.Conn, unreliable bool) error {
 	packetsLost := &counterdumper.Dumper{
 		OnReport: func(val uint64) {
 			s.Log(logger.Warn, "%d RTP %s lost",
@@ -193,7 +193,10 @@ func (s *Source) runReader(desc *description.Session, nc net.Conn) error {
 			rtpFormat := &rtpFormat{
 				desc: descFormat,
 			}
-			rtpFormat.initialize()
+			if err := rtpFormat.initialize(unreliable); err != nil {
+				return err
+			}
+			defer rtpFormat.rtpReceiver.Close()
 
 			mediasByPayloadType[descFormat.PayloadType()] = rtpMedia
 			formatsByPayloadType[descFormat.PayloadType()] = rtpFormat

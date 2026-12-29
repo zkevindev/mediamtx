@@ -27,13 +27,13 @@ _MediaMTX_ is a ready-to-use and zero-dependency live media server and media pro
 
 ## GB28181 receiver API in this fork
 
-Use [temporary GB28181 receivers](docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api) to allocate a PS/RTP listener, port and SSRC in one API call. The [standalone SIP demo](demo/gb28181/) uses this API for setup and teardown. Its experimental GB 35114 mode supports offline certificate checks, signed device controls, a [raw PS recorder](demo/gb28181/cmd/psrecord/), an [offline SVAC probe](demo/gb28181/cmd/svacprobe/) with optional security field inspection, and a [local OpenSSL device test](demo/gb28181/gb35114_test.py). These features are disabled by default. For encrypted or unsupported codecs, enable [PS/RTP passthrough](docs/3-publish/23-gb28181.md#psrtp-passthrough) to relay the original PS payload over RTSP or GB28181 cascade. The receiving endpoint handles SVAC verification, decryption and decoding.
+Use [temporary GB28181 receivers](docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api) to allocate a PS/RTP listener, port and SSRC in one API call. The [standalone SIP demo](demo/gb28181/) uses this API for setup and teardown. Its experimental GB 35114 mode supports offline certificate checks, signed device controls, a [raw PS recorder](demo/gb28181/cmd/psrecord/), an [offline SVAC probe](demo/gb28181/cmd/svacprobe/) for security fields and detached or embedded signatures in synthetic test groups, and a [local OpenSSL device test](demo/gb28181/gb35114_test.py). These features are disabled by default. For encrypted or unsupported codecs, enable [PS/RTP passthrough](docs/3-publish/23-gb28181.md#psrtp-passthrough) to relay the original PS payload over RTSP or GB28181 cascade. The receiving endpoint handles SVAC verification, decryption and decoding.
 
 ## JT/T 1078 and JT/T 808 in this fork
 
 Use [JT/T 1078 receivers](docs/3-publish/24-jt1078.md) for vehicle media over TCP or UDP. The [standalone JT/T 808 demo](demo/jt808/) uses [WuSim](https://github.com/xiaowu-iot/wusim) to test location queries, snapshots, shared TCP ports, live streaming, local recording, playback and two-way audio. Additional local tests cover reconnect authentication, fragment retransmission, stream switching across a TCP reconnect, terminal uploads to a loopback FTP server and G.711 talk over UDP.
 
-Both GB28181 and JT/T 1078 handle UDP reordering per route. The dashboard separates recovered packets, late or duplicate packets and sequence gaps. Run `python3 -B demo/protocol_stress_test.py` to exercise both controllers and one media server concurrently.
+Both GB28181 and JT/T 1078 can recover a delayed first UDP fragment. Each route limits buffering to 80 ms or a sequence distance of 64 packets. The dashboard separates recovered packets, late or duplicate packets and sequence gaps. Query a vehicle channel in the JT/T 808 demo to see whether the server is receiving media, waiting for a video keyframe or accepting a reconnect. Run `python3 -B demo/protocol_stress_test.py` to exercise both controllers and one media server concurrently.
 
 ## Fast start with a GOP cache
 

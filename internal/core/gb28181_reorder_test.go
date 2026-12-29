@@ -43,9 +43,10 @@ func TestGB28181UDPReorder(t *testing.T) {
 					require.NoError(t, e)
 				}
 				pack := gbPack()
+				// The last fragment arrives first, across sequence wrap.
+				send(0, 90000, true, pack[26:])
+				send(0, 90000, true, pack[26:])
 				send(65534, 90000, false, pack[:3])
-				send(0, 90000, true, pack[26:])
-				send(0, 90000, true, pack[26:])
 				send(65535, 90000, false, pack[3:26])
 				send(65535, 90000, false, pack[3:26])
 				verify := func(n, frames, lost uint64) {

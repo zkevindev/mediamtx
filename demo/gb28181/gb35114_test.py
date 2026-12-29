@@ -68,7 +68,7 @@ def security_vector():
         return f"{len(data)-1:08b}" + bits(data)
 
     params = ("11" + "0001" + "11" + "0001" + field(b"V"*16) + field(b"rev1") + field(b"I"*16)
-              + "00100" + "00000010" + bits(b"C"*19 + b"D"*20) + "1")
+              + "00000" + "00000000" + bits(b"C"*19 + b"D"*20) + "1")
     params += "0" * (-len(params) % 8)
     return int(params, 2).to_bytes(len(params)//8, "big")
 
@@ -82,7 +82,7 @@ def inspect_security(probe, sample, fmt="ps", *args):
     a, = report["security"]["authentication"]
     assert p["encryption"] and p["authentication"] and p["encryptionType"] == p["vekEncryptionType"] == 1
     assert p["encryptedVEKBytes"] == p["ivBytes"] == 16 and p["vkekVersionBytes"] == 4
-    assert p["hashPictures"] == 3 and p["discardP"] and a["frameNum"] == 42 and a["authDataBytes"] > 64
+    assert p["hashPictures"] == 1 and not p["discardP"] and a["frameNum"] == 42 and a["authDataBytes"] > 64
     return report
 
 
@@ -113,12 +113,20 @@ def media_vectors(work):
         assert report["detachedSignatureMatched"] and not report["mediaVerified"]
         assert report["nalUnits"] == 4 and report["authenticationMarkedSlices"] == 1
         assert report["securityParameterSets"] == report["encryptionMarkedSlices"] == 1
+        embedded = inspect_security(probe, sample, fmt, "-pubkey", public, "-embedded")
+        assert embedded["embeddedSignaturesMatched"] == 1 and "detachedSignatureMatched" not in embedded
     for sample, key in ((es.replace(ciphertext, b"\xff" + ciphertext[1:]), public),
                         (es, work / "public.pem"), (es.replace(b"\xcb", b"\xca", 1), public)):
-        result = subprocess.run([probe, "-format", "es", "-pubkey", key, "-signature", signature],
-                                input=sample, capture_output=True, timeout=8)
-        assert result.returncode == 1 and not result.stdout
-    print("PASS offline synthetic SVAC ES/PS, OpenSSL SM4-OFB and detached SM2/SM3 signature, negative controls")
+        for flags in (["-signature", signature], ["-security-layout", "nangbd", "-embedded"]):
+            result = subprocess.run([probe, "-format", "es", "-pubkey", key, *flags],
+                                    input=sample, capture_output=True, timeout=8)
+            assert result.returncode == 1 and not result.stdout
+    # A modified second group must not return a partial success report.
+    altered = es.replace(signature.read_bytes(), b"!" + signature.read_bytes()[1:])
+    result = subprocess.run([probe, "-format", "es", "-security-layout", "nangbd", "-pubkey", public, "-embedded"],
+                            input=es + altered, capture_output=True, timeout=8)
+    assert result.returncode == 1 and not result.stdout and b"NAL 8:" in result.stderr
+    print("PASS synthetic SVAC ES/PS, OpenSSL SM4-OFB, detached and embedded SM2/SM3 signatures, negative controls")
     return ps
 
 
@@ -507,13 +515,13 @@ def passthrough(cam, pool, base, mtx, tcp, ps, work):
         assert saved.read_bytes() == ps and saved.stat().st_mode & 0o077 == 0
         assert subprocess.run(args, capture_output=True, timeout=3).returncode != 0
         assert saved.read_bytes() == ps and not http(api + "/send/list")["items"]
-        report = inspect_security(work / "svacprobe", saved.read_bytes())
-        assert report["authenticationDataUnits"] == 1
+        report = inspect_security(work / "svacprobe", saved.read_bytes(), "ps", "-pubkey", work / "device.pub", "-embedded")
+        assert report["authenticationDataUnits"] == report["embeddedSignaturesMatched"] == 1
         if not tcp:
             stats = http(mtx + "/v3/paths/get/" + info["path"])["source"]["gb28181"]
             assert stats["inboundRTPPacketsReordered"] == 1 and stats["inboundRTPPacketsLate"] == 2
             assert stats["inboundRTPPacketsLost"] == 0
-        print("PASS raw encrypted PS recording and offline security field inspection over", mode)
+        print("PASS raw encrypted PS recording and offline embedded signature check over", mode)
     job = pool.submit(http, url, "DELETE")
     cam.answer("BYE")
     job.result()

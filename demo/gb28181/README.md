@@ -24,6 +24,8 @@ python3 demo/gb28181/smoke_test.py
 
 脚本将两路流通过共享 UDP 端口或主动 TCP 连接级联到同一实例的两个上级接收路径。FFmpeg 解码 HTTP-FLV 和 HTTP-fMP4，校验级联前后的视频帧摘要一致且音频可解码。测试还会检查停一路不影响另一路、设备主动挂断、拒接回收和注销。成功后打印 `PASS udp` 和 `PASS tcp`，退出时关闭测试进程。
 
+运行 `python3 -B demo/gb28181/reorder_bench.py` 可以单独测试 4 路共用一个 UDP 端口时的乱序转推。脚本逐包核对 RTP 头和载荷，输出每批 64 包的中位延迟和 P95。详见[乱序基准、复现步骤和实测结果](REORDER.md)。
+
 ## GB 35114 实验性信令
 
 默认关闭，仅在独立 SIP Demo 中启用。当前覆盖 [GB 35114-2017](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=B7F5589329EF98B32F0EB8ACEC341C81) 的部分 A 级信令流程，参考 [MiBeeNvr](https://github.com/Mi-Bee-Studio/MiBeeNvr) 和 [gb28181-go 的 security35114 包](https://github.com/mickeyzzc/gb28181-go/tree/v0.15.1/security35114)。[签名与加密控制、SVAC 离线检查](GB35114.md) 可用于研究 B/C 级媒体安全。常规联调使用明文 PS/RTP，也可选择[透传含 SVAC 的 PS/RTP](GB35114.md#透传带安全信息的-psrtp)。媒体服务尚不支持 SVAC 在线验签、解密和解码。未做真机互通和符合性测试。
@@ -38,7 +40,7 @@ python3 -B demo/gb28181/gb35114_test.py
 ```
 
 - Go 测试覆盖挑战、会话到期、子通道归属、证书链、吊销列表、PS 分片、SVAC 单元头和 SM4-OFB 测试向量。
-- OpenSSL 生成合成样本的分离签名。离线工具检查 PS 和裸流中的相同数据组，拒绝载荷改动、公钥不匹配和缺少认证标志的编码片。模拟设备另测签名和加密控制的独立回执、乱序、拒绝和超时。
+- OpenSSL 为合成样本生成签名。离线工具分别核对分离签名和[流内签名](GB35114.md#比对流内签名)，并复查 UDP 和 TCP 留下的原始 PS。公钥错误、载荷改动、缺签或第二组损坏都会让检查失败。模拟设备另测签名和加密控制的独立回执、乱序、拒绝和超时。
 - [OpenSSL 模拟设备](gb35114_test.py) 独立构造信令，分别通过 UDP 和 TCP 完成双向注册、换钥、心跳、目录和历史回放。检查接通确认、暂停、恢复、挂断和注销，另用 UDP 验证反向对讲。测试拒绝重复、过期和被修改的消息，检查未认证的回放应答不会改变暂停状态。
 - 模拟设备发送 H.264 和 AAC。暂停跨过读超时与媒体空闲超时，恢复后核对原会话的 RTP 包数和视频帧数继续增长，使用 FFmpeg 在暂停前后分别连接 RTSP 解码。
 

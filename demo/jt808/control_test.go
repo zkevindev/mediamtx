@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"testing/synctest"
@@ -165,4 +168,34 @@ func TestPhotoRetransmit(t *testing.T) {
 			t.Fatal("accepted a truncated photo")
 		}
 	})
+}
+
+func TestMediaStatus(t *testing.T) {
+	const stream = "jt/13800000001/live/2"
+	current := &session{ID: "current", Stream: stream}
+	media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v3/jt1078/get/"+stream {
+			t.Errorf("unexpected API request %s %s", r.Method, r.URL.Path)
+		}
+		fmt.Fprintf(w, `{"data":{"id":"current","stream":%q,"source":{"inboundPackets":1,"remoteAddr":"private","listener":{"routes":5}}}}`, stream)
+	}))
+	defer media.Close()
+	p := &platform{api: media.URL, devices: map[string]*terminal{}}
+	p.devices["13800000001"] = &terminal{p: p, info: device{SIM: "13800000001"}, media: map[string]*session{"live/2": current}}
+	handler := p.routes()
+	get := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/devices/13800000001/live/2", nil))
+		return w
+	}
+	w := get()
+	var status mediaStatus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.State != "probing" ||
+		bytes.Contains(w.Body.Bytes(), []byte("private")) || bytes.Contains(w.Body.Bytes(), []byte("listener")) {
+		t.Fatalf("unexpected status %d %s", w.Code, w.Body)
+	}
+	current.ID = "stale"
+	if w = get(); w.Code != 409 || bytes.Contains(w.Body.Bytes(), []byte("current")) {
+		t.Fatalf("exposed another session: %d %s", w.Code, w.Body)
+	}
 }

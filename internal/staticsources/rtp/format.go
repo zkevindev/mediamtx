@@ -14,12 +14,13 @@ type rtpFormat struct {
 	rtpReceiver *rtpreceiver.Receiver
 }
 
-func (f *rtpFormat) initialize() {
+func (f *rtpFormat) initialize(unreliable bool) error {
 	f.rtpReceiver = &rtpreceiver.Receiver{
 		ClockRate:            f.desc.ClockRate(),
-		UnrealiableTransport: true,
+		UnrealiableTransport: unreliable,
 		Period:               10 * time.Second,
 		WritePacketRTCP: func(_ rtcp.Packet) {
 		},
 	}
+	return f.rtpReceiver.Initialize()
 }

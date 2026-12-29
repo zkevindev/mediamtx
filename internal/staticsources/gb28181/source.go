@@ -287,7 +287,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		}
 	}()
 
-	var reorder udp.Reorderer[rtp.Packet]
+	reorder := udp.Reorderer[rtp.Packet]{IsStart: gb28181.IsPackStart}
 	deadlines := udpDeadlines{apply: setDeadline}
 	if !u.TCP {
 		setDeadline = deadlines.setIdle
@@ -299,7 +299,8 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 
 	ssrc := u.SSRC
 	var decoder gb28181.Decoder
-	var prev, decodedSeq uint16
+	var tcp tcpSequence
+	var decodedSeq uint16
 	var decoded bool
 	started := false
 	deliver := func(pkts []*rtp.Packet) error {
@@ -363,7 +364,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	}
 	for {
 		buf, addr, err := read()
-		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() {
+		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() && !time.Now().Before(reorder.Deadline) {
 			if err = push(0, nil); err != nil {
 				return err
 			}
@@ -391,24 +392,23 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))
 		if !started {
-			prev = pkt.SequenceNumber
 			s.peer.Store(&peer{addr.String(), pkt.SSRC})
 			started = true
 			ssrc = new(pkt.SSRC)
 			if err = setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
 				return err
 			}
-		} else if u.TCP {
-			// Advance across wraparound, but never rewind on a late or duplicate packet.
-			if delta := pkt.SequenceNumber - prev; delta > 0 && delta < 1<<15 {
-				if delta > 1 {
-					s.lost.Add(uint64(delta - 1))
-				}
-				prev = pkt.SequenceNumber
-			}
 		}
 
 		if u.TCP {
+			lost, duplicate := tcp.observe(pkt.SequenceNumber, pkt.Timestamp)
+			if lost != 0 {
+				s.lost.Add(uint64(lost))
+			}
+			if duplicate && !u.Passthrough {
+				s.late.Add(1)
+				continue
+			}
 			err = deliver([]*rtp.Packet{&pkt})
 		} else {
 			// Packets may remain queued across reads into the same buffer.

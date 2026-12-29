@@ -497,8 +497,15 @@ components:
           format: uint64
         sim:
           type: string
+        skippedVideoFrames:
+          type: integer
+          format: uint64
+          description: Predictive frames withheld while waiting, excluding incomplete or malformed frames.
         transport:
           type: string
+        waitingKeyFrame:
+          type: boolean
+          description: Video is waiting for a random access frame. Audio may still be online.
 
     JT1078Session:
       type: object

@@ -46,6 +46,10 @@ def exercise(work, ctrl, api, rtsp, port):
         for size, video in [("320x180", sub), ("640x360", list(packets(main)))]:
             with socket.create_connection((HOST, tcp), timeout=6) as out:
                 seq, reader = 155, None
+                # The first P picture must not make a new video socket online.
+                seq = send_frame(out, seq, 0, 1, video[1][0])
+                wait_for(lambda: request(url)["state"] == "waitingKeyFrame")
+                assert not request(url)["online"]
                 for i in range(180):
                     data, key = video[i % len(video)]
                     seq = send_frame(out, seq, i*100, 0 if key else 1, data)
@@ -68,6 +72,7 @@ def exercise(work, ctrl, api, rtsp, port):
             wait_for(lambda: not request(status)["data"]["online"])
             time.sleep(1.3)  # exceed the controller's reconciliation interval
             assert request(status)["data"]["id"] == session["id"]
+            assert request(url)["state"] == "reconnecting"
         job = task.submit(request, url, method="DELETE")
         serial, body = receive(conn, 0x9102)
         assert body == bytes([2, 0, 0, 0])
