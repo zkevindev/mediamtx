@@ -262,6 +262,13 @@ func testGB28181Passthrough(t *testing.T, transport string) {
 		}, time.Second, 10*time.Millisecond)
 	}
 
+	if transport != "udp" {
+		// TCP passthrough preserves copies even when the demuxer would skip them.
+		send(packets[3])
+		checkTCP(packets[3])
+		checkLimited(want[len(want)-1])
+	}
+
 	// An indivisible RTP header fills the entire UDP budget. TCP must
 	// continue to receive it and the other outputs must recover on their own.
 	bad := &rtp.Packet{
