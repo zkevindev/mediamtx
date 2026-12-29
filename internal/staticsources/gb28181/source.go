@@ -287,7 +287,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		}
 	}()
 
-	var reorder udp.Reorderer[rtp.Packet]
+	reorder := udp.Reorderer[rtp.Packet]{IsStart: gb28181.IsPackStart}
 	deadlines := udpDeadlines{apply: setDeadline}
 	if !u.TCP {
 		setDeadline = deadlines.setIdle
@@ -363,7 +363,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	}
 	for {
 		buf, addr, err := read()
-		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() {
+		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() && !time.Now().Before(reorder.Deadline) {
 			if err = push(0, nil); err != nil {
 				return err
 			}

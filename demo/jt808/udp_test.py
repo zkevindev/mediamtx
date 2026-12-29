@@ -77,8 +77,8 @@ def send_frame(sock, seq, ts, kind, payload, *, scramble=False):
         batch.append(data + struct.pack(">H", len(part)) + part)
         seq = (seq + 1) & 65535
     if scramble:
-        # Swap two fragments across the sequence wrap and duplicate both.
-        batch[1:3] = [batch[2], batch[2], batch[1], batch[1]]
+        # The very first datagram is a continuation after the sequence wrap.
+        batch[:2] = [batch[1], batch[1], batch[0], batch[0]]
     for packet in batch:
         sock.sendall(packet)
     return seq
@@ -116,7 +116,7 @@ def exercise(control, api, rtsp, port, v, a):
             sock.connect((HOST, udp))
             start = time.monotonic()
             reader = None
-            seq, i, j = 65534, 0, 0
+            seq, i, j = 65535, 0, 0
             while reader is None or not reader.done():
                 ts = min(i * 100, j * 64)
                 assert ts < 15000, "reader timeout"

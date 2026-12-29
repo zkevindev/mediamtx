@@ -22,6 +22,11 @@ const (
 
 var packStart = []byte{0, 0, 1, 0xba}
 
+// IsPackStart also accepts a pack start code split across RTP packets.
+func IsPackStart(pkt *rtp.Packet) bool {
+	return bytes.HasPrefix(pkt.Payload, packStart[:min(len(pkt.Payload), len(packStart))])
+}
+
 // Frame is an elementary stream frame with a 90 kHz timestamp.
 type Frame struct {
 	PTS  int64

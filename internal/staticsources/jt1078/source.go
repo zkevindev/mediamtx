@@ -72,7 +72,10 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	s.Log(logger.Info, "listening on %s (%s)", r.l.addr, u.Network)
 
 	var decoder jt1078.Decoder
-	var reorder udp.Reorderer[jt1078.Packet]
+	initial := udp.Reorderer[jt1078.Packet]{IsStart: func(p *jt1078.Packet) bool {
+		return p.Fragment <= 1
+	}}
+	reorder := initial
 	var gap <-chan time.Time
 	ready := make([]*jt1078.Packet, 0, 1)
 	ss := &session{parent: s.Parent}
@@ -81,7 +84,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 			s.Parent.SetNotReady()
 		}
 		decoder = jt1078.Decoder{}
-		reorder = udp.Reorderer[jt1078.Packet]{}
+		reorder = initial
 		gap = nil
 		ss = &session{parent: s.Parent}
 	}
@@ -139,10 +142,11 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 				seq = input.Sequence
 			}
 			var counts udp.ReorderCounts
+			prevDeadline := reorder.Deadline
 			ready, counts = reorder.Push(ready[:0], seq, input)
 			if reorder.Deadline.IsZero() {
 				gap = nil
-			} else if gap == nil {
+			} else if prevDeadline != reorder.Deadline {
 				gap = time.After(time.Until(reorder.Deadline))
 			}
 			if counts != (udp.ReorderCounts{}) {

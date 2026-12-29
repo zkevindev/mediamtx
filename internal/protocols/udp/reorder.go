@@ -7,16 +7,24 @@ const (
 	reorderDelay  = 80 * time.Millisecond
 )
 
+type pendingPacket[T any] struct {
+	packet   *T
+	deadline time.Time
+}
+
 // Reorderer orders a single 16-bit packet sequence space across wraparound.
-// The first gap sets a deadline that later arrivals cannot extend. Call
-// Push with a nil packet at the deadline even if the sender has gone quiet.
+// Call Push with a nil packet at Deadline even if the sender has gone quiet.
 type Reorderer[T any] struct {
+	// IsStart optionally identifies a plausible first fragment. A continuation
+	// can wait for its predecessor only until the normal time or sequence limit.
+	IsStart  func(*T) bool
+	Deadline time.Time
+
 	started  bool
 	next     uint16
-	queue    map[uint16]*T
+	queue    map[uint16]pendingPacket[T]
 	lastLate uint16
 	lateRun  int
-	Deadline time.Time
 }
 
 // ReorderCounts reports deltas for one call to Push.
@@ -25,13 +33,13 @@ type ReorderCounts struct {
 }
 
 // Push appends the packets ready for delivery to dst. In-order packets
-// bypass the queue. An expired gap or full window drains all known packets.
+// bypass the queue. A gap expires with the oldest packet behind it.
 func (b *Reorderer[T]) Push(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts) {
 	var counts ReorderCounts
-	flush := pkt == nil
 	if pkt != nil {
-		if !b.started {
-			b.next, b.started = seq, true
+		if !b.started && (len(b.queue) == 0 || (int16(seq-b.next) < 0 && b.next-seq < reorderWindow)) {
+			b.next = seq
+			b.started = b.IsStart == nil || b.IsStart(pkt)
 		}
 		delta := int16(seq - b.next)
 		if delta < 0 {
@@ -46,49 +54,71 @@ func (b *Reorderer[T]) Push(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts) 
 				counts.Late++
 				return dst, counts
 			}
-			*b = Reorderer[T]{started: true, next: seq + 1}
-			return append(dst, pkt), counts
+			*b = Reorderer[T]{IsStart: b.IsStart}
+			return b.Push(dst, seq, pkt)
 		}
 		b.lateRun = 0
 		switch {
-		case delta == 0:
+		case delta == 0 && b.started:
 			dst = append(dst, pkt)
 			b.next++
-		case b.queue[seq] != nil:
+			if len(b.queue) == 0 {
+				return dst, counts
+			}
+		case b.queue[seq].packet != nil:
 			counts.Late++
 			return dst, counts
 		default:
 			if b.queue == nil {
-				b.queue = make(map[uint16]*T)
+				b.queue = make(map[uint16]pendingPacket[T])
 			}
-			b.queue[seq] = pkt
-			if delta < reorderWindow {
-				if b.Deadline.IsZero() {
-					b.Deadline = time.Now().Add(reorderDelay)
-				}
+			now := time.Now()
+			b.queue[seq] = pendingPacket[T]{pkt, now.Add(reorderDelay)}
+			if b.Deadline.IsZero() {
+				b.Deadline = now.Add(reorderDelay)
+			}
+			if b.started && delta < reorderWindow && now.Before(b.Deadline) {
 				return dst, counts
 			}
-			flush = true
 		}
 	}
+	return b.drain(dst)
+}
+
+func (b *Reorderer[T]) drain(dst []*T) ([]*T, ReorderCounts) {
+	var counts ReorderCounts
+	now := time.Now()
+	recovered := b.started
 	for len(b.queue) > 0 {
-		if b.queue[b.next] == nil {
-			if !flush {
-				return dst, counts
+		if p := b.queue[b.next].packet; b.started && p != nil {
+			if recovered {
+				counts.Reordered++
 			}
-			skip := ^uint16(0)
-			for n := range b.queue {
-				skip = min(skip, n-b.next)
+			dst = append(dst, p)
+			delete(b.queue, b.next)
+			b.next++
+			continue
+		}
+
+		// The nearest packet need not be the oldest. Only cross gaps
+		// blocking an expired packet or preventing the window from sliding.
+		b.Deadline = time.Time{}
+		var furthest uint16
+		skip := ^uint16(0)
+		for n, p := range b.queue {
+			skip = min(skip, n-b.next)
+			furthest = max(furthest, n-b.next)
+			if b.Deadline.IsZero() || p.deadline.Before(b.Deadline) {
+				b.Deadline = p.deadline
 			}
-			counts.Missing += uint64(skip)
-			b.next += skip
 		}
-		if !flush {
-			counts.Reordered++
+		if furthest < reorderWindow && now.Before(b.Deadline) {
+			return dst, counts
 		}
-		dst = append(dst, b.queue[b.next])
-		delete(b.queue, b.next)
-		b.next++
+		b.started = true
+		recovered = false
+		counts.Missing += uint64(skip)
+		b.next += skip
 	}
 	b.Deadline = time.Time{}
 	return dst, counts

@@ -95,7 +95,7 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
                 seq += 1
             if mode == "udp":
                 # Check source and relay decoding while every PS pack arrives out of order.
-                packets[1:3] = [packets[2], packets[2], packets[1], packets[1]]
+                packets[:2] = [packets[1], packets[1], packets[0], packets[0]]
             for pkt in packets:
                 sock.sendall(struct.pack("!H", len(pkt)) + pkt if mode == "tcp" else pkt)
             pts += step
