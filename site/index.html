@@ -10,7 +10,7 @@
     />
     <meta
       name="description"
-      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过中文控制台或动态收流 API 管理国标收流端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 HEVC 转推、配置热加载和 Prometheus 监控。"
+      content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过中文控制台或动态收流 API 管理国标收流端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 GOP 缓存快速起播、按秒快发、HEVC 转推、配置热加载和 Prometheus 监控。"
     />
     <style>
       :root {
@@ -252,6 +252,23 @@
         color: var(--teal);
         border-color: currentColor;
       }
+      #startup-mode {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 14px;
+        margin-top: 14px;
+        font-size: 13px;
+      }
+      #fastsend {
+        margin-left: 6px;
+        padding: 6px;
+        font: inherit;
+        color: inherit;
+        background: Canvas;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+      }
       .address {
         display: flex;
         gap: 10px;
@@ -393,6 +410,9 @@
         }
       }
       @media (max-width: 900px) {
+        nav a[href="#gop-cache"] {
+          display: none;
+        }
         .hero {
           padding-left: 5%;
           min-height: 338px;
@@ -558,10 +578,41 @@
       .more .inline {
         gap: 20px;
       }
+      #gop-cache,
       #gb28181-api,
       #ops {
         border-top: 1px solid var(--line);
         padding-top: 20px;
+      }
+      .latency :is(th, td):nth-child(2) {
+        width: 50%;
+        text-align: right;
+      }
+      .latency td:first-of-type::before {
+        content: "";
+        float: left;
+        width: calc((100% - 6em) * var(--ms) / 1017.7);
+        height: 8px;
+        margin-top: 6px;
+        background: var(--foam);
+        border-radius: 2px;
+      }
+      .latency tr:first-child td::before {
+        background: #acceda;
+      }
+      .latency p {
+        font-size: 12px;
+        margin-top: 12px;
+        color: #acceda;
+      }
+      #gop-cache details {
+        margin-top: 18px;
+      }
+      #gop-cache p code {
+        white-space: nowrap;
+      }
+      #gop-cache pre {
+        margin-bottom: 12px;
       }
       #gb28181-api .ops {
         grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
@@ -788,7 +839,8 @@
         >MediaMTX Fusion</a
       >
       <nav>
-        <a href="#routes">接入与播放</a><a href="#integrate">转推与监控</a
+        <a href="#routes">接入与播放</a><a href="#gop-cache">快速起播</a
+        ><a href="#integrate">转推与监控</a
         ><a href="#gb28181-api">国标收流 API</a><a href="#ops">中文控制台</a
         ><a href="#start">快速开始</a
         ><a class="inline" href="https://github.com/zkevindev/mediamtx-fusion"
@@ -1059,6 +1111,17 @@ paths:
           <button type="button" aria-pressed="false">HLS</button>
           <button type="button" aria-pressed="false">WebRTC</button>
         </div>
+        <div id="startup-mode">
+          <label
+            >起播方式
+            <select id="fastsend" aria-controls="url">
+              <option value="">跟随路径配置</option>
+              <option value="0">仅当前 GOP</option>
+              <option value="3">快发 3 秒</option>
+            </select>
+          </label>
+          <a class="link" href="#gop-cache">如何开启 GOP 缓存 ↓</a>
+        </div>
         <div aria-live="polite">
           <div class="address">
             <code id="url">http://127.0.0.1:8082/flv/live/bridge.flv</code
@@ -1075,6 +1138,113 @@ paths:
             网页端可用 mpegts.js 播放 FLV。播放 H.265 还需浏览器和设备支持解码。
           </p>
         </div>
+      </section>
+      <section id="gop-cache">
+        <div class="bar">
+          <h2>用 GOP 缓存加快起播</h2>
+          <a
+            class="link"
+            href="https://github.com/zkevindev/mediamtx-fusion#fast-start-with-a-gop-cache"
+            >缓存配置说明 ↗</a
+          >
+        </div>
+        <div class="ops">
+          <div class="op-text">
+            <p>
+              切换监控画面时，播放器可以从缓存中最近的关键帧起播，随后接上直播。本机测试中，与关闭缓存相比，快发当前
+              GOP 让首帧解码耗时中位数缩短了 97.6%。
+            </p>
+            <p>
+              想让播放器提前缓冲几秒，可以使用按秒快发（FastSend）。在播放地址加上
+              <code>?fastsend=3</code> 即可请求最近 3
+              秒的音视频。服务器会向前找到最近的关键帧，因此实际发送的时长可能超过
+              3 秒。
+            </p>
+            <p>时间戳归零后，服务器清空旧缓存，新接入的播放器需等待关键帧。</p>
+          </div>
+          <figure class="console latency">
+            <figcaption class="bar">
+              <b>首帧解码耗时</b><small>本机实测 · 共 300 次起播</small>
+            </figcaption>
+            <table aria-label="三种起播方式的首帧解码耗时">
+              <thead>
+                <tr>
+                  <th scope="col">起播方式</th>
+                  <th scope="col">中位数</th>
+                  <th scope="col">P95</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">关闭缓存</th>
+                  <td style="--ms: 1017.7">1017.7 ms</td>
+                  <td>1843.1 ms</td>
+                </tr>
+                <tr>
+                  <th scope="row">当前 GOP</th>
+                  <td style="--ms: 24.7">24.7 ms</td>
+                  <td>39.3 ms</td>
+                </tr>
+                <tr>
+                  <th scope="row">快发 3 秒</th>
+                  <td style="--ms: 25.5">25.5 ms</td>
+                  <td>41.7 ms</td>
+                </tr>
+              </tbody>
+            </table>
+            <p>
+              H.264 + AAC，25 fps，每 2
+              秒一个关键帧。缓存预热后，从请求播放计时到解出首帧，不含播放器预缓冲和渲染。
+            </p>
+          </figure>
+        </div>
+        <details>
+          <summary>在 live/bridge 上开启 GOP 缓存</summary>
+          <p>
+            GOP 缓存默认关闭，适用于只有一条 H.264 或 H.265
+            视频轨的流。在控制台「配置管理 →
+            直播流」中启用，或将以下设置合并到现有路径。修改后无需重新推流。
+          </p>
+          <div class="bar">
+            <p>示例最多缓存 10 秒、16 MiB，默认只快发当前 GOP。</p>
+            <button
+              class="copy"
+              data-target="gop-config"
+              aria-label="复制 GOP 缓存配置"
+            >
+              复制
+            </button>
+          </div>
+          <pre><code id="gop-config">paths:
+  live/bridge:
+    gopCache: true
+    gopCacheMaxDuration: 10s
+    gopCacheMaxSize: 16M
+    gopCacheFastSend: 0s</code></pre>
+          <p>
+            将 <code>gopCacheFastSend</code> 设为 <code>3s</code> 可默认快发 3
+            秒。在<a class="link" href="#routes">播放地址</a>中加上
+            <code>?fastsend=0</code>，服务器就只为这次请求快发当前
+            GOP。缓存不足时从最早可用的关键帧开始。
+          </p>
+          <p>
+            HTTP-FLV、HTTP-fMP4、RTMP、RTSP 单播、WebRTC 和 SRT
+            支持快发。服务端需先开启缓存，播放地址中的参数只控制快发时长。
+          </p>
+        </details>
+        <details>
+          <summary>查看起播测试方法</summary>
+          <p>
+            FFmpeg 在本机生成 640 × 360 的视频，分别用 RTMP 和 RTSP
+            推流。在距上一个关键帧 0.2、0.6、1.0、1.4 和 1.8
+            秒时发起播放请求。每种起播方式分别通过 HTTP-FLV、HTTP-fMP4、RTSP 和
+            RTMP 各拉流 25 次，共 100 次。
+          </p>
+          <p>
+            快发 3 秒组从请求播放到解完前 3 秒视频的耗时中位数为 89.6 ms。
+            如果播放器按原速播放全部缓存，画面会落后于直播。实际观看延迟还受网络和播放器策略影响。
+          </p>
+        </details>
       </section>
       <section id="integrate" class="more">
         <article>
@@ -1552,6 +1722,11 @@ curl -fsS "$base/list" | jq .data</code></pre>
               表单和 YAML
               共用一份草稿。校验后可以临时应用，也可以保存到磁盘。需要撤回变更时，可以从备份恢复。
             </p>
+            <p>
+              在「直播流」中可以按路径开启
+              <a class="link" href="#gop-cache">GOP 缓存 ↑</a
+              >，设置缓存上限和起播快发时长。
+            </p>
             <a
               class="link"
               href="https://github.com/zkevindev/mediamtx-fusion#editing-configuration-from-the-dashboard"
@@ -1597,6 +1772,7 @@ go generate ./...
 go build -o ./tmp/mediamtx .
 MTX_DASHBOARD=true MTX_HTTPLIVE=true \
 MTX_HTTPFLV=true MTX_HTTPFMP4=true \
+MTX_PATHDEFAULTS_GOPCACHE=true \
 MTX_RTSP=false MTX_SRT=false MTX_MOQ=false \
 MTX_RTMPADDRESS=127.0.0.1:1935 \
 MTX_HTTPFLVADDRESS=127.0.0.1:8080 \
@@ -1626,8 +1802,9 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
   -f flv rtmp://127.0.0.1/live/bridge</code></pre>
           <p>
             打开本机仪表盘 <code>http://127.0.0.1:8088</code>，在直播流列表找到
-            <code>live/bridge</code> 并预览。测试后在两个终端分别按 Ctrl+C
-            停止。
+            <code>live/bridge</code> 并预览。本例已开启 GOP 缓存，推流几秒后可在
+            <a class="link" href="#routes">播放地址 ↑</a> 中选择「快发 3 秒」。
+            测试后在两个终端分别按 Ctrl+C 停止。
           </p>
         </details>
       </section>
@@ -1638,8 +1815,8 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
           沿用了它的媒体路由、RTSP 接入和 WebRTC 播放等能力。
         </p>
         <p>
-          Fusion 在此基础上增加
-          HTTP-FLV、HTTP-fMP4、统一播放入口和国标媒体接入，扩展了 HEVC
+          Fusion 在此基础上增加 HTTP-FLV、HTTP-fMP4、GOP
+          缓存快发、统一播放入口和国标媒体接入，扩展了 HEVC
           兼容性与协议统计，并提供中文控制台和可视化配置管理。
         </p>
         <div class="inline">
@@ -1669,11 +1846,12 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
         ],
         [
           "hls/live/bridge/index.m3u8",
-          "使用支持 HLS 的播放器打开 m3u8 播放列表。Safari 可直接播放，其他浏览器可搭配 hls.js。",
+          "HLS 按播放列表起播，不使用 GOP 缓存。Safari 可直接播放，其他浏览器可搭配 hls.js。",
+          false,
         ],
         [
           "webrtc/live/bridge/",
-          "在浏览器打开此地址进入 WebRTC 播放页。对接 WHEP 客户端时在末尾加上 whep。媒体传输还需打通 ICE 网络。",
+          "在浏览器打开此地址进入 WebRTC 播放页。对接 WHEP 客户端时在路径末尾加上 whep，保留查询参数。媒体传输还需打通 ICE 网络。",
         ],
       ];
       for (const group of document.querySelectorAll(".choice")) {
@@ -1734,14 +1912,27 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
         el("dock-closed").hidden = !row.hidden;
       });
       const options = [...document.querySelectorAll(".switches button")];
+      const fastsend = el("fastsend");
+      let selectedRoute = 0;
+      function updateAddress() {
+        const [path, tip, supportsFastSend = true] = routes[selectedRoute];
+        el("startup-mode").hidden = !supportsFastSend;
+        const query =
+          supportsFastSend && fastsend.value
+            ? "?fastsend=" + fastsend.value
+            : "";
+        el("url").textContent = "http://127.0.0.1:8082/" + path + query;
+        el("tip").textContent = tip;
+        document.querySelector('[data-target="url"]').textContent = "复制";
+      }
+      fastsend.addEventListener("change", updateAddress);
       options.forEach((button, i) =>
         button.addEventListener("click", () => {
           options.forEach((item) =>
             item.setAttribute("aria-pressed", String(item === button)),
           );
-          el("url").textContent = "http://127.0.0.1:8082/" + routes[i][0];
-          el("tip").textContent = routes[i][1];
-          document.querySelector('[data-target="url"]').textContent = "复制";
+          selectedRoute = i;
+          updateAddress();
         }),
       );
       for (const button of document.querySelectorAll("[data-target]")) {
