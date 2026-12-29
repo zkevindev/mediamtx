@@ -95,7 +95,7 @@ curl -X DELETE "$base/devices/$device/play/$channel"
 - `-media-timeout 30` 表示 30 秒收不到与 SSRC 匹配的 RTP 时回收接收器。有点播时平台每 500 毫秒核对接收会话，回收后发送 BYE。设置为 0 可关闭媒体空闲超时。
 - `-heartbeat-timeout 3m` 表示设备 3 分钟没有注册或有效 SIP 消息就按离线处理。设置为 0 时只检查注册有效期。
 - `GET /alarms` 返回最近 100 条报警。设备可上报自身或其已知通道的报警，源地址和 SIP 传输方式必须匹配注册记录。
-- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含录像回放、云台控制、平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
+- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含录像回放、平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
 
 ## 联调统计
 
@@ -114,3 +114,15 @@ curl http://127.0.0.1:9997/v3/stats
 在仓库根目录执行 `python3 -B demo/gb28181/avchange_test.py`。除上述依赖外，还需要 FFmpeg 的 libx265 编码器。脚本在 UDP 和 TCP 上各保持一组收流和级联会话，依次切换 H.264、H.265、分辨率、G.711、AAC 采样率，并移除和恢复音轨。切换到 H.265 时先只发 P 帧，分别模拟设备接受关键帧请求和返回 501 后按原周期发送关键帧，验证自动请求、手动请求和限流。每一阶段都在源端和级联端重新通过 RTSP 解码，检查接收 ID、端口、发送 ID、SSRC 和丢包统计。
 
 检测到编码类型、AAC 配置或音轨集合变化后，常规国标路径会重新发布轨道。已有播放器需要重新连接才能协商新的轨道。仍有可用轨道的国标级联保留连接和 RTP 序号，使用新的 PSM。只改变 H.265 分辨率时，参数集随视频更新。中途加入的单播 RTSP 和 WebRTC 视频从下一关键帧开始。启动等待时长取决于设备关键帧间隔。
+
+## 云台控制
+
+在已注册的设备上调用，无需先点播。方向为 `up`、`down`、`left`、`right` 及 `upLeft` 等四个斜向，速度 1～255。`zoomIn` 和 `zoomOut` 速度 1～15。移动及变倍必须指定 100～3000 毫秒的时长。平台到时或请求中断时尝试发送停止，同通道并发移动返回 409。网络故障时无法保证设备停转。可用 `stop` 主动停止，或用 `preset` 调用已有预置位 1～255。
+
+```sh
+curl -X POST "$base/devices/$device/ptz/$channel" -H 'Content-Type: application/json' \
+  -d '{"action":"upLeft","speed":128,"durationMs":300}'
+curl -X POST "$base/devices/$device/ptz/$channel" -H 'Content-Type: application/json' -d '{"action":"stop"}'
+```
+
+202 仅表示 SIP 请求得到成功响应，无法确认电机是否执行。

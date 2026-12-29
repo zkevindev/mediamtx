@@ -39,6 +39,7 @@ type call struct {
 func (p *platform) routes() http.Handler {
 	mux := http.NewServeMux()
 	p.statsRoutes(mux)
+	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
 	mux.HandleFunc("GET /alarms", func(w http.ResponseWriter, _ *http.Request) {
 		p.mu.Lock()
 		out := append([]alarm{}, p.alarms...)

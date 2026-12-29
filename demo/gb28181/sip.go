@@ -268,18 +268,7 @@ func (c *call) reserveKeyFrame(now time.Time) bool {
 func (p *platform) requestKeyFrame(ctx context.Context, c *call) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	body := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+
-		"<Control><CmdType>DeviceControl</CmdType><SN>%d</SN><DeviceID>%s</DeviceID>"+
-		"<IFrameCmd>Send</IFrameCmd></Control>\r\n", p.serial.Add(1), c.Channel)
-	req := p.request(sip.MESSAGE, c.Channel, c.addr, c.sipTransport, "Application/MANSCDP+xml", body)
-	res, err := p.client.Do(ctx, req)
-	if err != nil {
-		return err
-	}
-	if !res.IsSuccess() {
-		return fmt.Errorf("keyframe: SIP %d", res.StatusCode)
-	}
-	return nil
+	return p.deviceControl(ctx, target{c.Device, c.Channel, c.addr, c.sipTransport}, "<IFrameCmd>Send</IFrameCmd>")
 }
 
 func (p *platform) bye(req *sip.Request, tx sip.ServerTransaction) {

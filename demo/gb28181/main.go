@@ -35,6 +35,7 @@ type platform struct {
 	client *sipgo.Client
 	ua     *sipgo.DialogUA
 	serial atomic.Uint32
+	moving sync.Map // device/channel with a pending PTZ stop
 
 	mu         sync.Mutex
 	stats      statistics
