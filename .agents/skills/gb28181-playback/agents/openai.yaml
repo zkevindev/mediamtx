@@ -1,0 +1,4 @@
+interface:
+  display_name: "国标录像回放排障"
+  short_description: "验证设备录像检索、暂停恢复、定位、倍速和自然结束后的会话释放"
+  default_prompt: "用 $gb28181-playback 排查历史回放长暂停后有成功应答却没有视频的问题，只验证已有录像。"

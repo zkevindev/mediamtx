@@ -1,0 +1,4 @@
+interface:
+  display_name: "流媒体播放排障"
+  short_description: "沿媒体路径检查收帧、读者和实际解码，定位黑屏、卡顿或无声发生在哪一层"
+  default_prompt: "用 $mediamtx-stream-triage 定位同一路流在 RTSP 正常、HTTP-fMP4 黑屏的原因，并列出能验证结论的证据。"
