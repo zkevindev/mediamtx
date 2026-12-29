@@ -14,6 +14,8 @@
 
 ## 无设备自测
 
+[媒体测试清单](../MEDIA_TESTS.md)列出国标与车载场景的验证方法和范围。解复用时可结合 `waitingKeyFrame`、`skippedVideoFrames` 和 `decodeErrors` 区分等待关键帧、跳过预测帧和输入损坏。PS 透传按包校验，不判断画面是否可解码。
+
 在仓库根目录执行以下命令。需要 Go、Python 3 和带 libx264、AAC 编码器的 FFmpeg。
 
 ```sh

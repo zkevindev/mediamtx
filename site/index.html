@@ -2185,7 +2185,7 @@ curl -fsS "$base/list" | jq .data</code></pre>
             </p>
             <p>
               复制 SDP 参数交给 SIP 平台点播。UDP
-              首帧分片乱序时，接收端会短暂等待首片。可查看乱序恢复、迟到或重复包和丢包，并预览已解复用的视频。
+              首帧乱序时会短暂等待首片。解复用时遇到丢包或视频损坏，音频可以继续播放。控制台显示视频是否在等关键帧，以及已跳过的预测帧数。
             </p>
             <div class="tools">
               <a class="link" href="#gb28181-api">动态收流 API</a
@@ -2711,11 +2711,14 @@ echo "$result" | jq .data</code></pre>
       </div>
       <pre><code id="jt-status-cmd">curl -fsS http://127.0.0.1:9997/v3/jt1078/get/live/bridge |
   jq '.data | {online, source: (.source |
-    {inboundPackets, waitingKeyFrame, skippedVideoFrames, missingPackets})}'</code></pre>
+    {inboundPackets, waitingKeyFrame, skippedVideoFrames,
+     reorderedPackets, latePackets, missingPackets, decodeErrors})}'</code></pre>
       <p>
         <code>waitingKeyFrame</code>
-        为真时，视频仍在等关键帧，音频可能已经上线。
-        等视频帧数开始增长后再播放。UDP 收流可在控制台查看乱序恢复和迟到包。<a
+        为真时，视频仍在等关键帧，音频可能已经上线。控制台可查看 UDP 乱序恢复和
+        TCP 重复包。若序号连续但视频停住，可检查
+        <code>decodeErrors</code> 和
+        <code>skippedVideoFrames</code> 是否增长。<a
           class="link"
           href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/24-jt1078.md"
           >查看固定端口、对讲和关流示例</a
