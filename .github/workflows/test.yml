@@ -74,6 +74,15 @@ jobs:
 
       - run: go generate ./...
 
+      - name: Keep SIP signaling out of the MediaMTX binary
+        shell: bash
+        run: |
+          deps=$(go list -deps .)
+          if grep -E '^github\.com/(emiago/sipgo|bluenviron/mediamtx/demo/gb28181)(/|$)' <<< "$deps"; then
+            echo "GB28181 signaling belongs in the independent controller."
+            exit 1
+          fi
+
       - run: python3 -B demo/gb28181/controls_test.py
       - run: python3 -B demo/gb28181/smoke_test.py
       - run: python3 -B demo/gb28181/avchange_test.py
