@@ -76,6 +76,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 		return p.Fragment <= 1
 	}}
 	reorder := initial
+	var gapTimer *time.Timer
 	var gap <-chan time.Time
 	ready := make([]*jt1078.Packet, 0, 1)
 	ss := &session{parent: s.Parent, receiver: r}
@@ -86,7 +87,9 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 		}
 		decoder = jt1078.Decoder{}
 		reorder = initial
-		gap = nil
+		if gapTimer != nil {
+			gapTimer.Stop()
+		}
 		ss = &session{parent: s.Parent, receiver: r}
 		sawVideo = false
 		r.mu.Lock()
@@ -149,10 +152,17 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 			var counts udp.ReorderCounts
 			prevDeadline := reorder.Deadline
 			ready, counts = reorder.Push(ready[:0], seq, input)
-			if reorder.Deadline.IsZero() {
-				gap = nil
-			} else if prevDeadline != reorder.Deadline {
-				gap = time.After(time.Until(reorder.Deadline))
+			if prevDeadline != reorder.Deadline {
+				switch {
+				case reorder.Deadline.IsZero():
+					gapTimer.Stop()
+				case gapTimer == nil:
+					gapTimer = time.NewTimer(time.Until(reorder.Deadline))
+					defer gapTimer.Stop()
+					gap = gapTimer.C
+				default:
+					gapTimer.Reset(time.Until(reorder.Deadline))
+				}
 			}
 			if counts != (udp.ReorderCounts{}) {
 				r.mu.Lock()
