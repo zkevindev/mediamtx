@@ -1,5 +1,13 @@
 # MediaMTX Fusion 开发约定
 
+## 提交目标
+
+**唯一允许推送代码和提交 PR 的仓库是 [zkevindev/mediamtx-fusion](https://github.com/zkevindev/mediamtx-fusion)。** 所有分支、标签和文档改动都遵守此限制。`bluenviron/mediamtx` 等上游仓库只用于读取、拉取和对比。
+
+- 推送前用 `git remote get-url --push --all origin` 核对所有推送地址，确认都指向 `github.com/zkevindev/mediamtx-fusion`，再显式指定 `origin` 推送。
+- 创建 PR 前核对源仓库和目标仓库，两者都必须是 `zkevindev/mediamtx-fusion`。仅确认分支名为 `main` 不够，工具可能默认选中上游。
+- 如果目标不符或无法确认，停止远端写入。切换到正确仓库并重新核实后再继续。
+
 ## GB/T 28181 架构底线
 
 **主程序只负责媒体。仓库内的 GB28181 SIP 信令和设备控制代码只能放在 `demo/gb28181/`，仅用于调试、演示和功能验收。** 生产环境由外部国标平台负责信令。主程序必须能在没有 Demo、SIP 库和设备注册凭据的情况下独立构建、启动和收发媒体。
