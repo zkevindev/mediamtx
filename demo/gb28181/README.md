@@ -148,3 +148,21 @@ curl -X DELETE "$base/devices/$device/playback/$channel"
 `GET /alarms?device=设备ID&target=通道ID` 支持按发送设备、报警目标过滤最近 100 条事件。平台兼容根节点和 Info 中的 AlarmType。收到带有效 SN 的 Alarm Notify 后，除 SIP 200 外还会发送对应 SN 的 Alarm Response。缓存内相同 SN 且内容完全一致的通知只记一次，重发仍会应答。无 SN 的旧设备仅回复 SIP 200。事件仅存内存，未实现订阅续期。
 
 `POST /devices/{device}/alarm/{channel}` 接收 JSON，`action` 可选 `arm`（布防）、`disarm`（撤防）或 `reset`（报警复位）。操作会改变设备状态，返回 202 仅确认信令成功。
+
+## 语音对讲
+
+依据 [GB/T 28181-2022 第 9.12 节](https://ossrs.io/lts/zh-cn/assets/files/GBT28181-2022-e617420a7a79d48164835321c4ecc429.pdf#page=59)，用实时点播监听设备，再用独立的 Broadcast 会话向扬声器通道发送声音。扬声器的通道编号可能和视频通道不同。当前实现由 SIP demo 本机发送 RTP，设备必须能访问 `-ip` 对应的 IPv4 地址。
+
+```sh
+# speaker 为具备音频输出能力的国标通道。执行时设备会播放文件内容。
+ffmpeg -v error -i voice.wav -ac 1 -ar 8000 -f alaw - | \
+  curl -f -T - -X POST -H 'Content-Type: audio/PCMA' "$base/devices/$device/talk/$speaker"
+```
+
+HTTP 请求体为无文件头的 G.711 A 律数据，单声道 8000 Hz。每台设备同一时刻仅一路下行。平台收到正确的 Broadcast 应答后才接受该设备的反向 INVITE，协商 UDP、PT 8，仅向与 SIP 注册源相同的 IP 发包。ACK 后每 20 毫秒发 160 个采样，输入停止 5 秒会超时。请求体结束后发送 BYE，成功返回 204。若只做广播，可以不启动点播。
+
+当前不支持 TCP 音频下行、第三方媒体地址和设备私有对讲模式。只在可信网络测试，控制接口没有身份认证，切勿直接暴露到公网。
+
+## 控制功能回归
+
+从仓库根目录运行 `python3 -B demo/gb28181/controls_test.py`。使用回环地址模拟设备和合成音视频，覆盖云台停止、录像控制、检索重复分包、独立回放和点播、告警回执、对讲握手和双向音频。无需连接摄像机或打开麦克风。

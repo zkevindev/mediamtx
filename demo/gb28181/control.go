@@ -41,6 +41,7 @@ func (p *platform) routes() http.Handler {
 	mux := http.NewServeMux()
 	p.statsRoutes(mux)
 	p.recordRoutes(mux)
+	mux.HandleFunc("POST /devices/{device}/talk/{channel}", p.talk)
 	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
 	p.alarmRoutes(mux)
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
@@ -298,6 +299,11 @@ func (p *platform) stop(c *call, sendBye bool) error {
 
 func (p *platform) stopAll(deviceID string) {
 	p.mu.Lock()
+	for id, t := range p.talks {
+		if deviceID == "" || id == deviceID {
+			t.cancel()
+		}
+	}
 	var calls []*call
 	for _, c := range p.calls {
 		if deviceID == "" || c.Device == deviceID {

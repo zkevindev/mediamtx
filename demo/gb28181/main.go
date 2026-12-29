@@ -38,6 +38,7 @@ type platform struct {
 	moving sync.Map // device/channel with a pending PTZ stop
 
 	mu         sync.Mutex
+	talks      map[string]*talkSession
 	stats      statistics
 	alarms     []alarm
 	queries    map[string]*recordQuery
@@ -111,7 +112,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	p := &platform{config: c, client: client, devices: make(map[string]*device),
+	p := &platform{talks: make(map[string]*talkSession), config: c, client: client, devices: make(map[string]*device),
 		challenges: make(map[string]challenge), calls: make(map[string]*call)}
 	p.ua = &sipgo.DialogUA{Client: client, RewriteContact: true, ContactHDR: sip.ContactHeader{
 		Address: sip.Uri{Scheme: "sip", User: c.id, Host: c.ip, Port: c.sipPort},
@@ -119,6 +120,8 @@ func run(ctx context.Context, c config) error {
 	server.OnRegister(p.register)
 	server.OnMessage(p.message)
 	server.OnBye(p.bye)
+	server.OnInvite(p.talkInvite)
+	server.OnAck(p.talkAck)
 	server.OnOptions(func(req *sip.Request, tx sip.ServerTransaction) { reply(req, tx, 200, "OK") })
 
 	ln, err := net.Listen("tcp", c.httpAddr)

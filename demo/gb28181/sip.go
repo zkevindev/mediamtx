@@ -125,6 +125,9 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 			d = &device{Channels: make(map[string]channel)}
 			p.devices[id] = d
 		}
+		if t := p.talks[id]; t != nil && !t.matches(req) {
+			t.cancel()
+		}
 		d.Transport = req.Transport()
 		d.Addr, d.LastSeen, d.Expires = req.Source(), now, now.Add(time.Duration(seconds)*time.Second)
 	}
@@ -187,6 +190,23 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	p.mu.Lock()
+	if msg.CmdType == "Broadcast" && msg.XMLName.Local == "Response" {
+		for _, t := range p.talks {
+			if t.sn == msg.SN && (t.channel == msg.DeviceID || t.device == msg.DeviceID) && t.matches(req) {
+				if msg.Result == "OK" {
+					t.accepted = true
+				} else {
+					t.cancel()
+				}
+				p.mu.Unlock()
+				reply(req, tx, 200, "OK")
+				return
+			}
+		}
+		p.mu.Unlock()
+		reply(req, tx, 403, "Unknown broadcast")
+		return
+	}
 	if msg.CmdType == "RecordInfo" && msg.XMLName.Local == "Response" {
 		q := p.queries[msg.SN]
 		if q == nil || q.channel != msg.DeviceID || req.From() == nil ||
@@ -311,6 +331,14 @@ func (p *platform) requestKeyFrame(ctx context.Context, c *call) error {
 }
 
 func (p *platform) bye(req *sip.Request, tx sip.ServerTransaction) {
+	if t := p.talkDialog(req); t != nil && req.CSeq() != nil {
+		if err := t.dialog.ReadBye(req, tx); err != nil {
+			reply(req, tx, 400, "Invalid BYE")
+			return
+		}
+		t.cancel()
+		return
+	}
 	id, err := sip.DialogIDFromRequestUAC(req)
 	if err == nil {
 		p.mu.Lock()

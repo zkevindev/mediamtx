@@ -5,10 +5,14 @@ import contextlib
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess
 import tempfile
+import threading
+import time
+import urllib.request
 
-from smoke_test import Camera, CHANNELS, DEVICE, HERE, HOST, free_port, http, ready, service
+from smoke_test import URI, Camera, CHANNELS, DEVICE, HERE, HOST, encode, free_port, http, publish, ready, service
 
 
 def controls(pool, cam, base):
@@ -52,13 +56,108 @@ def controls(pool, cam, base):
     print("PASS PTZ, recording controls, fragmented RecordInfo and independent playback")
 
 
+def talk(pool, cam, base):
+    ch = CHANNELS[0]
+    url = f"{base}/devices/{DEVICE}/talk/{ch}"
+    samples = bytes(range(160)) * 5
+
+    def acknowledge(response):
+        h = dict(line.split(": ", 1) for line in response.split("\r\n\r\n", 1)[0].split("\r\n")[1:])
+        # A non-2xx response needs an ACK with the original transaction branch.
+        via = h["Via"] if not response.startswith("SIP/2.0 200") else (
+            f"SIP/2.0/UDP {HOST}:{cam.sock.getsockname()[1]};branch=z9hG4bKack{cam.seq}")
+        ack = (f"ACK {URI} SIP/2.0\r\nVia: {via}\r\nFrom: {h['From']}\r\nTo: {h['To']}\r\n"
+               f"Call-ID: {h['Call-ID']}\r\nCSeq: {cam.seq} ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n")
+        cam.sock.send(ack.encode())
+
+    def upload():
+        req = urllib.request.Request(url, data=samples, headers={"Content-Type": "audio/PCMA"})
+        with urllib.request.urlopen(req, timeout=15) as response:
+            return response.status
+
+    with socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.bind((HOST, 0))
+        sdp = (f"v=0\r\no={DEVICE} 0 0 IN IP4 {HOST}\r\ns=Play\r\nc=IN IP4 {HOST}\r\nt=0 0\r\n"
+               f"m=audio {udp.getsockname()[1]} RTP/AVP 8\r\na=recvonly\r\na=rtpmap:8 PCMA/8000\r\ny=0100000001\r\n")
+        denied = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
+        assert denied.startswith("SIP/2.0 403")
+        acknowledge(denied)
+        job = pool.submit(upload)
+        notice = cam.answer("MESSAGE")
+        assert "<CmdType>Broadcast</CmdType>" in notice and f"<TargetID>{ch}</TargetID>" in notice
+        sn = re.search(r"<SN>(\d+)</SN>", notice).group(1)
+        cam.message(f"<Response><CmdType>Broadcast</CmdType><SN>{sn}</SN><DeviceID>{ch}</DeviceID>"
+                    "<Result>OK</Result></Response>")
+        answer = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
+        assert "200 OK" in answer and "a=sendonly" in answer, answer
+        udp.settimeout(0.08)
+        try:
+            udp.recv(512)
+            raise AssertionError("audio sent before ACK")
+        except TimeoutError:
+            pass
+        acknowledge(answer)
+        udp.settimeout(3)
+        received = bytearray()
+        for i in range(5):
+            pkt = udp.recv(512)
+            version, pt, seq, stamp, ssrc = struct.unpack("!BBHII", pkt[:12])
+            assert version == 128 and pt == (136 if not i else 8) and ssrc == 100000001
+            if i:
+                assert seq == (prev + 1) % 65536 and stamp == (last + 160) % 2**32
+            prev, last = seq, stamp
+            received.extend(pkt[12:])
+        assert received == samples
+        cam.answer("BYE")
+        assert job.result() == 204
+    print("PASS Broadcast, reverse INVITE, ACK, 5 PCMA packets and BYE")
+
+
+def duplex(pool, cam, base, rtsp):
+    live = f"{base}/devices/{DEVICE}/play/{CHANNELS[0]}"
+    video = encode("color=blue:size=320x240", "-frames:v", "1", "-c:v", "libx264", "-f", "h264")
+    audio = encode("sine=sample_rate=16000", "-frames:a", "1", "-c:a", "aac", "-f", "adts")
+    audio = audio[:((audio[3] & 3) << 11) | (audio[4] << 3) | (audio[5] >> 5)]
+    job = pool.submit(http, live, "POST")
+    cam.answer("INVITE")
+    cam.receive("ACK ")
+    info = job.result()
+    with socket.socket(type=socket.SOCK_DGRAM) as media:
+        media.connect((HOST, info["port"]))
+        stop = threading.Event()
+        sending = pool.submit(publish, media, False, [(int(info["ssrc"]), video)], audio, stop)
+        try:
+            for _ in range(100):
+                if http(base + "/sessions")[0]["online"]:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("live uplink unavailable")
+            reader = pool.submit(subprocess.run, ["ffmpeg", "-nostdin", "-xerror", "-v", "error",
+                                 "-rtsp_transport", "tcp", "-analyzeduration", "200000", "-i",
+                                 f"rtsp://{HOST}:{rtsp}/{info['path']}", "-t", "1", "-map", "0:a",
+                                 "-f", "framemd5", "-"], capture_output=True, timeout=10, check=True)
+            time.sleep(0.2)
+            talk(pool, cam, base)
+            assert http(base + "/sessions")[0]["online"]
+            assert reader.result().stdout.count(b"\n0,") >= 10
+        finally:
+            stop.set()
+            sending.result()
+    job = pool.submit(http, live, "DELETE")
+    cam.answer("BYE")
+    job.result()
+    print("PASS simultaneous live AAC uplink and PCMA downlink")
+
+
 def main(tmp):
     for name, cwd in [("mtx", HERE.parents[1]), ("platform", HERE)]:
         subprocess.run(["go", "build", "-race", "-o", str(tmp / name), "."], cwd=cwd, check=True)
-    api, ctrl, sip = free_port(), free_port(), free_port(socket.SOCK_DGRAM)
+    api, ctrl, sip, rtsp = free_port(), free_port(), free_port(socket.SOCK_DGRAM), free_port()
     (tmp / "test.yml").write_text(f"""api: true
 apiAddress: {HOST}:{api}
-rtsp: false
+rtspAddress: {HOST}:{rtsp}
+rtspTransports: [tcp]
 rtmp: false
 srt: false
 webrtc: false
@@ -93,6 +192,7 @@ paths: {{}}
         assert http(base + "/alarms?target=" + CHANNELS[0]) == []
         assert http(base + "/stats")["alarms"] == 1
         print("PASS alarm acknowledgement, deduplication and filtering")
+        duplex(pool, cam, base, rtsp)
         cam.register(0)
 
 
