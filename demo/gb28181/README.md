@@ -142,3 +142,9 @@ curl -X DELETE "$base/devices/$device/playback/$channel"
 回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。结束后用 DELETE 释放，也可由设备发送 BYE 或等待收流超时。暂不支持倍速、暂停和文件下载。
 
 向 `/devices/{device}/record/{channel}` 发送 POST 或 DELETE 可请求设备开始或停止手动录像。返回 202 表示 SIP 请求成功，需另行检索确认设备是否写入。MediaMTX 本地录制配置保持不变。
+
+## 告警
+
+`GET /alarms?device=设备ID&target=通道ID` 支持按发送设备、报警目标过滤最近 100 条事件。平台兼容根节点和 Info 中的 AlarmType。收到带有效 SN 的 Alarm Notify 后，除 SIP 200 外还会发送对应 SN 的 Alarm Response。缓存内相同 SN 且内容完全一致的通知只记一次，重发仍会应答。无 SN 的旧设备仅回复 SIP 200。事件仅存内存，未实现订阅续期。
+
+`POST /devices/{device}/alarm/{channel}` 接收 JSON，`action` 可选 `arm`（布防）、`disarm`（撤防）或 `reset`（报警复位）。操作会改变设备状态，返回 202 仅确认信令成功。

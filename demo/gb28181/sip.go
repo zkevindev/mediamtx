@@ -25,7 +25,11 @@ type channel struct {
 }
 
 type alarm struct {
-	Device           string `json:"device"`
+	Device           string `xml:"-" json:"device"`
+	Serial           string `xml:"-" json:"sn,omitempty"`
+	EventType        string `xml:"Info>AlarmTypeParam>EventType" json:"eventType,omitempty"`
+	Longitude        string `json:"longitude,omitempty"`
+	Latitude         string `json:"latitude,omitempty"`
 	DeviceID         string `json:"target"`
 	AlarmPriority    string `json:"priority"`
 	AlarmMethod      string `json:"method"`
@@ -159,10 +163,11 @@ func (p *platform) expire(now time.Time) {
 
 func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	var msg struct {
-		XMLName xml.Name
-		CmdType string
-		Result  string
-		Records []recording `xml:"RecordList>Item"`
+		RootType string `xml:"AlarmType"`
+		XMLName  xml.Name
+		CmdType  string
+		Result   string
+		Records  []recording `xml:"RecordList>Item"`
 		alarm
 		SN     string
 		SumNum *int
@@ -222,15 +227,25 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		p.stats.Catalogs++
 		d.addCatalog(msg.SN, msg.SumNum, msg.Items)
 	case "Alarm":
-		msg.Device = id
-		p.stats.Alarms++
-		if len(p.alarms) == 100 {
-			p.alarms = p.alarms[1:]
+		if msg.XMLName.Local == "Notify" {
+			msg.Device, msg.Serial = id, msg.SN
+			if msg.AlarmType == "" {
+				msg.AlarmType = msg.RootType
+			}
+			p.addAlarm(msg.alarm)
 		}
-		p.alarms = append(p.alarms, msg.alarm)
 	}
 	p.mu.Unlock()
 	reply(req, tx, 200, "OK")
+	if msg.CmdType == "Alarm" && msg.XMLName.Local == "Notify" && msg.SN != "" {
+		if _, err := strconv.ParseUint(msg.SN, 10, 32); err == nil {
+			body := fmt.Sprintf("<Response><CmdType>Alarm</CmdType><SN>%s</SN><DeviceID>%s</DeviceID>"+
+				"<Result>OK</Result></Response>", msg.SN, msg.DeviceID)
+			if err := p.sendXML(context.Background(), target{id, id, req.Source(), req.Transport()}, body); err != nil {
+				log.Printf("alarm response to %s: %v", id, err)
+			}
+		}
+	}
 }
 
 // Keep the last complete snapshot visible while fragments are arriving.

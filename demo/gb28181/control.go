@@ -42,13 +42,7 @@ func (p *platform) routes() http.Handler {
 	p.statsRoutes(mux)
 	p.recordRoutes(mux)
 	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
-	mux.HandleFunc("GET /alarms", func(w http.ResponseWriter, _ *http.Request) {
-		p.mu.Lock()
-		out := append([]alarm{}, p.alarms...)
-		p.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(out)
-	})
+	p.alarmRoutes(mux)
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		data, _ := json.Marshal(p.devices)

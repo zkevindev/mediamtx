@@ -77,6 +77,22 @@ paths: {{}}
         cam = Camera(stack.enter_context(socket.socket(type=socket.SOCK_DGRAM)), sip)
         cam.register(3600)
         controls(pool, cam, base)
+        alarm_url = f"{base}/devices/{DEVICE}/alarm/{CHANNELS[0]}"
+        for action, cmd in [("arm", "SetGuard"), ("disarm", "ResetGuard"), ("reset", "ResetAlarm")]:
+            job = pool.submit(http, alarm_url, "POST", {"action": action})
+            assert f">{cmd}<" in cam.answer("MESSAGE")
+            job.result()
+        body = (f"<Notify><CmdType>Alarm</CmdType><SN>42</SN><DeviceID>{DEVICE}</DeviceID>"
+                "<AlarmMethod>2</AlarmMethod><AlarmType>1</AlarmType></Notify>")
+        for _ in range(2):
+            cam.message(body)
+            ack = cam.answer("MESSAGE")
+            assert "<Response><CmdType>Alarm</CmdType><SN>42</SN>" in ack and "<Result>OK</Result>" in ack
+        events = http(base + "/alarms?device=" + DEVICE)
+        assert len(events) == 1 and events[0]["type"] == "1"
+        assert http(base + "/alarms?target=" + CHANNELS[0]) == []
+        assert http(base + "/stats")["alarms"] == 1
+        print("PASS alarm acknowledgement, deduplication and filtering")
         cam.register(0)
 
 
