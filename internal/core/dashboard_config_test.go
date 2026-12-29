@@ -50,12 +50,14 @@ paths:
 	call := func(user, job string, cmd map[string]string, status int) result {
 		t.Helper()
 		method := http.MethodGet
+		var body io.Reader
 		if cmd != nil {
 			method = http.MethodPost
+			payload, err := json.Marshal(cmd)
+			require.NoError(t, err)
+			body = bytes.NewReader(payload)
 		}
-		body, err := json.Marshal(cmd)
-		require.NoError(t, err)
-		req, err := http.NewRequest(method, "http://127.0.0.1:18084/config?job="+job, bytes.NewReader(body))
+		req, err := http.NewRequest(method, "http://127.0.0.1:18084/config?job="+job, body)
 		require.NoError(t, err)
 		req.SetBasicAuth(user, "private-key")
 		req.Header.Set("Content-Type", "application/json")
@@ -71,12 +73,16 @@ paths:
 			defer resp.Body.Close()
 			code = resp.StatusCode
 			data, err = io.ReadAll(resp.Body)
+			// A request canceled by listener shutdown can return an empty
+			// 200 response. A read is complete only once it has a body.
+			if method == http.MethodGet && code == http.StatusOK {
+				return err == nil && len(data) != 0
+			}
 			return true
 		}
-		// Changes can restart the Dashboard listener. Only retry receipt lookups.
-		if job != "" {
-			req.Body = nil
-			req.ContentLength = 0
+		// A reload can restart the listener even after a receipt was read.
+		// Only retry reads. Never replay a command.
+		if method == http.MethodGet {
 			require.Eventually(t, do, 3*time.Second, 20*time.Millisecond)
 		} else {
 			do()
