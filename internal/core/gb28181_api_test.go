@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -70,6 +71,10 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.Positive(t, first.Data.Port)
 	require.True(t, first.Data.Listening)
 	require.False(t, first.Data.Online)
+	checkStatus("keepalive", `{"stream":"gb/cam"}`, http.StatusBadRequest)
+	checkStatus("keepalive", `{"stream":"fixed","id":"test"}`, http.StatusNotFound)
+	checkStatus("keepalive", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
+	checkStatus("keepalive", `{"stream":"gb/cam","id":"`+first.Data.ID+`"}`, http.StatusOK)
 	require.NotContains(t, p.apiConfigSnapshot().Paths, req.Stream)
 	httpRequest(t, client, http.MethodPost, base+"open", req, &second)
 	require.Equal(t, first.Data.ID, second.Data.ID)
@@ -96,6 +101,91 @@ func TestGB28181SessionAPI(t *testing.T) {
 	socket, err := net.ListenPacket("udp", second.Data.LocalAddr)
 	require.NoError(t, err)
 	socket.Close()
+}
+
+func TestGB28181KeepAlive(t *testing.T) {
+	p, ok := newInstance(t, gbTestConf+"readTimeout: 1s\npaths: {}\n")
+	require.True(t, ok)
+	defer p.Close()
+	pm := p.pathManager
+
+	for _, tc := range []struct {
+		network string
+		shared  bool
+	}{
+		{"tcp", false}, {"tcp", true}, {"udp", false}, {"udp", true}, {"tcp-active", false},
+	} {
+		t.Run(fmt.Sprintf("%s/multiplex=%t", tc.network, tc.shared), func(t *testing.T) {
+			req := defs.APIGB28181Open{
+				Stream: "cam", IP: "127.0.0.1", SSRC: "1", Transport: tc.network, Timeout: 1, Multiplex: tc.shared,
+			}
+			var device net.Listener
+			if tc.network == "tcp-active" {
+				ln, e := net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, e)
+				defer ln.Close()
+				device = ln
+				req.IP, req.RemoteAddr = "", ln.Addr().String()
+			}
+			item, err := pm.GB28181Open(t.Context(), req)
+			require.NoError(t, err)
+			var conn net.Conn
+			if device != nil {
+				conn, err = device.Accept()
+			} else {
+				conn, err = net.Dial(tc.network, item.LocalAddr)
+			}
+			require.NoError(t, err)
+			defer conn.Close()
+			send := func(ssrc uint32, seq uint16) {
+				t.Helper()
+				data, e := (&rtp.Packet{
+					Version: 2, PayloadType: 96, SSRC: ssrc, Marker: true, SequenceNumber: seq,
+					Payload: gbPack(),
+				}).Marshal()
+				require.NoError(t, e)
+				if tc.network != "udp" {
+					data = append(binary.BigEndian.AppendUint16(nil, uint16(len(data))), data...)
+				}
+				_, e = conn.Write(data)
+				require.NoError(t, e)
+			}
+			if tc.shared {
+				req.Stream, req.SSRC = "other", "2"
+				other, e := pm.GB28181Open(t.Context(), req)
+				require.NoError(t, e)
+				require.Equal(t, item.Port, other.Port)
+				send(2, 1)
+			}
+			send(1, 1)
+			received := func() uint64 {
+				info, e := pm.APIStaticSourcesGet("cam")
+				if e != nil || info.TypeSpecific == nil {
+					return 0
+				}
+				return info.TypeSpecific.(*defs.APIStaticSourceTypeSpecificGB28181).InboundRTPPackets
+			}
+			require.Eventually(t, func() bool { return received() == 1 }, time.Second, 10*time.Millisecond)
+			for range 4 {
+				time.Sleep(350 * time.Millisecond)
+				require.NoError(t, pm.GB28181KeepAlive(t.Context(), defs.APIGB28181KeepAlive{
+					Stream: item.Stream, ID: item.ID,
+				}))
+			}
+			list, err := pm.GB28181List(t.Context(), "")
+			require.NoError(t, err)
+			require.Len(t, list, 1)
+			require.Equal(t, item.ID, list[0].ID)
+			require.True(t, list[0].Online)
+			require.Equal(t, uint64(1), received())
+			send(1, 2)
+			require.Eventually(t, func() bool { return received() == 2 }, time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				_, e := pm.GB28181List(t.Context(), item.Stream)
+				return e != nil
+			}, 2*time.Second, 25*time.Millisecond)
+		})
+	}
 }
 
 func TestGB28181PortRange(t *testing.T) {

@@ -244,6 +244,29 @@ func (pm *pathManager) GB28181Open(ctx context.Context, req defs.APIGB28181Open)
 	return item, err
 }
 
+// GB28181KeepAlive refreshes the read and idle deadlines of one receiver.
+func (pm *pathManager) GB28181KeepAlive(ctx context.Context, req defs.APIGB28181KeepAlive) error {
+	if err := validateGBStream(req.Stream); err != nil {
+		return err
+	}
+	if req.ID == "" {
+		return fmt.Errorf("session ID is required")
+	}
+	return pm.gbDo(ctx, func() error {
+		s := pm.gbSessions[req.Stream]
+		if s == nil || !s.opened {
+			return conf.ErrPathNotFound
+		}
+		if req.ID != s.id {
+			return fmt.Errorf("%w: session ID changed", defs.ErrGB28181Conflict)
+		}
+		if err := s.receiver.KeepAlive(); err != nil {
+			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+		}
+		return nil
+	})
+}
+
 // GB28181Close releases only the matching transient stream.
 func (pm *pathManager) GB28181Close(ctx context.Context, req defs.APIGB28181Close) error {
 	if err := validateGBStream(req.Stream); err != nil {

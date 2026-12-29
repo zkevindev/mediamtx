@@ -34,6 +34,8 @@ type call struct {
 	sessionID           string
 	dialog              *sipgo.DialogClientSession
 	dialogID            string
+	cancelKeepAlive     context.CancelFunc // non-nil while paused, protected by p.mu
+	retryClose          bool
 	lastKeyFrameRequest time.Time // protected by p.mu
 	keyFrameRequested   bool      // one automatic request per waiting period
 }
@@ -57,11 +59,12 @@ func (p *platform) routes() http.Handler {
 		type sessionInfo struct {
 			callInfo
 			Online *bool `json:"online"`
+			Paused bool  `json:"paused,omitempty"`
 			id     string
 		}
 		out := make([]sessionInfo, 0, len(p.calls))
 		for _, c := range p.calls {
-			info := sessionInfo{callInfo: c.callInfo}
+			info := sessionInfo{callInfo: c.callInfo, Paused: c.cancelKeepAlive != nil}
 			if c.dialog != nil {
 				info.id = c.sessionID
 			}
@@ -275,8 +278,23 @@ func (p *platform) stop(c *call, sendBye bool) error {
 		return nil
 	}
 	dlg := c.dialog
+	c.stopKeepAlive()
 	c.dialog = nil
 	c.dialogID = ""
+	p.mu.Unlock()
+	// Release the receiver and the channel even if the peer ignores BYE.
+	var closeErr error
+	if c.sessionID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		closeErr = p.closeMedia(ctx, c)
+		cancel()
+	}
+	p.mu.Lock()
+	if closeErr == nil {
+		delete(p.calls, c.Path)
+	} else {
+		c.retryClose = true
+	}
 	p.mu.Unlock()
 	var byeErr error
 	if dlg != nil && sendBye {
@@ -284,18 +302,7 @@ func (p *platform) stop(c *call, sendBye bool) error {
 		byeErr = dlg.Bye(ctx)
 		cancel()
 	}
-	if c.sessionID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		err := p.closeMedia(ctx, c)
-		cancel()
-		if err != nil {
-			return errors.Join(byeErr, err)
-		}
-	}
-	p.mu.Lock()
-	delete(p.calls, c.Path)
-	p.mu.Unlock()
-	return byeErr
+	return errors.Join(closeErr, byeErr)
 }
 
 func (p *platform) stopAll(deviceID string) {

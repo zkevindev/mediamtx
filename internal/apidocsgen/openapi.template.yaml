@@ -150,6 +150,40 @@ paths:
         "409":
           $ref: "#/components/responses/GB28181Conflict"
 
+  /v3/gb28181/keepalive:
+    post:
+      operationId: gb28181KeepAlive
+      tags: [GB28181]
+      summary: Refresh the idle and read deadlines of a temporary receiver.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/GB28181KeepAlive"
+                - type: object
+                  required: [stream, id]
+      responses:
+        "200":
+          description: Receiver deadlines refreshed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum: [0]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
   /v3/gb28181/close:
     post:
       operationId: gb28181Close

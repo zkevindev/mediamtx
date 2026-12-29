@@ -166,11 +166,12 @@ func (p *platform) expire(now time.Time) {
 
 func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	var msg struct {
-		RootType string `xml:"AlarmType"`
-		XMLName  xml.Name
-		CmdType  string
-		Result   string
-		Records  []recording `xml:"RecordList>Item"`
+		RootType   string `xml:"AlarmType"`
+		XMLName    xml.Name
+		CmdType    string
+		NotifyType string
+		Result     string
+		Records    []recording `xml:"RecordList>Item"`
 		alarm
 		SN     string
 		SumNum *int
@@ -187,6 +188,10 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	}
 	if err := decoder.Decode(&msg); err != nil {
 		reply(req, tx, 400, "Invalid XML")
+		return
+	}
+	if msg.CmdType == "MediaStatus" && msg.XMLName.Local == "Notify" {
+		p.playbackStatus(req, tx, msg.DeviceID, msg.NotifyType)
 		return
 	}
 	p.mu.Lock()

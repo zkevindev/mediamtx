@@ -24,6 +24,7 @@ var structs = []struct {
 	typ          reflect.Type
 }{
 	{externalName: "GB28181Open", typ: reflect.TypeOf(defs.APIGB28181Open{})},
+	{externalName: "GB28181KeepAlive", typ: reflect.TypeOf(defs.APIGB28181KeepAlive{})},
 	{externalName: "GB28181Close", typ: reflect.TypeOf(defs.APIGB28181Close{})},
 	{externalName: "GB28181Session", typ: reflect.TypeOf(defs.APIGB28181Session{})},
 	{externalName: "GB28181SendOpen", typ: reflect.TypeOf(defs.APIGB28181SendOpen{})},

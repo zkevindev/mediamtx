@@ -38,8 +38,15 @@ type APIGB28181Open struct {
 	RemoteAddr string `json:"remoteAddr"`
 	// Share a listener by SSRC. Only for UDP and passive TCP.
 	Multiplex bool `json:"multiplex"`
-	// Seconds without matching RTP before removal. Zero disables idle expiry.
+	// Seconds without matching RTP or a keepalive before removal. Zero disables idle expiry.
 	Timeout uint32 `json:"timeout"`
+}
+
+// APIGB28181KeepAlive refreshes one specific receiver.
+type APIGB28181KeepAlive struct {
+	Stream string `json:"stream"`
+	// Required session ID returned by open.
+	ID string `json:"id"`
 }
 
 // APIGB28181Close can target a specific generation of a stream.
@@ -137,6 +144,7 @@ type APIGB28181SendSessionList struct {
 // APIGB28181Manager controls temporary sessions independently of configuration files.
 type APIGB28181Manager interface {
 	GB28181Open(context.Context, APIGB28181Open) (*APIGB28181Session, error)
+	GB28181KeepAlive(context.Context, APIGB28181KeepAlive) error
 	GB28181Close(context.Context, APIGB28181Close) error
 	GB28181List(context.Context, string) ([]APIGB28181Session, error)
 	GB28181SendOpen(context.Context, APIGB28181SendOpen) (*APIGB28181SendSession, error)

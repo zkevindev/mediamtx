@@ -38,6 +38,19 @@ func (a *API) onGB28181Open(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, gin.H{"code": 0, "data": item})
 }
 
+func (a *API) onGB28181KeepAlive(ctx *gin.Context) {
+	var req defs.APIGB28181KeepAlive
+	if err := jsonwrapper.Decode(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundConfigSize}, &req); err != nil {
+		a.writeError(ctx, http.StatusBadRequest, err)
+		return
+	}
+	if err := a.GB28181.GB28181KeepAlive(ctx.Request.Context(), req); err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, gin.H{"code": 0})
+}
+
 func (a *API) onGB28181Close(ctx *gin.Context) {
 	var req defs.APIGB28181Close
 	if err := jsonwrapper.Decode(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundConfigSize}, &req); err != nil {

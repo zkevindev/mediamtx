@@ -52,6 +52,7 @@ def controls(pool, cam, base):
             assert "t=1767589200 1767589260" in invite
         else:
             assert "s=Play\r\n" in invite and info["ssrc"].startswith("0")
+            live_invite = invite
     dialog = re.search(r"Call-ID: (.+?)\r", invite).group(1)
     for seq, (command, expected) in enumerate([
             (dict(action="pause"), "PauseTime: now"),
@@ -64,12 +65,102 @@ def controls(pool, cam, base):
         method = "PAUSE" if seq == 1 else "PLAY"
         assert f"{method} RTSP/1.0\r\nCSeq: {seq}\r\n{expected}\r\n" in request
         job.result()
+    end = (f"<Notify><CmdType>MediaStatus</CmdType><SN>0</SN><DeviceID>{ch}</DeviceID>"
+           "<NotifyType>121</NotifyType></Notify>")
+    cam.dialog_request(live_invite, "MESSAGE", end, 481)
+    with socket.socket(type=socket.SOCK_DGRAM) as other:
+        Camera(other, cam.sock.getpeername()[1]).dialog_request(invite, "MESSAGE", end, 403)
+    cam.dialog_request(invite, "MESSAGE", end.replace(ch, CHANNELS[1]), 403)
+    cam.dialog_request(invite, "MESSAGE", end.replace("121", "122"))
+    assert len(http(base + "/sessions")) == 2
+    cam.dialog_request(invite, "MESSAGE", end)
+    assert f"Call-ID: {dialog}\r" in cam.answer("BYE")
+    for _ in range(40):
+        if len(http(base + "/sessions")) == 1:
+            break
+        time.sleep(0.025)
+    else:
+        raise AssertionError("finished playback not released")
+    assert http(base + "/sessions")[0]["path"].startswith("gb/")
+    job = pool.submit(http, playback, "POST", span)
+    replacement = cam.answer("INVITE")
+    cam.receive("ACK ")
+    assert job.result()["ssrc"] != info["ssrc"]
+    cam.dialog_request(invite, "MESSAGE", end, 481)  # Delayed end of the previous call.
+    assert len(http(base + "/sessions")) == 2
     for count, url in enumerate([playback, live]):
         job = pool.submit(http, url, "DELETE")
-        cam.answer("BYE")
+        bye = cam.answer("BYE")
+        if url == playback:
+            assert re.search(r"Call-ID: (.+?)\r", replacement).group(0) in bye
         job.result()
         assert len(http(base + "/sessions")) == 1 - count
-    print("PASS PTZ, recording controls, fragmented RecordInfo and independent playback")
+    print("PASS PTZ, recording controls, fragmented RecordInfo, playback end and immediate replay")
+
+
+def long_pause(pool, cam, base, api, transport):
+    playback = f"{base}/devices/{DEVICE}/playback/{CHANNELS[0]}"
+    span = dict(start="2026-01-05T13:00:00+08:00", end="2026-01-05T13:01:00+08:00")
+    video = encode("color=blue:size=320x240", "-frames:v", "1", "-c:v", "libx264", "-f", "h264")
+    audio = encode("sine=sample_rate=16000", "-frames:a", "1", "-c:a", "aac", "-f", "adts")
+    job = pool.submit(http, playback + "?transport=" + transport, "POST", span)
+    cam.answer("INVITE")
+    cam.receive("ACK ")
+    info = job.result()
+    path = info["path"]
+    receiver = f"http://{HOST}:{api}/v3/gb28181/get/{path}"
+    original = http(receiver)["data"]["id"]
+
+    def packets():
+        return http(f"http://{HOST}:{api}/v3/paths/get/{path}")["source"]["gb28181"]["inboundRTPPackets"]
+
+    def control(action, reject=False):
+        job = pool.submit(http, playback + "/control", "POST", dict(action=action))
+        cam.answer("INFO", "488 Not Acceptable Here" if reject else "200 OK")
+        if reject:
+            assert job.exception().code == 502
+        else:
+            job.result()
+
+    tcp = transport == "tcp"
+    with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as media:
+        media.connect((HOST, info["port"]))
+        stop, paused = threading.Event(), threading.Event()
+        sending = pool.submit(publish, media, tcp, [(int(info["ssrc"]), video)], audio, stop, paused)
+        try:
+            for _ in range(50):
+                if http(receiver)["data"]["online"]:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("playback did not start")
+            control("pause", reject=True)
+            assert not http(base + "/sessions")[0].get("paused")
+            control("pause")
+            paused.set()
+            time.sleep(0.2)
+            before = packets()
+            control("resume", reject=True)
+            time.sleep(3.5)  # Exceed both readTimeout and -media-timeout.
+            state, = http(base + "/sessions")
+            assert state["paused"] and state["online"] and packets() == before
+            control("resume")
+            paused.clear()
+            for _ in range(50):
+                if packets() > before:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("no RTP after resume")
+            assert http(receiver)["data"]["id"] == original
+            assert not http(base + "/sessions")[0].get("paused")
+        finally:
+            stop.set()
+            sending.result()
+    # Once PLAY succeeds, normal idle expiry must take over again.
+    cam.answer("BYE")
+    assert http(base + "/sessions") == []
+    print("PASS long pause, rejected controls, RTP resume and idle expiry", transport)
 
 
 def talk(pool, cam, base, tcp, codec, payload):
@@ -187,6 +278,7 @@ def main(tmp):
     api, ctrl, sip, rtsp = free_port(), free_port(), free_port(socket.SOCK_DGRAM), free_port()
     (tmp / "test.yml").write_text(f"""api: true
 apiAddress: {HOST}:{api}
+readTimeout: 1500ms
 rtspAddress: {HOST}:{rtsp}
 rtspTransports: [tcp]
 rtmp: false
@@ -200,13 +292,16 @@ paths: {{}}
         stack.enter_context(service(["./mtx", "test.yml"], tmp))
         ready(f"http://{HOST}:{api}/v3/paths/list")
         stack.enter_context(service(["./platform", "-sip-port", str(sip), "-http", f"{HOST}:{ctrl}",
-                                     "-mtx", f"http://{HOST}:{api}", "-media-bind", HOST + ":0"], tmp))
+                                     "-mtx", f"http://{HOST}:{api}", "-media-bind", HOST + ":0",
+                                     "-media-timeout", "3"], tmp))
         base = f"http://{HOST}:{ctrl}"
         ready(base + "/devices")
         pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor())
         cam = Camera(stack.enter_context(socket.socket(type=socket.SOCK_DGRAM)), sip)
         cam.register(3600)
         controls(pool, cam, base)
+        for transport in ("tcp", "udp"):
+            long_pause(pool, cam, base, api, transport)
         alarm_url = f"{base}/devices/{DEVICE}/alarm/{CHANNELS[0]}"
         for action, cmd in [("arm", "SetGuard"), ("disarm", "ResetGuard"), ("reset", "ResetAlarm")]:
             job = pool.submit(http, alarm_url, "POST", {"action": action})

@@ -20,7 +20,7 @@ Be aware that by default the Control API is accessible by localhost only; to inc
 
 ## GB28181 receivers and cascade senders
 
-A signaling controller can call `POST /v3/gb28181/open` and receive a bound port, SSRC and session ID in one response. Use `GET /v3/gb28181/list`, `GET /v3/gb28181/get/{stream}` and `POST /v3/gb28181/close` to manage temporary receivers.
+A signaling controller can call `POST /v3/gb28181/open` and receive a bound port, SSRC and session ID in one response. Use `GET /v3/gb28181/list` and `GET /v3/gb28181/get/{stream}` to inspect temporary receivers. During an intentional pause, periodically send the stream name and session ID to `POST /v3/gb28181/keepalive` to refresh the read and idle deadlines. Use `POST /v3/gb28181/close` to release the receiver.
 
 To cascade an existing live path to an upstream GB/T 28181 platform as PS/RTP, call `POST /v3/gb28181/send/open` (supporting `udp`, `tcp-active` and `tcp-passive`), `GET /v3/gb28181/send/list`, `GET /v3/gb28181/send/get/{id}` and `POST /v3/gb28181/send/close`. See [GB/T 28181](../3-publish/23-gb28181.md) for examples.
 

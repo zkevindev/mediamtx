@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +16,42 @@ type playbackCommand struct {
 	Action string   `json:"action"`
 	Offset *int64   `json:"offset,omitempty"`
 	Scale  *float64 `json:"scale,omitempty"`
+}
+
+// GB/T 28181-2022 9.8.2 and A.2.5.4. A channel can also have a live
+// dialog or a newer playback. Never route an end notification by channel alone.
+func (p *platform) playbackStatus(req *sip.Request, tx sip.ServerTransaction, targetID, kind string) {
+	id, err := sip.DialogIDFromRequestUAC(req)
+	if err != nil {
+		reply(req, tx, 481, "Call Does Not Exist")
+		return
+	}
+	p.mu.Lock()
+	for _, c := range p.calls {
+		if c.playback == nil || c.dialog == nil || c.dialogID != id {
+			continue
+		}
+		d := p.devices[c.Device]
+		from := req.From().Address.User
+		if d == nil || !time.Now().Before(d.Expires) || d.Addr != c.addr || d.Transport != c.sipTransport ||
+			req.Source() != c.addr || req.Transport() != c.sipTransport ||
+			(from != c.Device && from != c.Channel) || (targetID != c.Device && targetID != c.Channel) {
+			p.mu.Unlock()
+			reply(req, tx, 403, "Invalid playback source")
+			return
+		}
+		d.LastSeen = time.Now()
+		p.mu.Unlock()
+		reply(req, tx, 200, "OK")
+		if kind == "121" {
+			if err := p.stop(c, true); err != nil {
+				log.Printf("%s: playback ended: %v", c.Path, err)
+			}
+		}
+		return
+	}
+	p.mu.Unlock()
+	reply(req, tx, 481, "Call Does Not Exist")
 }
 
 // GB/T 28181-2022 B.2. Seek and rate changes are separate PLAY commands.
@@ -41,6 +78,29 @@ func (cmd playbackCommand) encode(duration int64, seq uint32) (string, error) {
 	return fmt.Sprintf("%s RTSP/1.0\r\nCSeq: %d\r\n%s\r\n\r\n", method, seq, header), nil
 }
 
+// Called with p.mu held. A failed PLAY must leave the previous pause in effect.
+func (c *call) stopKeepAlive() {
+	if c.cancelKeepAlive != nil {
+		c.cancelKeepAlive()
+		c.cancelKeepAlive = nil
+	}
+}
+
+func (p *platform) keepPaused(ctx context.Context, c *call) {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := p.keepAliveMedia(ctx, c); err != nil && ctx.Err() == nil {
+				log.Printf("%s: receiver keepalive: %v", c.Path, err)
+			}
+		}
+	}
+}
+
 func (p *platform) controlPlayback(w http.ResponseWriter, r *http.Request) {
 	var command playbackCommand
 	if !readCommand(w, r, &command) {
@@ -59,6 +119,7 @@ func (p *platform) controlPlayback(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 	p.mu.Lock()
 	dlg := c.dialog
+	paused := c.cancelKeepAlive != nil
 	current := p.calls[path] == c
 	p.mu.Unlock()
 	if !current || dlg == nil {
@@ -69,6 +130,22 @@ func (p *platform) controlPlayback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
+	}
+	var stop context.CancelFunc
+	if command.Action == "pause" && !paused {
+		// Check the receiver before pausing the device, and cover the INFO round trip.
+		if err := p.keepAliveMedia(r.Context(), c); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		var hold context.Context
+		hold, stop = context.WithCancel(dlg.Context())
+		go p.keepPaused(hold, c)
+		defer func() {
+			if stop != nil {
+				stop()
+			}
+		}()
 	}
 	c.controlSeq++
 	req := p.request(sip.INFO, c.Channel, c.addr, c.sipTransport, "Application/MANSRTSP", body)
@@ -88,5 +165,12 @@ func (p *platform) controlPlayback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device rejected playback control", 502)
 		return
 	}
+	p.mu.Lock()
+	if command.Action != "pause" {
+		c.stopKeepAlive()
+	} else if stop != nil && c.dialog == dlg {
+		c.cancelKeepAlive, stop = stop, nil
+	}
+	p.mu.Unlock()
 	w.WriteHeader(http.StatusAccepted)
 }

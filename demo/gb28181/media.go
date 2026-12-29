@@ -39,6 +39,9 @@ func (p *platform) media(ctx context.Context, method, path string, body any, res
 	}
 	if result != nil {
 		err = json.NewDecoder(res.Body).Decode(result)
+	} else {
+		// Consume the small acknowledgement so periodic keepalives reuse the connection.
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 	}
 	return res.StatusCode, err
 }
@@ -81,6 +84,14 @@ func (p *platform) closeMedia(ctx context.Context, c *call) error {
 	return err
 }
 
+func (p *platform) keepAliveMedia(ctx context.Context, c *call) error {
+	body := map[string]string{"stream": c.Path, "id": c.sessionID}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, err := p.media(ctx, http.MethodPost, "gb28181/keepalive", body, nil)
+	return err
+}
+
 type mediaState struct {
 	ID              string
 	Online          bool
@@ -108,12 +119,20 @@ func (p *platform) mediaStatus(ctx context.Context) (map[string]mediaState, erro
 func (p *platform) reconcileMedia(ctx context.Context) {
 	p.mu.Lock()
 	active := make(map[string]*call)
+	var retry []*call
 	for _, c := range p.calls {
 		if c.dialog != nil {
 			active[c.sessionID] = c
+		} else if c.retryClose {
+			retry = append(retry, c)
 		}
 	}
 	p.mu.Unlock()
+	for _, c := range retry {
+		if err := p.stop(c, false); err != nil {
+			log.Print(err)
+		}
+	}
 	if len(active) == 0 {
 		return
 	}
