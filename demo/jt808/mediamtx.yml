@@ -1,0 +1,18 @@
+# Use the independent JT808 controller to allocate a media port for each stream.
+api: true
+apiAddress: 127.0.0.1:9997
+dashboard: true
+dashboardAddress: 127.0.0.1:8088
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+httpFLV: true
+httpFLVAddress: 127.0.0.1:8080
+rtmp: false
+webrtc: false
+hls: false
+srt: false
+moq: false
+pathDefaults:
+  gopCache: true
+paths: {}
