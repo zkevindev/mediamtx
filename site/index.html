@@ -1286,8 +1286,11 @@ curl -fsS "$base/list" | jq .data</code></pre>
             <code>gb28181PortRange</code> 限制自动分配范围。
           </p>
           <p>
-            示例中连续 120 秒未收到匹配的 RTP 包，会话将自动释放。将
-            <code>timeout</code> 设为 0 可关闭空闲回收。
+            示例中连续 120 秒未收到匹配的 RTP 包或续期请求，会话将自动释放。将
+            <code>timeout</code> 设为 0 可关闭空闲回收。暂停期间，外部平台可以用
+            <code>stream</code> 和 <code>id</code> 定期调用
+            <code>POST /v3/gb28181/keepalive</code
+            >，在读取超时和空闲回收前续期。
           </p>
         </details>
       </section>

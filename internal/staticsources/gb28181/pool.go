@@ -232,6 +232,22 @@ func (s *Source) runShared(ctx context.Context, u *gb28181.URL) error {
 	timer := time.NewTimer(0)
 	timer.Stop()
 	defer timer.Stop()
+	if s.Receiver != nil {
+		// Renew only this SSRC's timer and the TCP connection carrying it.
+		// Other SSRCs on that connection still expire independently.
+		s.Receiver.setRefresh(func(deadline time.Time) error {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if r.owner != nil {
+				if deadlineErr := r.owner.SetReadDeadline(deadline); deadlineErr != nil {
+					return deadlineErr
+				}
+			}
+			timer.Reset(time.Until(deadline))
+			return nil
+		})
+		defer s.Receiver.setRefresh(nil)
+	}
 	read := func() ([]byte, net.Addr, error) {
 		select {
 		case <-ctx.Done():

@@ -116,6 +116,7 @@ func (a *API) Initialize() error {
 	group.GET("/info", a.onInfo)
 	if a.GB28181 != nil {
 		group.POST("/gb28181/open", a.onGB28181Open)
+		group.POST("/gb28181/keepalive", a.onGB28181KeepAlive)
 		group.POST("/gb28181/close", a.onGB28181Close)
 		group.GET("/gb28181/list", a.onGB28181List)
 		group.GET("/gb28181/get/*name", a.onGB28181Get)

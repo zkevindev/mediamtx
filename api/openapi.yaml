@@ -360,10 +360,19 @@ components:
         timeout:
           type: integer
           format: uint64
-          description: Seconds without matching RTP before removal. Zero disables idle expiry.
+          description: Seconds without matching RTP or a keepalive before removal. Zero disables idle expiry.
         transport:
           type: string
           description: udp (default), tcp-passive (alias tcp) or tcp-active.
+
+    GB28181KeepAlive:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Required session ID returned by open.
+        stream:
+          type: string
 
     GB28181Close:
       type: object
@@ -3539,6 +3548,40 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/keepalive:
+    post:
+      operationId: gb28181KeepAlive
+      tags: [GB28181]
+      summary: Refresh the idle and read deadlines of a temporary receiver.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/GB28181KeepAlive"
+                - type: object
+                  required: [stream, id]
+      responses:
+        "200":
+          description: Receiver deadlines refreshed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum: [0]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
         "409":
           $ref: "#/components/responses/GB28181Conflict"
 

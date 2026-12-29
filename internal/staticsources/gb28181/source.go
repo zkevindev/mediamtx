@@ -247,6 +247,10 @@ func readTCPPacket(r io.Reader, buf []byte) (int, error) {
 }
 
 func (s *Source) readConn(ctx context.Context, u *gb28181.URL, conn net.Conn) error {
+	if s.Receiver != nil {
+		s.Receiver.setRefresh(conn.SetReadDeadline)
+		defer s.Receiver.setRefresh(nil)
+	}
 	buf := make([]byte, 65535)
 	return s.readSession(ctx, u, func() ([]byte, net.Addr, error) {
 		if u.TCP {
@@ -313,7 +317,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			continue
 		}
 		if r := s.Receiver; r != nil {
-			r.lastPacket.Store(int64(time.Since(r.start)))
+			r.lastActivity.Store(int64(time.Since(r.start)))
 		}
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))

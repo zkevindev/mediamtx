@@ -115,14 +115,20 @@ class Camera:
         assert res.startswith("SIP/2.0 200"), res
 
     def hangup(self, invite):
+        self.dialog_request(invite, "BYE")
+
+    def dialog_request(self, invite, method, body="", status=200):
+        self.seq += 1
         head = invite.split("\r\n\r\n", 1)[0]
         h = dict(line.split(": ", 1) for line in head.split("\r\n")[1:])
-        msg = (f"BYE {URI} SIP/2.0\r\n"
+        content = "Content-Type: Application/MANSCDP+xml\r\n" if body else ""
+        msg = (f"{method} {URI} SIP/2.0\r\n"
                f"Via: SIP/2.0/UDP {HOST}:{self.sock.getsockname()[1]};branch=z9hG4bK{uuid.uuid4().hex};rport\r\n"
                f"From: {h['To']};tag=cam\r\nTo: {h['From']}\r\nCall-ID: {h['Call-ID']}\r\n"
-               "Max-Forwards: 70\r\nCSeq: 1000 BYE\r\nContent-Length: 0\r\n\r\n")
+               f"Max-Forwards: 70\r\nCSeq: {1000 + self.seq} {method}\r\n{content}"
+               f"Content-Length: {len(body.encode())}\r\n\r\n{body}")
         self.sock.send(msg.encode())
-        self.receive("SIP/2.0 200")
+        self.receive(f"SIP/2.0 {status}")
 
     def answer(self, method, status="200 OK"):
         req = self.receive(method + " ")
@@ -158,13 +164,16 @@ def pes(stream_id, pts, data):
     return chunk(stream_id, b"\x80\x80\x05" + stamp + data)
 
 
-def publish(sock, tcp, streams, audio, stop):
+def publish(sock, tcp, streams, audio, stop, paused=None):
     # A single RTP socket interleaves both SSRCs with independent sequence numbers.
     header = bytes.fromhex("000001ba440004000401000003f8000001bb000c8004e404e17fe0e080c0c020"
                            "000001bc0012e0ff000000081be000000fc0000000000000")
     seq = [0, 0]
     pts = 90000
     while not stop.is_set():
+        if paused is not None and paused.is_set():
+            stop.wait(0.02)
+            continue
         for i, (ssrc, video) in enumerate(streams):
             data = header + pes(224, pts, video) + pes(192, pts, audio)
             for k in range(0, len(data), 1200):

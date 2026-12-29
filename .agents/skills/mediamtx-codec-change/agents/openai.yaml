@@ -1,0 +1,4 @@
+interface:
+  display_name: "编码切换与音视频排障"
+  short_description: "区分中途加入、轨道变化与输出兼容性，验证首帧和音视频解码"
+  default_prompt: "用 $mediamtx-codec-change 判断 H.265 缺参考帧与编码切换是否有关，并检查音轨和级联输出。"

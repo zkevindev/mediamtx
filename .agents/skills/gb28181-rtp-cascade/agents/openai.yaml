@@ -1,0 +1,4 @@
+interface:
+  display_name: "国标收流与级联排障"
+  short_description: "核对国标 PS/RTP 收发、SSRC 分流和上下级会话，排查无流与误断"
+  default_prompt: "用 $gb28181-rtp-cascade 排查关闭一路后同端口另一条流也中断的问题，给出最小复现和隔离验证。"

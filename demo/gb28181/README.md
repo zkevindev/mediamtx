@@ -102,7 +102,7 @@ curl -X DELETE "$base/devices/$device/play/$channel"
 - 分机部署时用 `-mtx` 指定 MediaMTX API 地址，`-media-bind` 指定 MediaMTX 所在机器的监听地址，`-media-ip` 指定设备可达的媒体 IP。API 开启 Basic 认证时可设置 `MTX_API_USER` 和 `MTX_API_PASS`。
 - 默认 `-media-bind 0.0.0.0:30000`。使用 `127.0.0.1:0` 可在本机测试动态共享端口。UDP 和 TCP 各有独立的监听套接字。
 - 会话和设备列表仅保存在内存中，注册过期、注销或正常退出会尝试释放相关会话。强制终止后，可通过 `GET /v3/gb28181/list` 检查临时会话，再按流名和会话 ID 关闭残留会话。
-- `-media-timeout 30` 表示 30 秒收不到与 SSRC 匹配的 RTP 时回收接收器。有点播时平台每 500 毫秒核对接收会话，回收后发送 BYE。设置为 0 可关闭媒体空闲超时。
+- `-media-timeout 30` 表示连续 30 秒没有匹配的 RTP 或接收器续期请求时回收接收器。有点播时平台每 500 毫秒核对接收会话，回收后发送 BYE。设置为 0 可关闭媒体空闲超时。
 - `-heartbeat-timeout 3m` 表示设备 3 分钟没有注册或有效 SIP 消息就按离线处理。设置为 0 时只检查注册有效期。
 - `GET /alarms` 返回最近 100 条报警。设备可上报自身或其已知通道的报警，源地址和 SIP 传输方式必须匹配注册记录。
 - 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
@@ -151,7 +151,11 @@ ffplay -rtsp_transport tcp "rtsp://127.0.0.1:8554/gb-playback/$device/$channel"
 curl -X DELETE "$base/devices/$device/playback/$channel"
 ```
 
-回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。结束后用 DELETE 释放，也可由设备发送 BYE 或等待收流超时。回放控制在原 SIP 对话中发送 INFO，支持暂停、继续、按相对秒数定位及倍速。暂停期间仍受 MediaMTX 的 `readTimeout` 和平台 `-media-timeout` 限制，长暂停可能需要重新发起回放。暂不支持文件下载。
+回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。回放控制在原 SIP 对话中发送 INFO，支持暂停、继续、按相对秒数定位及倍速。暂不支持文件下载。
+
+录像自然播完时，设备在原回放对话中发送 `MediaStatus` 通知（`NotifyType=121`）。平台核对当前注册来源、设备或通道 ID 和对话标识，回复 200，释放对应的媒体会话并发送 BYE。旧对话的通知不会关闭新回放。设备未通知时，仍可用 DELETE 主动结束，也可以由设备发送 BYE 或等待收流超时。
+
+暂停前，平台用流名和接收器 ID 调用 `POST /v3/gb28181/keepalive`，续期失败时返回 502 并跳过暂停指令。暂停期间每 500 毫秒续期一次，`GET /sessions` 显示 `paused: true`。继续、定位或倍速的 PLAY 指令成功后停止续期，失败则保留暂停状态。请确保 `readTimeout` 大于续期间隔并留出网络余量。续期只保留媒体服务端的接收器和现有连接，无法阻止设备主动断开或播放器自行超时。
 
 ```sh
 control="$base/devices/$device/playback/$channel/control"
