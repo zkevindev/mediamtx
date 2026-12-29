@@ -12,577 +12,777 @@
       name="description"
       content="面向直播和视频监控的开源媒体服务器。接入 RTMP、RTSP 和 GB/T 28181，通过中文控制台或动态收流 API 管理国标收流端口和 SSRC，统一分发 HTTP-FLV、HTTP-fMP4、HLS 和 WebRTC，支持 GOP 缓存快速起播、按秒快发、HEVC 转推、配置热加载和 Prometheus 监控。"
     />
+    <meta property="og:type" content="website" />
+    <meta
+      property="og:title"
+      content="MediaMTX Fusion · 国标收流与 GOP 缓存快速起播"
+    />
+    <meta
+      property="og:description"
+      content="两路国标视频如何共用一个端口？开启 GOP 缓存能让起播快多少？76 秒视频带你看实际演示和测试结果。"
+    />
+    <meta
+      property="og:image"
+      content="https://zkevindev.github.io/mediamtx-fusion/media/mediamtx-fusion.jpg"
+    />
     <style>
+      /* Page and type */
       :root {
-        --ink: var(--foreground, #0e283d);
-        --sub: color-mix(in srgb, var(--ink) 76%, transparent);
-        --line: var(--border, #d9e3e7);
-        --teal: light-dark(#00756c, #73e2cd);
-        --surface: color-mix(in srgb, var(--teal) 7%, transparent);
-        --sea: #09263c;
-        --foam: #86f4d8;
-        --mono: var(--font-mono, "SFMono-Regular", Consolas, monospace);
-        --r: var(--radius, 14px);
         color-scheme: light;
+        --paper: #fcfdfd;
+        --ink: #102d3e;
+        --body: #476073;
+        --muted: #607789;
+        --line: #dbe6e9;
+        --teal: #00786e;
+        --tint: #e8f5f2;
+        --sea: #102f43;
+        --foam: #86f4d8;
+        --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        --radius: 20px;
+        --gutter: clamp(24px, 6vw, 96px);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --paper: #091d29;
+          --ink: #f1f8fb;
+          --body: #bdd2dd;
+          --muted: #98b1c0;
+          --teal: #75e4ce;
+          --tint: #163b42;
+          --line: #294251;
+        }
       }
       * {
         box-sizing: border-box;
       }
+      [hidden] {
+        display: none !important;
+      }
       body {
-        margin: 0;
+        margin: auto;
+        background: var(--paper);
         color: var(--ink);
         font:
-          15px/1.7 var(--font-sans, system-ui),
+          15px/1.75 -apple-system,
+          BlinkMacSystemFont,
           "PingFang SC",
           "Microsoft YaHei",
           sans-serif;
+        -webkit-font-smoothing: antialiased;
+        max-width: 1184px;
+        width: calc(100% - 2 * var(--gutter));
+        min-height: 100vh;
+        min-height: 100svh;
+        display: flex;
+        flex-direction: column;
       }
-      main,
-      header,
-      footer {
-        width: min(100%, 1120px);
-        margin: auto;
+      .assets {
+        position: absolute;
       }
-      a {
-        text-decoration: none;
-        color: inherit;
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      pre,
+      dl,
+      dd {
+        margin: 0;
       }
+      h1,
+      h2,
+      h3 {
+        text-wrap: balance;
+        line-height: 1.24;
+        letter-spacing: -0.035em;
+      }
+      h1 {
+        font-size: clamp(50px, 5.35vw, 80px);
+        font-weight: 700;
+        line-height: 1.18;
+      }
+      h2 {
+        font-size: clamp(30px, 3.05vw, 44px);
+        font-weight: 660;
+      }
+      h3 {
+        font-size: 18px;
+        font-weight: 620;
+      }
+      p {
+        color: var(--body);
+        text-wrap: pretty;
+        overflow-wrap: anywhere;
+      }
+      strong {
+        color: var(--ink);
+      }
+      a,
       button {
         color: inherit;
-        font: inherit;
-        border: 0;
-        background: none;
-        cursor: pointer;
-        padding: 0;
-      }
-      button,
-      a,
-      summary {
+        text-decoration: none;
         touch-action: manipulation;
       }
-      :focus-visible {
-        outline: 3px solid #1696e6;
-        outline-offset: 3px;
+      button,
+      select {
+        font: inherit;
+        cursor: pointer;
+      }
+      button {
+        border: 0;
+        background: none;
+        padding: 0;
       }
       a:hover,
       button:hover {
         color: var(--teal);
       }
+      :focus-visible {
+        outline: 3px solid #268ad1;
+        outline-offset: 4px;
+        border-radius: 4px;
+      }
+      :where(h1, h2)[tabindex="-1"]:focus {
+        outline: none;
+      }
+      .icon {
+        width: 1.32em;
+        height: 1.32em;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+      code,
+      pre {
+        font: 13px/1.7 var(--mono);
+      }
+      pre {
+        overflow: auto;
+        tab-size: 2;
+        padding: 16px;
+        background: var(--tint);
+        border-radius: 10px;
+      }
+      .link {
+        color: var(--teal);
+        font-size: 14px;
+        font-weight: 560;
+      }
+      .link:hover,
+      footer a:hover {
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+      p .link {
+        font-size: inherit;
+      }
       header,
-      nav,
-      .brand,
-      .cta,
-      .inline,
-      .pair,
+      footer,
       .bar,
-      footer {
+      .pair,
+      .resources,
+      .actions,
+      .tools,
+      .inline {
         display: flex;
         align-items: center;
+        gap: 16px;
       }
       header,
       footer,
       .bar,
       .pair {
         justify-content: space-between;
-        gap: 14px;
       }
       header {
-        min-height: 62px;
+        min-height: clamp(76px, 10vh, 100px);
       }
-      .brand {
-        font: 750 19px/1.2 var(--font-sans, system-ui);
-        letter-spacing: -0.65px;
-        gap: 9px;
-        white-space: nowrap;
-      }
-      .brand svg {
-        width: 34px;
-      }
-      nav {
-        gap: clamp(18px, 3vw, 34px);
-        font-size: 13px;
-        font-weight: 550;
-      }
-      .inline {
-        gap: 6px;
-      }
-      .hero {
-        isolation: isolate;
-        position: relative;
-        overflow: hidden;
-        border-radius: var(--r);
-        color: #fff;
-        background: var(--sea);
-        padding: clamp(32px, 5%, 64px);
-        padding-bottom: 66px;
-        min-height: 365px;
-        display: flex;
-        align-items: center;
-      }
-      .landscape,
-      .hero:after {
-        width: 100%;
-        height: 100%;
-        position: absolute;
-        inset: 0;
-        z-index: -2;
-      }
-      .hero:after {
-        content: "";
-        z-index: -1;
-        background:
-          linear-gradient(
-            90deg,
-            #061d32fa 0%,
-            #07223ceb 22%,
-            #08274091 44%,
-            transparent 68%
-          ),
-          linear-gradient(transparent 73%, #071f35c4);
-      }
-      .hero h1 {
-        font-size: clamp(39px, 5.65vw, 68px);
-        line-height: 1.21;
-        letter-spacing: -0.05em;
-        margin: 0 0 18px;
-        font-weight: 770;
-      }
-      .hero p {
-        font-size: clamp(14px, 1.55vw, 17px);
-        line-height: 1.8;
-        color: #e4f1f9;
-        margin: 0 0 24px;
-        max-width: 22em;
-        text-wrap: pretty;
-      }
-      .cta {
-        display: inline-flex;
-        gap: 18px;
-        background: var(--foam);
-        color: #052c34;
-        padding: 10px 18px;
-        border-radius: 7px;
-        font-weight: 650;
-        font-size: 14px;
-      }
-      .cta:hover {
-        background: #b0f9ea;
-        color: #08233b;
-      }
-      .overlay {
-        position: absolute;
-        bottom: 19px;
-        left: 5%;
-        right: 5%;
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        color: #def3ff;
-        font-size: 12px;
-      }
-      .overlay i {
-        height: 7px;
-        width: 7px;
-        background: var(--foam);
-        border-radius: 50%;
-      }
-      .overlay span:last-child {
-        margin-left: auto;
-        font: 11px var(--mono);
-        letter-spacing: 0.03em;
-      }
-      section[id] {
-        margin-top: clamp(26px, 3.5vw, 48px);
-        scroll-margin-top: 18px;
-      }
-      h2,
-      h3,
-      p,
-      figure,
-      pre {
-        margin: 0;
-      }
-      h2 {
-        font-size: clamp(23px, 3vw, 32px);
-        letter-spacing: -0.035em;
-        line-height: 1.35;
-      }
-      h3 {
-        font-size: 17px;
-      }
-      p,
-      .sub {
-        color: var(--sub);
-      }
-      p {
-        font-size: 14px;
-        line-height: 1.8;
-      }
-      .link,
-      summary {
-        color: var(--teal);
-        font-size: 13px;
-        font-weight: 600;
-      }
-      .link:hover {
-        text-decoration: underline;
-      }
-      .intro {
-        margin: 8px 0 12px;
-      }
-      code,
-      pre {
-        font: 13px/1.65 var(--mono);
-      }
-      .switches {
-        display: flex;
-        gap: clamp(14px, 3vw, 35px);
-        border-bottom: 1px solid var(--line);
-      }
-      .switches button {
-        font-size: 14px;
-        font-weight: 600;
-        padding: 10px 0;
-        border-bottom: 3px solid transparent;
-        color: var(--sub);
-        margin-bottom: -1px;
-      }
-      .switches button[aria-pressed="true"],
-      .switches button:hover {
-        color: var(--teal);
-        border-color: currentColor;
-      }
-      #startup-mode {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px 14px;
-        margin-top: 14px;
-        font-size: 13px;
-      }
-      #fastsend {
-        margin-left: 6px;
-        padding: 6px;
-        font: inherit;
-        color: inherit;
-        background: Canvas;
-        border: 1px solid var(--line);
-        border-radius: 7px;
-      }
-      .address {
-        display: flex;
-        gap: 10px;
-        align-items: center;
-        padding: 14px 16px;
-        border-radius: var(--r);
-        background: var(--surface);
-        margin: 17px 0 10px;
-      }
-      .address code {
-        flex: 1;
-        overflow-wrap: anywhere;
-      }
-      .copy {
-        font-size: 12px;
-        min-width: 62px;
+      header a,
+      footer a,
+      .switcher a,
+      .actions a {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 6px;
-        font-weight: 600;
-        color: var(--teal);
-        min-height: 32px;
+        gap: 9px;
       }
-      .copy:before {
+      .brand {
+        font-weight: 730;
+        font-size: 21px;
+        letter-spacing: -0.8px;
+        line-height: 1.15;
+        white-space: nowrap;
+      }
+      .brand svg {
+        width: 36px;
+      }
+      .resources {
+        gap: clamp(18px, 2.4vw, 34px);
+        font-size: 14px;
+        font-weight: 530;
+      }
+      .resources a {
+        min-height: 40px;
+        white-space: nowrap;
+      }
+      footer {
+        margin-top: auto;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 30px 0;
+      }
+      footer a {
+        min-height: 28px;
+      }
+      footer span a {
+        margin-left: 18px;
+      }
+      footer .icon {
+        width: 16px;
+        height: 16px;
+      }
+
+      /* A single stage with a consistent place for the demo and navigation. */
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: center;
+        flex: 1;
+        padding: clamp(28px, 5vh, 72px) 0 clamp(36px, 7vh, 96px);
+      }
+      .view,
+      .ingest,
+      .ops {
+        scroll-margin-top: 100svh;
+      }
+      .view {
+        display: grid;
+        grid-template-columns: minmax(0, 40fr) minmax(0, 60fr);
+        column-gap: clamp(38px, 5vw, 84px);
+        align-items: center;
+      }
+      .panels {
+        grid-template-rows: auto minmax(215px, auto);
+      }
+      .panels .lead {
+        align-self: end;
+      }
+      .panels .op-text {
+        align-self: start;
+      }
+      .panels .ops {
+        display: contents;
+      }
+      .panels .console {
+        grid-area: 1/2/3/3;
+      }
+      .pitch p {
+        font-size: clamp(15px, 1.23vw, 18px);
+        line-height: 1.85;
+        margin-top: 25px;
+      }
+      .actions {
+        gap: 14px;
+        margin-top: 36px;
+        flex-wrap: wrap;
+      }
+      .actions a {
+        border-radius: 10px;
+        font-size: 15px;
+        font-weight: 600;
+        min-height: 50px;
+        padding: 0 21px;
+      }
+      .primary {
+        color: white;
+        background: #00786e;
+      }
+      .primary:hover {
+        color: white;
+        background: #00655d;
+      }
+      .secondary {
+        border: 1px solid var(--line);
+      }
+      .secondary:hover {
+        border-color: var(--teal);
+      }
+      #watch small {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        font-weight: 500;
+      }
+      .switcher {
+        display: grid;
+        grid-template-columns: repeat(6, 1fr);
+        border-top: 1px solid var(--line);
+      }
+      .switcher a {
+        position: relative;
+        font-size: 15px;
+        letter-spacing: 0.01em;
+        font-weight: 550;
+        gap: 11px;
+        min-height: 82px;
+        color: var(--body);
+      }
+      .switcher .icon {
+        width: 22px;
+        height: 22px;
+      }
+      .switcher a::before {
         content: "";
+        position: absolute;
+        inset: -2px 0 auto;
+        border-radius: 2px;
+        height: 3px;
+      }
+      .switcher a[aria-current],
+      .switcher a:hover {
+        color: var(--teal);
+      }
+      .switcher a[aria-current]::before {
+        background: currentColor;
+      }
+      .switcher a[aria-current] {
+        font-weight: 650;
+      }
+
+      /* Simulated video monitor */
+      #monitor,
+      .player,
+      .panorama {
+        width: 100%;
+        aspect-ratio: 1.6;
+      }
+      .player,
+      .panorama,
+      .console {
+        background: var(--sea);
+        border-radius: var(--radius);
+        overflow: hidden;
+        box-shadow: 0 24px 48px -34px #05335066;
+      }
+      .player {
+        position: relative;
+        color: white;
+        isolation: isolate;
+      }
+      .landscape,
+      .wall svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .player .wall {
+        height: 100%;
+      }
+      .wall {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr 1fr;
+        gap: 3px;
+        background: #10283c;
+      }
+      .wall svg {
+        min-width: 0;
+        min-height: 0;
+      }
+      .wall svg:nth-child(2) {
+        filter: hue-rotate(24deg);
+      }
+      .wall svg:nth-child(3) {
+        filter: saturate(0.45) brightness(0.78);
+      }
+      .wall svg:nth-child(4) {
+        filter: saturate(0.7);
+      }
+      .broadcast,
+      .player figcaption {
+        display: flex;
+        align-items: center;
+        position: absolute;
+        left: 0;
+        right: 0;
+      }
+      .broadcast {
+        top: 0;
+        justify-content: space-between;
+        padding: 20px 24px 50px;
+        font-size: 13px;
+        font-weight: 550;
+        background: linear-gradient(#0c273b75, transparent);
+      }
+      #signal,
+      .stream {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #signal {
+        padding: 4px 11px;
+        background: #09243980;
+        border-radius: 7px;
+        font-size: 12px;
+      }
+      #signal::before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        background: var(--foam);
+        border-radius: 50%;
+      }
+      .paused #signal::before {
+        background: #fff;
+      }
+      .player figcaption {
+        bottom: 0;
+        padding: 50px 14px 12px;
+        background: linear-gradient(transparent, #051b2cce);
+        font-size: 14px;
+      }
+      .player button {
+        width: 44px;
+        height: 44px;
+        display: grid;
+        place-items: center;
+        border-radius: 9px;
+      }
+      .player button:hover {
+        background: #ffffff26;
+        color: white;
+      }
+      .player button:focus-visible {
+        outline-color: white;
+        outline-offset: -2px;
+      }
+      .player .icon {
+        width: 20px;
+        height: 20px;
+      }
+      .player .stream .icon {
+        width: 17px;
+        height: 17px;
+      }
+      .player .format {
+        margin-left: auto;
+        margin-right: 7px;
+        font-size: 13px;
+      }
+      .camera-name {
+        font-weight: 560;
+        margin-left: 4px;
+      }
+      .player button .icon:last-child,
+      .paused #play .icon:first-child,
+      #split[aria-pressed="true"] .icon:first-child,
+      #theater #expand .icon:first-child {
+        display: none;
+      }
+      .paused #play .icon:last-child,
+      #split[aria-pressed="true"] .icon:last-child,
+      #theater #expand .icon:last-child {
+        display: block;
+      }
+      #theater {
+        width: min(94%, 1440px, 144svh);
+        max-height: none;
+        padding: 0;
+        background: transparent;
+        overflow: visible;
+      }
+      #theater::backdrop,
+      #video::backdrop {
+        background: #04131ee8;
+      }
+      #video {
+        width: min(1120px, 94%, calc((100svh - 96px) * 16 / 9));
+        max-height: 96svh;
+        padding: 0;
+      }
+      #video .bar {
+        padding: 12px 16px;
+        gap: 12px;
+      }
+      #video h2 {
+        font-size: clamp(16px, 2vw, 19px);
+        margin-right: auto;
+      }
+      #video video {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: var(--sea);
+      }
+      .ferry {
+        animation: crossing 80s linear -41s infinite;
+      }
+      .traffic {
+        animation: drive 8s linear infinite;
+      }
+      .ferry,
+      .traffic {
+        animation-play-state: var(--play-state, paused);
+      }
+      .player:not(.paused) {
+        --play-state: running;
+      }
+      @keyframes crossing {
+        from {
+          transform: translateX(-410px);
+        }
+        to {
+          transform: translateX(438px);
+        }
+      }
+      @keyframes drive {
+        to {
+          stroke-dashoffset: -172;
+        }
+      }
+
+      /* Per-feature controls */
+      .lead p,
+      .op-text p {
+        margin-top: 14px;
+      }
+      .op-text h2 + p,
+      .lead h2 + p {
+        margin-top: 20px;
+      }
+      .op-text > .link {
         display: inline-block;
+        margin-top: 16px;
+      }
+      .lead .tools {
+        margin-top: 18px;
+      }
+      #gop-cache .op-text code {
+        white-space: nowrap;
+      }
+      .tools,
+      .inline {
+        gap: 10px 22px;
+        margin-top: 24px;
+        flex-wrap: wrap;
+      }
+      .choice,
+      .switches {
+        display: flex;
+        align-items: center;
+        gap: clamp(12px, 1.8vw, 26px);
+        border-bottom: 1px solid var(--line);
+      }
+      .choice {
+        margin: 22px 0;
+      }
+      #ops .choice {
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .choice button,
+      .switches button {
+        font-weight: 560;
+        font-size: 14px;
+        padding: 10px 0;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      .choice button {
+        color: var(--body);
+      }
+      .choice button[aria-pressed="true"],
+      .choice button:hover {
+        color: var(--teal);
+        border-color: currentColor;
+      }
+      #rtmp {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 10px 18px;
+      }
+      #rtmp dt {
+        color: var(--body);
+      }
+      .ingest p:first-child {
+        margin-top: 0;
+      }
+      .ingest pre {
+        margin: 12px 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .ingest p + .link {
+        margin-top: 12px;
+      }
+      .ingest .link {
+        white-space: nowrap;
+      }
+      .console {
+        padding: clamp(26px, 3.05vw, 44px);
+        font-size: 14px;
+        color: #f4fbff;
+        --line: #2e4e61;
+        --muted: #afcbd7;
+        --teal: var(--foam);
+        --ink: #f4fbff;
+        --body: #bfd6e2;
+      }
+      .console b {
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .console small {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .console .bar {
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .console > .bar:first-child {
+        padding-bottom: 20px;
+        border-bottom: 1px solid var(--line);
+      }
+      .console > .bar .inline {
+        margin: 0;
+        gap: 10px;
+      }
+      .console pre {
+        padding: 20px 0 0;
+        background: none;
+        color: inherit;
+        border-radius: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .console > pre + small {
+        display: block;
+        margin-top: 16px;
+      }
+      .console p {
+        font-size: 13px;
+      }
+      .console table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+      }
+      .console .bar + table {
+        margin-top: 10px;
+      }
+      .console th {
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .console :is(td, th) {
+        padding: 13px 0;
+        border-bottom: 1px solid var(--line);
+        font-variant-numeric: tabular-nums;
+      }
+      .console :is(td, th):last-child {
+        text-align: right;
+      }
+      .copy {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 32px;
+        min-width: 60px;
+        font-size: 13px;
+        font-weight: 550;
+        color: var(--teal);
+      }
+      .copy::before {
+        content: "";
         width: 9px;
         height: 11px;
         border: 1.5px solid;
         border-radius: 2px;
         box-shadow:
-          -3px -3px 0 -1px var(--surface),
+          -3px -3px 0 -1px var(--sea),
           -4px -4px 0 -1px currentColor;
       }
-      #tip {
-        min-height: 2em;
+      .copy:hover {
+        color: var(--ink);
       }
-      details {
-        border-top: 1px solid var(--line);
-        margin-top: 6px;
+      .output {
+        --pad: clamp(22px, 2.5vw, 36px);
+        padding: 0 var(--pad) var(--pad);
       }
-      summary {
-        cursor: pointer;
-        padding: 13px 0;
+      .feed {
+        margin: 0 calc(-1 * var(--pad)) 10px;
+        position: relative;
       }
-      details p {
-        margin-bottom: 11px;
-      }
-      pre {
-        overflow: auto;
-        padding: 16px;
-        background: var(--surface);
-        border-radius: var(--r);
-        white-space: pre;
-        tab-size: 2;
-      }
-      .ops {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        align-items: center;
-        gap: clamp(20px, 5%, 68px);
-        margin-top: 20px;
-      }
-      .op-text p {
-        margin: 10px 0;
-      }
-      .console {
-        padding: 20px;
-        background: var(--sea);
-        color: #eaf7ff;
-        border-radius: var(--r);
-        font-size: 12px;
-      }
-      .console .bar {
-        font-size: 13px;
-      }
-      .console small {
-        color: #acceda;
-      }
-      .console strong {
-        font: 600 24px var(--mono);
-        display: block;
-        margin-top: 4px;
-        letter-spacing: -1px;
-      }
-      .console svg {
+      .feed svg {
         display: block;
         width: 100%;
-        margin: 12px 0 16px;
+        height: clamp(112px, 12vw, 165px);
       }
-      .console .pair {
-        justify-content: space-between;
+      .feed .bar {
+        position: absolute;
+        inset: auto 0 0;
+        background: linear-gradient(transparent, #0c263df2);
+        padding: 40px var(--pad) 14px;
       }
-      .console .pair div {
-        display: grid;
-        gap: 3px;
+      .feed span {
+        font-size: 13px;
       }
-      .console b {
-        font-size: 14px;
+      .switches button {
+        color: var(--body);
       }
-      .console .pair div:last-child {
-        text-align: right;
-      }
-      .more {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 5%;
-      }
-      .more article {
-        padding-top: 22px;
-        border-top: 1px solid var(--line);
-      }
-      .more p {
-        margin: 8px 0;
-      }
-      #start {
-        padding-top: 20px;
-        border-top: 1px solid var(--line);
-      }
-      #start pre {
-        margin: 14px 0;
-      }
-      footer {
-        margin: 20px auto 0;
-        border-top: 1px solid var(--line);
-        padding: 14px 0;
-        color: var(--sub);
-        font-size: 12px;
-        flex-wrap: wrap;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          color-scheme: dark;
-          --surface: color-mix(in srgb, var(--teal) 9%, transparent);
-          --ink: var(--foreground, #e4f4fd);
-          --sub: color-mix(in srgb, var(--ink) 76%, transparent);
-          --line: var(--border, #36505f);
-        }
-      }
-      @media (max-width: 900px) {
-        nav a[href="#gop-cache"] {
-          display: none;
-        }
-        .hero {
-          padding-left: 5%;
-          min-height: 338px;
-        }
-        .hero p {
-          max-width: 20em;
-        }
-        .hero h1 {
-          font-size: clamp(34px, 5.9vw, 48px);
-        }
-      }
-      @media (max-width: 640px) {
-        nav a:not(.inline) {
-          display: none;
-        }
-        header {
-          min-height: 60px;
-        }
-        .brand {
-          font-size: 17px;
-        }
-        .brand svg {
-          width: 29px;
-        }
-        .hero {
-          padding: 30px 20px 195px;
-        }
-        .hero:after {
-          background: linear-gradient(
-            #071f37 5%,
-            #071f37 34%,
-            #092c4166 54%,
-            transparent 72%,
-            #08253a66 90%,
-            #061b30dd
-          );
-        }
-        .landscape {
-          height: 66%;
-          top: auto;
-          bottom: 0;
-        }
-        .hero h1 {
-          font-size: clamp(31px, 8.6vw, 43px);
-          margin-bottom: 12px;
-        }
-        .hero p {
-          max-width: 24em;
-          font-size: 13px;
-          margin-bottom: 14px;
-        }
-        .overlay {
-          font-size: 10px;
-          bottom: 12px;
-        }
-        .overlay span:last-child {
-          font-size: 9px;
-        }
-        .cta {
-          font-size: 13px;
-          padding: 8px 14px;
-        }
-        .ops,
-        .more {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 18px;
-        }
-        .switches {
-          justify-content: space-between;
-          gap: 4px;
-          flex-wrap: wrap;
-        }
-        .switches button {
-          font-size: clamp(11px, 3.3vw, 14px);
-        }
-        .address {
-          padding: 12px;
-        }
-        .address code {
-          font-size: 11.5px;
-          word-break: normal;
-        }
-        .address {
-          gap: 5px;
-          padding: 9px;
-        }
-        .copy {
-          min-width: 51px;
-        }
-        pre {
-          font-size: 12px;
-        }
-        .bar {
-          flex-wrap: wrap;
-          gap: 5px;
-        }
-        .console {
-          padding: 16px;
-        }
-
-        #tip {
-          min-height: 0;
-        }
-        h2 {
-          font-size: 22px;
-        }
-      }
-
-      [hidden] {
-        display: none !important;
-      }
-      .explore {
-        color: #fff;
-        font-size: 14px;
-        font-weight: 600;
-        margin-left: 20px;
-      }
-      .explore:hover {
+      .switches button:hover,
+      .switches button[aria-pressed="true"] {
         color: var(--foam);
+        border-color: currentColor;
       }
-      .choice {
-        display: inline-flex;
-        padding: 4px;
-        gap: 4px;
-        flex-wrap: wrap;
-        border-radius: 10px;
-        background: var(--surface);
-      }
-      .choice button {
-        padding: 7px 15px;
-        font-weight: 600;
-        font-size: 14px;
-        border-radius: 7px;
-      }
-      .choice button[aria-pressed="true"] {
-        background: var(--teal);
-        color: light-dark(#fff, #0c2830);
-      }
-      .ingest {
-        margin: 14px 0 12px;
-      }
-      .ingest pre {
-        margin: 10px 0;
-      }
-      .flow {
+      #startup-mode,
+      #hls-mode {
         display: flex;
         align-items: center;
-        gap: 12px;
-        color: var(--teal);
+        min-height: 32px;
+        flex-wrap: wrap;
+        gap: 6px 18px;
+        margin-top: 17px;
         font-size: 13px;
-        margin: 10px 0 4px;
+        color: var(--body);
       }
-      .flow span:first-child {
-        font-size: 18px;
+      #startup-mode .link {
+        font-size: 13px;
       }
-      .flow code {
-        font-weight: 600;
+      select {
+        background: var(--sea);
+        color: #fff;
+        border: 1px solid #507083;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: inherit;
+        margin-left: 6px;
       }
-      .flow span:last-child {
-        color: var(--sub);
-        font-size: 12px;
+      .address {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+        justify-content: space-between;
+        margin: 17px 0 12px;
+        padding: 12px 14px;
+        border-radius: 9px;
+        background: #071e2e;
       }
-      .more .inline {
-        gap: 20px;
+      .address code {
+        overflow-wrap: anywhere;
       }
-      #gop-cache,
-      #gb28181-api,
-      #ops {
-        border-top: 1px solid var(--line);
-        padding-top: 20px;
+      .address .copy {
+        --sea: #071e2e;
+      }
+      #tip {
+        min-height: 3.5em;
       }
       .latency :is(th, td):nth-child(2) {
         width: 50%;
@@ -592,76 +792,54 @@
         content: "";
         float: left;
         width: calc((100% - 6em) * var(--ms) / 1017.7);
-        height: 8px;
-        margin-top: 6px;
+        height: 9px;
+        margin-top: 0.55em;
         background: var(--foam);
         border-radius: 2px;
       }
       .latency tr:first-child td::before {
-        background: #acceda;
+        background: #abcdd9;
       }
       .latency p {
-        font-size: 12px;
-        margin-top: 12px;
-        color: #acceda;
-      }
-      #gop-cache details {
-        margin-top: 18px;
-      }
-      #gop-cache p code {
-        white-space: nowrap;
-      }
-      #gop-cache pre {
-        margin-bottom: 12px;
-      }
-      #gb28181-api .ops {
-        grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
-      }
-      #gb28181-api .console {
-        min-height: 224px;
-      }
-      #gb28181-api .copy {
-        color: var(--foam);
-      }
-      #gb28181-api .link {
-        white-space: nowrap;
-      }
-      #gb28181-api pre {
-        padding-bottom: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
+        color: var(--muted);
+        margin-top: 20px;
       }
       .gb-result {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px 26px;
-        margin: 14px 0;
+        gap: 14px 36px;
+        margin: 13px 0;
       }
       .gb-result dt {
-        font-size: 12px;
-        color: var(--sub);
+        font-size: 13px;
+        color: var(--body);
       }
       .gb-result dd {
-        font: 600 19px/1.6 var(--mono);
+        font-weight: 600;
+        font-size: 19px;
         color: var(--teal);
-        margin: 0;
       }
-      #gb28181-api details {
-        margin-top: 18px;
+      #gb28181-api .console pre {
+        min-height: 200px;
       }
-      #gb28181-api p code {
-        overflow-wrap: anywhere;
+      #stats .console svg {
+        display: block;
+        margin: 16px 0;
+        width: 100%;
       }
-      #ops .choice {
-        margin-top: 16px;
+      #stats .console strong {
+        font-size: 32px;
+        letter-spacing: -1px;
+      }
+      .console .pair div {
+        display: grid;
+      }
+      .console .pair div:last-child {
+        text-align: right;
       }
       .receivers svg {
-        width: 20px;
-        margin: 0;
+        width: 22px;
         color: var(--foam);
-      }
-      .receivers table {
-        table-layout: fixed;
       }
       .receivers .state {
         color: var(--foam);
@@ -675,51 +853,29 @@
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        margin: 0 6px 2px 0;
+        margin-right: 6px;
+        vertical-align: 2px;
         background: currentColor;
       }
       .receivers figcaption {
-        margin-top: 16px;
-        color: #acceda;
-        flex-wrap: nowrap;
-        min-height: 3.4em;
+        margin-top: 18px;
+        color: var(--body);
       }
       .receivers button {
-        flex: none;
         background: var(--foam);
         color: var(--sea);
         font-weight: 600;
+        padding: 8px 13px;
         border-radius: 7px;
-        padding: 7px 12px;
       }
       .receivers button:hover {
         background: white;
       }
-      .console table {
-        margin-top: 12px;
-        width: 100%;
-        border-collapse: collapse;
-        text-align: left;
-      }
-      .console th {
-        color: #acceda;
-        font-weight: 500;
-      }
-      .console :is(td, th) {
-        padding: 8px 0;
-        border-bottom: 1px solid #28506a;
-        font-variant-numeric: tabular-nums;
-      }
-      .console :is(td, th):last-child {
-        text-align: right;
-      }
-      .console pre {
-        padding: 12px 0;
-        background: none;
-        color: inherit;
-      }
-      .console pre code {
-        font-size: 12px;
+      #preview .wall {
+        margin-top: 18px;
+        aspect-ratio: 16/9;
+        border-radius: 8px;
+        overflow: hidden;
       }
       .console del,
       .console ins {
@@ -735,144 +891,585 @@
         color: #8ef4dc;
         background: #13494a;
       }
-      .wall {
+      #start .console pre {
+        max-height: min(50svh, 430px);
+        overflow: auto;
+      }
+      #start .console pre,
+      #start .console code {
+        font-size: 12px;
+        line-height: 1.58;
+      }
+      dialog {
+        border: 0;
+        background: var(--paper);
+        color: var(--ink);
+        padding: clamp(20px, 4vw, 42px);
+        border-radius: var(--radius);
+        width: min(590px, calc(100% - 28px));
+        max-height: 85svh;
+        overscroll-behavior: contain;
+      }
+      dialog::backdrop {
+        background: #061d30a1;
+      }
+      dialog h2 {
+        font-size: clamp(20px, 3vw, 26px);
+      }
+      dialog form button {
         display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 4px;
-        margin-top: 12px;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        background: var(--tint);
+        color: var(--ink);
       }
-      .wall svg {
-        margin: 0;
+      dialog .copy {
+        --sea: var(--paper);
       }
-      .wall svg:nth-child(2) {
-        filter: hue-rotate(24deg);
+      dialog p,
+      dialog pre,
+      dialog .bar + .bar {
+        margin-top: 16px;
       }
-      .wall svg:nth-child(3) {
-        filter: saturate(0.45) brightness(0.78);
+      dialog pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
-      .wall svg:nth-child(4) {
-        filter: saturate(0.7);
+      dialog .bar p {
+        margin-top: 0;
       }
-      @media (max-width: 760px) {
-        nav a[href="#integrate"] {
-          display: none;
-        }
-        #gb28181-api .ops {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 8px;
-        }
-        #gb28181-dashboard {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        #gb28181-api .console {
-          min-height: 0;
-        }
-        .choice {
-          display: flex;
-          gap: 2px;
-        }
-        .choice button {
-          flex: 1 0 auto;
-          font-size: clamp(12px, 3.2vw, 14px);
-          padding: 8px 4px;
-        }
-        nav {
-          gap: 14px;
-        }
-        .explore {
-          font-size: 13px;
-          margin-left: 14px;
-        }
+      dialog p + .bar {
+        margin-top: 16px;
       }
-      @media (max-width: 340px) {
-        #ops .choice button {
-          padding-inline: 2px;
-        }
-      }
-      @media (max-width: 1152px) {
-        header,
-        main,
-        footer {
-          width: calc(100% - 32px);
-        }
+      html:has(dialog[open]) {
+        overflow: hidden;
       }
 
-      .credit {
-        display: flex;
-        align-items: baseline;
-        flex-wrap: wrap;
-        gap: 4px 12px;
-        margin-top: 14px;
-        font-size: 13px;
+      /* Narrow windows keep the navigation in reach, with one feature open at a time. */
+      @media (max-width: 1060px) {
+        :root {
+          --gutter: 4vw;
+        }
+        .view {
+          column-gap: 36px;
+          grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+        }
+        .pitch p {
+          font-size: 15px;
+        }
+        .actions a {
+          padding-inline: 16px;
+          font-size: 14px;
+        }
+        .choice {
+          gap: 14px;
+        }
+        .console {
+          font-size: 13px;
+        }
+        .switcher a {
+          font-size: 14px;
+          gap: 8px;
+          min-height: 74px;
+        }
       }
-      .credit svg {
-        vertical-align: -3px;
-        margin-right: 5px;
+      @media (max-width: 850px) {
+        :root {
+          --radius: 16px;
+        }
+        header {
+          min-height: 72px;
+        }
+        .brand {
+          font-size: 19px;
+        }
+        .brand svg {
+          width: 31px;
+        }
+        .resources {
+          font-size: 13px;
+        }
+        .switcher a {
+          flex-direction: column;
+          gap: 6px;
+          min-height: 86px;
+          font-size: 13px;
+        }
+        .switcher .icon {
+          width: 21px;
+          height: 21px;
+        }
+        .view {
+          column-gap: 28px;
+        }
+        .pitch p {
+          margin-top: 18px;
+        }
+        .actions {
+          gap: 9px;
+          margin-top: 25px;
+        }
+        .actions a {
+          padding-inline: 13px;
+          font-size: 13px;
+          min-height: 43px;
+          gap: 6px;
+        }
+        .view:not(#top) {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr);
+        }
+        .choice,
+        .switches {
+          gap: 12px;
+        }
+        .choice button,
+        .switches button {
+          font-size: 13px;
+        }
+        .console {
+          font-size: 12px;
+          padding: 22px;
+        }
+        .console small {
+          font-size: 12px;
+        }
+        .console b {
+          font-size: 14px;
+        }
+        .console.output {
+          padding-top: 0;
+        }
+        .console :is(td, th) {
+          padding-block: 11px;
+        }
+        .op-text,
+        .lead {
+          font-size: 14px;
+        }
+        .tools {
+          gap: 8px 16px;
+          margin-top: 18px;
+        }
+        .choice {
+          margin-block: 14px;
+        }
+        .broadcast {
+          padding: 14px 16px 30px;
+        }
+        .player figcaption {
+          padding: 32px 6px 6px;
+        }
       }
-      .credit a {
-        white-space: nowrap;
+      @media (min-width: 721px) and (max-height: 850px) {
+        header {
+          min-height: 70px;
+        }
+        footer {
+          padding-block: 14px;
+        }
+        .switcher a {
+          min-height: 68px;
+        }
+        main {
+          padding: 16px 0 26px;
+        }
+        .console:not(.output) {
+          padding-block: 24px;
+        }
+        .console > .bar:first-child {
+          padding-bottom: 14px;
+        }
       }
-      #thanks {
-        border-top: 1px solid var(--line);
-        padding-top: 20px;
+      @media (min-width: 721px) and (max-width: 1024px) and (min-height: 960px) and (orientation: portrait) {
+        #top {
+          display: block;
+        }
+        .pitch {
+          display: grid;
+          grid-template-columns: 0.9fr 1.1fr;
+          column-gap: 28px;
+        }
+        h1 {
+          grid-row: 1 / 3;
+          font-size: 7vw;
+          align-self: center;
+        }
+        .pitch p {
+          margin: 0;
+          align-self: end;
+        }
+        .actions {
+          margin-top: 20px;
+          align-self: start;
+        }
+        #monitor {
+          margin-top: 40px;
+        }
+        #monitor,
+        #monitor .player {
+          aspect-ratio: 1.9;
+        }
       }
-      #thanks h2 {
-        font-size: 21px;
+      @media (max-width: 720px) {
+        :root {
+          --gutter: clamp(18px, 5vw, 32px);
+          scroll-padding-bottom: 80px;
+        }
+        body {
+          max-width: 560px;
+        }
+        header {
+          min-height: 68px;
+          gap: 8px;
+        }
+        .resources {
+          gap: 14px;
+        }
+        .resources .icon {
+          width: 20px;
+          height: 20px;
+        }
+        .resources span {
+          position: absolute;
+          clip-path: inset(50%);
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+        }
+        main {
+          padding: 24px 0 32px;
+        }
+        .view,
+        .view:not(#top) {
+          display: block;
+        }
+        .view:not(#top) {
+          align-self: start;
+        }
+        .view > .console,
+        .ops .console,
+        .panorama {
+          margin-top: 24px;
+        }
+        #monitor {
+          margin-top: 34px;
+        }
+        .pitch p {
+          font-size: 15px;
+          max-width: 25em;
+          line-height: 1.7;
+        }
+        h1 {
+          font-size: clamp(42px, 10.8vw, 54px);
+        }
+        h2 {
+          font-size: 29px;
+        }
+        h3 {
+          font-size: 17px;
+        }
+        .actions {
+          gap: 12px;
+        }
+        .actions a {
+          min-height: 44px;
+          padding-inline: 17px;
+          font-size: 14px;
+          gap: 8px;
+        }
+        .switcher {
+          order: 1;
+          position: sticky;
+          bottom: 0;
+          z-index: 2;
+          margin-inline: calc(-1 * var(--gutter));
+          padding-inline: 12px;
+          background: var(--paper);
+        }
+        .switcher a {
+          min-height: 70px;
+          font-size: 12px;
+          gap: 5px;
+          letter-spacing: 0;
+        }
+        .switcher a[aria-current]::before {
+          inset-inline: 4px;
+        }
+        .switcher .icon {
+          width: 20px;
+          height: 20px;
+        }
+        footer {
+          font-size: 11px;
+          gap: 8px;
+          flex-wrap: wrap;
+          padding: 15px 0 20px;
+        }
+        footer span a {
+          margin-left: 8px;
+        }
+        footer a {
+          gap: 5px;
+        }
+        .choice,
+        .switches {
+          justify-content: space-between;
+          gap: 6px;
+        }
+        .choice button,
+        .switches button {
+          font-size: 14px;
+        }
+        .console pre code,
+        code,
+        pre {
+          font-size: 12px;
+        }
+        .lead p,
+        .op-text p,
+        .op-text h2 + p,
+        .lead h2 + p {
+          margin-top: 12px;
+        }
+        .console.output {
+          --pad: 20px;
+          padding: 0 var(--pad) var(--pad);
+        }
+        .console > .bar:first-child {
+          padding-bottom: 14px;
+        }
+        .broadcast {
+          font-size: 11px;
+        }
+        #signal {
+          font-size: 11px;
+          padding: 3px 9px;
+        }
+        .player figcaption,
+        .player .format {
+          font-size: 12px;
+        }
+        .player .icon {
+          width: 18px;
+          height: 18px;
+        }
+        .camera-name {
+          margin-left: 0;
+        }
+        #gb28181-api .console pre {
+          min-height: 0;
+        }
+        #quick-link {
+          font-size: 12px;
+        }
       }
-      #thanks p {
-        margin: 12px 0;
-        max-width: 56em;
+      @media (max-width: 390px) {
+        :root {
+          --radius: 14px;
+        }
+        .brand {
+          font-size: 17px;
+          gap: 6px;
+        }
+        .brand svg {
+          width: 28px;
+        }
+        .resources {
+          gap: 12px;
+        }
+        .switcher {
+          padding-inline: 5px;
+        }
+        .switcher a {
+          font-size: 11px;
+        }
+        .console {
+          padding: 16px;
+        }
+        .console.output {
+          --pad: 16px;
+        }
+        .choice button,
+        .switches button {
+          font-size: 12px;
+        }
+        .actions a {
+          font-size: 13px;
+          padding-inline: 14px;
+        }
+        .pitch p {
+          font-size: 14px;
+        }
+        .console .bar {
+          gap: 6px;
+        }
+        .tools {
+          gap: 6px 11px;
+        }
+        .console .pair {
+          gap: 8px;
+        }
+        #sessions .console small {
+          font-size: 11px;
+        }
+        #sessions .console table {
+          font-size: 11px;
+        }
+        .player button {
+          width: 39px;
+          height: 39px;
+        }
       }
-      #thanks .inline {
-        gap: 22px;
-        flex-wrap: wrap;
+      @media (max-width: 360px) {
+        .resources {
+          gap: 8px;
+        }
+        .brand {
+          font-size: 16px;
+          gap: 4px;
+        }
+        .brand svg {
+          width: 23px;
+        }
+        footer {
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 720px) and (max-height: 740px) {
+        header {
+          min-height: 58px;
+        }
+        main {
+          padding-block: 14px 18px;
+        }
+        h1 {
+          font-size: 38px;
+        }
+        .pitch p {
+          margin-top: 12px;
+        }
+        .actions {
+          margin-top: 18px;
+        }
+        #monitor {
+          margin-top: 22px;
+        }
+        footer {
+          padding-block: 9px;
+        }
       }
     </style>
+    <noscript>
+      <style>
+        .switcher,
+        .actions,
+        .player button,
+        footer > a {
+          display: none;
+        }
+      </style>
+    </noscript>
   </head>
-  <body id="top">
-    <header>
-      <a class="brand" href="#top" aria-label="MediaMTX Fusion 首页"
-        ><svg viewBox="0 0 38 34" fill="none" aria-hidden="true">
-          <path d="M3 4L16 11.5V22.5L3 30Z" fill="#1496a6" />
-          <path d="M15 1L37 17L15 33V23L24 17L15 11Z" fill="currentColor" />
-          <path d="M3 4L24 17L15.5 23Z" fill="#28caae" /></svg
-        >MediaMTX Fusion</a
-      >
-      <nav>
-        <a href="#routes">接入与播放</a><a href="#gop-cache">快速起播</a
-        ><a href="#integrate">转推与监控</a
-        ><a href="#gb28181-api">国标收流 API</a><a href="#ops">中文控制台</a
-        ><a href="#start">快速开始</a
-        ><a class="inline" href="https://github.com/zkevindev/mediamtx-fusion"
-          >GitHub <span aria-hidden="true">↗</span></a
-        >
-      </nav>
-    </header>
-    <main>
-      <section class="hero">
-        <svg
-          id="bay"
-          class="landscape"
-          viewBox="0 0 1200 520"
-          preserveAspectRatio="xMaxYMid slice"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-        >
+  <body>
+    <svg
+      class="assets"
+      width="0"
+      height="0"
+      aria-hidden="true"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <symbol id="i-home" viewBox="0 0 24 24">
+          <path
+            d="m3.5 10 8.5-7 8.5 7v9a2 2 0 0 1-2 2H15v-7H9v7H5.5a2 2 0 0 1-2-2Z"
+          />
+        </symbol>
+        <symbol id="i-route" viewBox="0 0 24 24">
+          <rect x="2" y="9" width="6" height="6" rx="1.3" />
+          <rect x="16" y="3" width="6" height="6" rx="1.3" />
+          <rect x="16" y="15" width="6" height="6" rx="1.3" />
+          <path d="M8 12h4m4-6h-2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+        </symbol>
+        <symbol id="i-bolt" viewBox="0 0 24 24">
+          <path d="m13.8 2-11 12h8.3l-1.2 8 11.3-12h-8.8z" />
+        </symbol>
+        <symbol id="i-camera" viewBox="0 0 24 24">
+          <path
+            d="m2 10 2-7 17 5-5 6zM17 13l3 1 1.8-3.5L19 10M10 13l-3 6H3M3 16v6"
+          />
+        </symbol>
+        <symbol id="i-screen" viewBox="0 0 24 24">
+          <rect x="2" y="3.5" width="20" height="14" rx="2.5" />
+          <path d="M12 17.5v3.2m-4 .4h8" />
+        </symbol>
+        <symbol id="i-pulse" viewBox="0 0 24 24">
+          <path d="m2 13 4.5 0L10 4l4 16 3.5-10 2 3H22" />
+        </symbol>
+        <symbol id="i-terminal" viewBox="0 0 24 24">
+          <path d="m4 5 7 7-7 7m9-1h7" stroke-width="2.2" />
+        </symbol>
+        <symbol id="i-book" viewBox="0 0 24 24">
+          <path
+            d="M12 6c-3-2-6-2.5-10-1.5v14c3.6-.9 7-.5 10 1.5 3-2 6.4-2.4 10-1.5v-14C18 3.5 15 4 12 6Zm0 0v14"
+          />
+        </symbol>
+        <symbol id="i-git" viewBox="0 0 24 24">
+          <path
+            stroke="none"
+            fill="currentColor"
+            d="M12 .8a11.4 11.4 0 0 0-3.6 22.22c.56.1.77-.25.77-.54v-2.14c-3.13.67-3.79-1.33-3.79-1.33-.52-1.32-1.26-1.67-1.26-1.67-1.03-.7.08-.69.08-.69 1.13.08 1.73 1.16 1.73 1.16 1.02 1.73 2.65 1.23 3.3.95.1-.74.39-1.23.72-1.52-2.51-.28-5.15-1.26-5.15-5.62 0-1.25.45-2.26 1.17-3.05-.1-.28-.5-1.45.11-3.02 0 0 .95-.31 3.12 1.15a10.8 10.8 0 0 1 5.66 0c2.16-1.46 3.12-1.15 3.12-1.15.61 1.57.21 2.74.11 3.02.73.79 1.16 1.8 1.16 3.05 0 4.37-2.65 5.33-5.17 5.61.4.36.77 1.05.77 2.12v3.13c0 .3.2.65.78.54A11.4 11.4 0 0 0 12 .8Z"
+          />
+        </symbol>
+        <symbol id="i-heart" viewBox="0 0 24 24">
+          <path
+            d="M12 21 3.6 12.5A5.7 5.7 0 0 1 12 4.8a5.7 5.7 0 0 1 8.4 7.7Z"
+          />
+        </symbol>
+        <symbol id="i-signal" viewBox="0 0 24 24">
+          <path stroke-width="2.8" d="M4 19v-3m5 3v-7m5 7V8m5 11V4" />
+        </symbol>
+        <symbol id="i-pause" viewBox="0 0 24 24">
+          <path stroke-width="4" d="M7 5v14M17 5v14" />
+        </symbol>
+        <symbol id="i-play" viewBox="0 0 24 24">
+          <path d="M6 4v16l14-8Z" fill="currentColor" />
+        </symbol>
+        <symbol id="i-grid" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </symbol>
+        <symbol id="i-single" viewBox="0 0 24 24">
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+        </symbol>
+        <symbol id="i-expand" viewBox="0 0 24 24">
+          <path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6" stroke-width="2" />
+        </symbol>
+        <symbol id="i-shrink" viewBox="0 0 24 24">
+          <path d="M9 3v6H3m12-6v6h6M3 15h6v6m12-6h-6v6" stroke-width="2" />
+        </symbol>
+        <symbol id="i-x" viewBox="0 0 24 24">
+          <path d="M5 5l14 14M19 5 5 19" />
+        </symbol>
+        <symbol id="bay" viewBox="0 0 1200 520">
           <defs>
             <linearGradient id="sky" x2="0" y2="1">
-              <stop stop-color="#254b77" />
-              <stop offset=".33" stop-color="#79b5c6" />
-              <stop offset=".57" stop-color="#ffbd89" />
-              <stop offset=".73" stop-color="#f8876b" />
+              <stop stop-color="#275477" />
+              <stop offset=".33" stop-color="#82b8cc" />
+              <stop offset=".57" stop-color="#ffc48d" />
+              <stop offset=".73" stop-color="#fe8974" />
             </linearGradient>
             <radialGradient id="glow">
-              <stop stop-color="#ffedb2" />
+              <stop stop-color="#ffeda9" />
               <stop offset=".42" stop-color="#ffb171" stop-opacity=".62" />
               <stop offset="1" stop-color="#ff7769" stop-opacity="0" />
             </radialGradient>
             <linearGradient id="water" x2=".05" y2="1">
-              <stop stop-color="#db8e83" />
-              <stop offset=".24" stop-color="#6299a9" />
+              <stop stop-color="#e6957f" />
+              <stop offset=".24" stop-color="#5d99aa" />
               <stop offset="1" stop-color="#093954" />
             </linearGradient>
 
@@ -910,7 +1507,7 @@
               />
               <path
                 d="M-37 0L-24 -297M21 0L16 -297"
-                stroke="#cd604e"
+                stroke="#ef8754"
                 stroke-width="3"
               />
               <path d="M-43 2H-15V-10H-43ZM15 2H43V-10H15Z" />
@@ -968,348 +1565,356 @@
             fill="#12293d"
           />
           <path
+            class="traffic"
             d="M310 315L1240 240"
             stroke="#fdac6b"
             stroke-width="2"
             stroke-dasharray="9 12 2 15 4 1"
           />
           <use href="#tower" transform="translate(1031 379)" />
+          <g class="ferry">
+            <g transform="translate(843 398)">
+              <path d="M-35 0H39L34 6H-25Z" fill="#193148" />
+              <path d="M-23 -1V-7H-12V-13H5V-8H22V-1Z" fill="#ffe6c5" />
+              <path d="M-17 -4H19" stroke="#233955" stroke-width="3" />
+              <path d="M-5 -12v-9" stroke="#273c50" stroke-width="2" />
+              <path d="M-26 6l-80 2 85 -5" fill="#d7eff0" opacity=".8" />
+            </g>
+          </g>
           <path
             d="M0 471L448 385L551 389L637 426L673 441L709 442L787 494L812 520H0ZM955 520L1052 458L1080 455L1141 412L1174 406L1200 385V520Z"
-            fill="#0a263e"
+            fill="#0b283d"
           />
-          <g transform="translate(843 398)">
-            <path d="M-35 0H39L34 6H-25Z" fill="#193148" />
-            <path d="M-23 -1V-7H-12V-13H5V-8H22V-1Z" fill="#ffe6c5" />
-            <path d="M-17 -4H19" stroke="#233955" stroke-width="3" />
-            <path d="M-5 -12v-9" stroke="#273c50" stroke-width="2" />
-            <path d="M-26 6l-80 2 85 -5" fill="#d7eff0" opacity=".8" />
-          </g>
+
           <path
             d="M787 108q6 -1 10 5q3 -8 13 -9M817 96q5 0 8 4q3 -6 9 -6M866 138q5 -1 8 4q3 -6 10 -6"
             stroke="#183854"
             stroke-width="2"
             fill="none"
           />
-        </svg>
-        <div>
-          <h1>多协议接入<br />多终端分发</h1>
-          <p>
-            面向直播和视频监控的开源媒体服务器。<br />在中文控制台预览画面、管理连接和配置。
-          </p>
-          <a href="#start" class="cta"
-            >快速开始 <span aria-hidden="true">→</span></a
-          >
-          <a class="explore" href="#ops">控制台演示 ↓</a>
-        </div>
-        <div class="overlay">
-          <i></i>海湾大桥 · 模拟画面<span
-            >live/bridge &nbsp; 1080p &nbsp; H.264</span
-          >
-        </div>
-      </section>
-      <p class="credit">
-        <a href="#thanks" class="link"
-          ><svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path
-              d="M12 21 3.6 12.5A5.7 5.7 0 0 1 12 4.8a5.7 5.7 0 0 1 8.4 7.7Z"
-            /></svg
-          >致敬 MediaMTX</a
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <a class="brand" href="#top" aria-label="MediaMTX Fusion 首页"
+        ><svg viewBox="0 0 38 34" fill="none" aria-hidden="true">
+          <path d="M3 4L16 11.5V22.5L3 30Z" fill="#1496a6" />
+          <path d="M15 1L37 17L15 33V23L24 17L15 11Z" fill="currentColor" />
+          <path d="M3 4L24 17L15.5 23Z" fill="#28caae" /></svg
+        >MediaMTX Fusion</a
+      >
+
+      <div class="resources">
+        <a href="#start" id="quick-link" hidden>快速开始</a>
+        <a href="https://github.com/zkevindev/mediamtx-fusion#readme"
+          ><svg aria-hidden="true" class="icon"><use href="#i-book" /></svg
+          ><span>使用文档</span></a
         >
-        <span
-          >Fusion 是基于
-          <a class="link" href="https://github.com/bluenviron/mediamtx"
-            >MediaMTX ↗</a
-          >
-          独立维护的开源分支。</span
+        <a href="https://github.com/zkevindev/mediamtx-fusion"
+          ><svg aria-hidden="true" class="icon"><use href="#i-git" /></svg
+          ><span>GitHub</span></a
         >
-      </p>
-      <section id="routes">
-        <div class="bar">
-          <h2>从视频源到播放器</h2>
-          <a
-            class="link"
-            href="https://github.com/zkevindev/mediamtx-fusion#optional-unified-http-live-playback"
-            >统一 HTTP 入口配置 ↗</a
-          >
-        </div>
-        <p class="intro">
-          选择视频源，再切换播放协议。四种播放地址共用一个 HTTP 入口。
-        </p>
-        <div class="choice" role="group" aria-label="选择视频源">
-          <button aria-pressed="true" aria-controls="rtmp">RTMP 推流</button>
-          <button aria-pressed="false" aria-controls="rtsp">RTSP 拉流</button>
-          <button aria-pressed="false" aria-controls="gb">GB/T 28181</button>
-        </div>
-        <div class="ingest" id="rtmp">
+      </div>
+    </header>
+    <main id="stage">
+      <section class="view" id="top" aria-labelledby="headline">
+        <div class="pitch">
+          <h1 id="headline">多协议接入<br />多终端分发</h1>
           <p>
-            OBS 服务器填
-            <code>rtmp://127.0.0.1/live</code>，串流密钥填
-            <code>bridge</code>。<a class="link" href="#start"
-              >用 FFmpeg 测试 ↓</a
-            >
+            面向直播和监控的开源媒体服务器。<br />支持国标收流和 GOP
+            缓存快速起播。
           </p>
-        </div>
-        <div class="ingest" id="rtsp" hidden>
-          <p>
-            从网络摄像头或上游媒体服务器拉流。将下方
-            <code>source</code> 换成设备的 RTSP 地址。
-          </p>
-          <pre><code>paths:
-  live/bridge:
-    source: rtsp://camera.example.com/stream1</code></pre>
-        </div>
-        <div class="ingest" id="gb" hidden>
-          <p>
-            通过 UDP 或 TCP 接收 PS/RTP，按 SSRC 分流并转封装。信令由外部 SIP
-            服务处理。按需点播时，可通过
-            <a class="link" href="#gb28181-dashboard">中文控制台 ↓</a> 或
-            <a class="link" href="#gb28181-api">动态收流 API ↓</a>
-            申请端口和 SSRC。
-          </p>
-          <details>
-            <summary>查看单端口双路接入配置和 SIP 示例</summary>
+          <noscript>
             <p>
-              在 mediamtx.yml 中按 SSRC 绑定两路视频。两台设备都发往 UDP
-              30000，服务端分别解析 PS 流。设备注册和点播由外部 SIP
-              平台负责，可用
+              <a class="link" href="media/mediamtx-fusion.mp4">观看产品介绍</a>
               <a
                 class="link"
-                href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/gb28181"
-                >SIP 示例服务 ↗</a
+                href="https://github.com/zkevindev/mediamtx-fusion#readme"
+                >查看部署和使用文档</a
               >
-              联调。
             </p>
-            <pre><code>pathDefaults:
-  gb28181Multiplex: true
-paths:
-  live/bridge:
-    source: udp+gb28181://0.0.0.0:30000?ssrc=0100000001
-  live/dock:
-    source: udp+gb28181://0.0.0.0:30000?ssrc=0100000002</code></pre>
-            <p>
-              仅在受信网络中开放接收端口。SSRC 用于分流，设备认证需单独配置。
-            </p>
-          </details>
-        </div>
-        <div class="flow">
-          <span aria-hidden="true">↓</span> <code>live/bridge</code>
-          <span>统一播放端口 8082</span>
-        </div>
-        <div class="switches" role="group" aria-label="选择播放协议">
-          <button type="button" aria-pressed="true">HTTP-FLV</button>
-          <button type="button" aria-pressed="false">HTTP-fMP4</button>
-          <button type="button" aria-pressed="false">HLS</button>
-          <button type="button" aria-pressed="false">WebRTC</button>
-        </div>
-        <div id="startup-mode">
-          <label
-            >起播方式
-            <select id="fastsend" aria-controls="url">
-              <option value="">跟随路径配置</option>
-              <option value="0">仅当前 GOP</option>
-              <option value="3">快发 3 秒</option>
-            </select>
-          </label>
-          <a class="link" href="#gop-cache">如何开启 GOP 缓存 ↓</a>
-        </div>
-        <div aria-live="polite">
-          <div class="address">
-            <code id="url">http://127.0.0.1:8082/flv/live/bridge.flv</code
-            ><button
-              type="button"
-              class="copy"
-              data-target="url"
-              aria-label="复制播放地址"
+          </noscript>
+          <div class="actions">
+            <a class="primary" href="#start"
+              ><svg aria-hidden="true" class="icon">
+                <use href="#i-terminal" /></svg
+              >快速开始</a
             >
-              复制
-            </button>
+            <a class="secondary" href="#video" id="watch" aria-haspopup="dialog"
+              ><svg aria-hidden="true" class="icon">
+                <use href="#i-play" /></svg
+              >产品介绍<small>1:16</small></a
+            >
           </div>
-          <p id="tip">
-            网页端可用 mpegts.js 播放 FLV。播放 H.265 还需浏览器和设备支持解码。
-          </p>
         </div>
-      </section>
-      <section id="gop-cache">
-        <div class="bar">
-          <h2>用 GOP 缓存加快起播</h2>
-          <a
-            class="link"
-            href="https://github.com/zkevindev/mediamtx-fusion#fast-start-with-a-gop-cache"
-            >缓存配置说明 ↗</a
-          >
-        </div>
-        <div class="ops">
-          <div class="op-text">
-            <p>
-              切换监控画面时，播放器可以从缓存中最近的关键帧起播，随后接上直播。本机测试中，与关闭缓存相比，快发当前
-              GOP 让首帧解码耗时中位数缩短了 97.6%。
-            </p>
-            <p>
-              想让播放器提前缓冲几秒，可以使用按秒快发（FastSend）。在播放地址加上
-              <code>?fastsend=3</code> 即可请求最近 3
-              秒的音视频。服务器会向前找到最近的关键帧，因此实际发送的时长可能超过
-              3 秒。
-            </p>
-            <p>时间戳归零后，服务器清空旧缓存，新接入的播放器需等待关键帧。</p>
-          </div>
-          <figure class="console latency">
-            <figcaption class="bar">
-              <b>首帧解码耗时</b><small>本机实测 · 共 300 次起播</small>
+        <div id="monitor">
+          <figure class="player" id="player" aria-label="海湾大桥模拟直播">
+            <svg
+              class="landscape"
+              viewBox="370 0 830 520"
+              preserveAspectRatio="xMidYMid slice"
+              aria-hidden="true"
+            >
+              <use href="#bay" width="1200" height="520" />
+            </svg>
+            <div class="wall" id="split-view" hidden>
+              <svg viewBox="0 0 600 340" aria-label="桥塔">
+                <use href="#bay" width="1200" height="520" x="-600" y="-45" />
+              </svg>
+              <svg viewBox="0 0 600 340" aria-label="海湾">
+                <use href="#bay" width="1200" height="520" x="-360" y="-130" />
+              </svg>
+              <svg viewBox="0 0 600 340" aria-label="远山">
+                <use href="#bay" width="1200" height="520" x="-230" y="-59" />
+              </svg>
+              <svg viewBox="0 0 600 340" aria-label="渡轮">
+                <use
+                  href="#bay"
+                  width="2400"
+                  height="1040"
+                  x="-1380"
+                  y="-626"
+                />
+              </svg>
+            </div>
+            <div class="broadcast">
+              <span id="signal">模拟直播</span
+              ><span class="stream"
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-signal" /></svg
+                >live/bridge</span
+              >
+            </div>
+            <figcaption>
+              <button id="play" aria-label="暂停演示" title="暂停演示">
+                <svg aria-hidden="true" class="icon">
+                  <use href="#i-pause" /></svg
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-play" />
+                </svg>
+              </button>
+              <span class="camera-name">海湾大桥</span>
+              <span class="format">1080p</span>
+              <button
+                id="split"
+                aria-pressed="false"
+                aria-label="四分屏"
+                title="四分屏"
+              >
+                <svg aria-hidden="true" class="icon"><use href="#i-grid" /></svg
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-single" />
+                </svg>
+              </button>
+              <button id="expand" aria-label="放大画面" title="放大画面">
+                <svg aria-hidden="true" class="icon">
+                  <use href="#i-expand" /></svg
+                ><svg aria-hidden="true" class="icon">
+                  <use href="#i-shrink" />
+                </svg>
+              </button>
             </figcaption>
-            <table aria-label="三种起播方式的首帧解码耗时">
-              <thead>
-                <tr>
-                  <th scope="col">起播方式</th>
-                  <th scope="col">中位数</th>
-                  <th scope="col">P95</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">关闭缓存</th>
-                  <td style="--ms: 1017.7">1017.7 ms</td>
-                  <td>1843.1 ms</td>
-                </tr>
-                <tr>
-                  <th scope="row">当前 GOP</th>
-                  <td style="--ms: 24.7">24.7 ms</td>
-                  <td>39.3 ms</td>
-                </tr>
-                <tr>
-                  <th scope="row">快发 3 秒</th>
-                  <td style="--ms: 25.5">25.5 ms</td>
-                  <td>41.7 ms</td>
-                </tr>
-              </tbody>
-            </table>
-            <p>
-              H.264 + AAC，25 fps，每 2
-              秒一个关键帧。缓存预热后，从请求播放计时到解出首帧，不含播放器预缓冲和渲染。
-            </p>
           </figure>
         </div>
-        <details>
-          <summary>在 live/bridge 上开启 GOP 缓存</summary>
-          <p>
-            GOP 缓存默认关闭，适用于只有一条 H.264 或 H.265
-            视频轨的流。在控制台「配置管理 →
-            直播流」中启用，或将以下设置合并到现有路径。修改后无需重新推流。
-          </p>
-          <div class="bar">
-            <p>示例最多缓存 10 秒、16 MiB，默认只快发当前 GOP。</p>
-            <button
-              class="copy"
-              data-target="gop-config"
-              aria-label="复制 GOP 缓存配置"
-            >
-              复制
+      </section>
+      <section id="routes" class="view panels" hidden aria-label="接入播放">
+        <div class="lead">
+          <h2>接入与播放</h2>
+          <p>接入视频源后，选择播放协议并复制本机地址。</p>
+          <div class="choice" role="group" aria-label="选择视频源">
+            <button aria-pressed="true" aria-controls="rtmp">RTMP 推流</button>
+            <button aria-pressed="false" aria-controls="rtsp">RTSP 拉流</button>
+            <button aria-pressed="false" aria-controls="gb">GB/T 28181</button>
+          </div>
+        </div>
+        <div class="op-text">
+          <dl class="ingest" id="rtmp">
+            <dt>OBS 服务器</dt>
+            <dd><code>rtmp://127.0.0.1/live</code></dd>
+            <dt>串流密钥</dt>
+            <dd><code>bridge</code></dd>
+          </dl>
+          <div class="ingest" id="rtsp" hidden>
+            <p>将 <code>source</code> 换成摄像头或上游的 RTSP 地址。</p>
+            <pre><code>paths:
+  live/bridge:
+    source: rtsp://camera.example.com/stream1</code></pre>
+          </div>
+          <div class="ingest" id="gb" hidden>
+            <p>
+              通过 UDP 或 TCP 接收 PS/RTP，按 SSRC 分流。外部 SIP
+              平台负责信令，可通过<a class="link" href="#gb28181-dashboard"
+                >中文控制台</a
+              >或<a class="link" href="#gb28181-api">动态收流 API</a>申请端口和
+              SSRC。
+            </p>
+            <button class="link" data-open="gb-static" aria-haspopup="dialog">
+              单端口接入示例
             </button>
           </div>
-          <pre><code id="gop-config">paths:
-  live/bridge:
-    gopCache: true
-    gopCacheMaxDuration: 10s
-    gopCacheMaxSize: 16M
-    gopCacheFastSend: 0s</code></pre>
-          <p>
-            将 <code>gopCacheFastSend</code> 设为 <code>3s</code> 可默认快发 3
-            秒。在<a class="link" href="#routes">播放地址</a>中加上
-            <code>?fastsend=0</code>，服务器就只为这次请求快发当前
-            GOP。缓存不足时从最早可用的关键帧开始。
-          </p>
-          <p>
-            HTTP-FLV、HTTP-fMP4、RTMP、RTSP 单播、WebRTC 和 SRT
-            支持快发。服务端需先开启缓存，播放地址中的参数只控制快发时长。
-          </p>
-        </details>
-        <details>
-          <summary>查看起播测试方法</summary>
-          <p>
-            FFmpeg 在本机生成 640 × 360 的视频，分别用 RTMP 和 RTSP
-            推流。在距上一个关键帧 0.2、0.6、1.0、1.4 和 1.8
-            秒时发起播放请求。每种起播方式分别通过 HTTP-FLV、HTTP-fMP4、RTSP 和
-            RTMP 各拉流 25 次，共 100 次。
-          </p>
-          <p>
-            快发 3 秒组从请求播放到解完前 3 秒视频的耗时中位数为 89.6 ms。
-            如果播放器按原速播放全部缓存，画面会落后于直播。实际观看延迟还受网络和播放器策略影响。
-          </p>
-        </details>
-      </section>
-      <section id="integrate" class="more">
-        <article>
-          <h3>H.265 播放与转推</h3>
-          <p>
-            RTMP 和 HTTP-FLV 支持 CodecID 12 与 Enhanced
-            两种封装。转推时可为每个 RTMP 目标单独指定格式，无需重新编码视频。
-          </p>
-          <a
-            class="link"
-            href="https://github.com/zkevindev/mediamtx-fusion#hevc-over-rtmp-and-http-flv"
-            >查看 HEVC 兼容设置 ↗</a
-          >
-        </article>
-        <article>
-          <h3>Control API 与 Prometheus</h3>
-          <p>
-            用 <code>GET /v3/stats</code> 查看推流、在线静态源、播放和转推会话。
-            排查单路视频时，可用 <code>/metrics?path=live/bridge</code>
-            筛选这条流及相关会话的 Prometheus 指标。
-          </p>
-          <div class="inline">
+
+          <div class="tools">
+            <a class="link" href="#start">用 FFmpeg 测试</a>
             <a
               class="link"
-              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/2-features/20-control-api.md#live-statistics"
-              >Control API ↗</a
-            ><a
-              class="link"
-              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/2-features/21-metrics.md#protocol-statistics"
-              >Prometheus ↗</a
+              href="https://github.com/zkevindev/mediamtx-fusion#optional-unified-http-live-playback"
+              >配置统一 HTTP 入口</a
             >
           </div>
-        </article>
-      </section>
-      <section id="gb28181-api">
-        <div class="bar">
-          <h2>GB/T 28181 动态收流 API</h2>
-          <a
-            class="link"
-            href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api"
-            >参数与返回值 ↗</a
-          >
         </div>
-        <p class="intro">
-          外部 SIP 平台在发送 INVITE 前申请端口和
-          SSRC，点播结束后释放会话，无需改写配置文件。
-          <a class="link" href="#gb28181-dashboard"
-            >在中文控制台管理同一批会话 ↓</a
-          >
-        </p>
-        <div class="choice" role="group" aria-label="国标收流步骤">
-          <button aria-pressed="true" aria-controls="gb-open">申请收流</button>
-          <button aria-pressed="false" aria-controls="gb-query">
-            查询状态
-          </button>
-          <button aria-pressed="false" aria-controls="gb-close">
-            关闭会话
-          </button>
+        <div class="console output">
+          <div class="feed">
+            <svg
+              viewBox="370 138 830 250"
+              preserveAspectRatio="xMidYMid slice"
+              aria-hidden="true"
+            >
+              <use href="#bay" width="1200" height="520" />
+            </svg>
+            <div class="bar"><b>live/bridge</b><span>统一端口 8082</span></div>
+          </div>
+          <div class="switches" role="group" aria-label="选择播放协议">
+            <button type="button" aria-pressed="true">HTTP-FLV</button>
+            <button type="button" aria-pressed="false">HTTP-fMP4</button>
+            <button type="button" aria-pressed="false">HLS</button>
+            <button type="button" aria-pressed="false">WebRTC</button>
+          </div>
+          <div id="startup-mode">
+            <label
+              >起播方式
+              <select id="fastsend" aria-controls="url">
+                <option value="">跟随路径配置</option>
+                <option value="0">仅当前 GOP</option>
+                <option value="3">快发 3 秒</option>
+              </select>
+            </label>
+            <a class="link" href="#gop-cache">GOP 缓存设置</a>
+          </div>
+          <p id="hls-mode" hidden>按播放列表起播，不使用 GOP 缓存。</p>
+          <div aria-live="polite">
+            <div class="address">
+              <code id="url">http://127.0.0.1:8082/flv/live/bridge.flv</code
+              ><button
+                type="button"
+                class="copy"
+                data-target="url"
+                aria-label="复制播放地址"
+              >
+                复制
+              </button>
+            </div>
+            <p id="tip">
+              网页端可用 mpegts.js 播放。H.265 需要浏览器和设备支持解码。
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="gop-cache" class="view" hidden aria-label="快速起播">
+        <div class="op-text">
+          <h2>GOP 缓存快速起播</h2>
+          <p>
+            新观众从缓存的关键帧起播，再接上直播。本机测试中，快发当前 GOP
+            让首帧解码耗时的中位数缩短了 <strong>97.6%</strong>。
+          </p>
+          <p>
+            在<a class="link" href="#routes">播放地址</a>末尾加上
+            <code>?fastsend=3</code>，可快发最近 3 秒的音视频。FastSend
+            会向前对齐到关键帧，实际时长可能超过 3 秒。
+          </p>
+          <p>
+            时间戳归零时会清空旧缓存。缓存为空时，播放器需等待下一个关键帧。
+          </p>
+          <div class="tools">
+            <button
+              class="link"
+              data-open="gop-settings"
+              aria-haspopup="dialog"
+            >
+              查看配置示例</button
+            ><button class="link" data-open="benchmark" aria-haspopup="dialog">
+              测试方法</button
+            ><a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion#fast-start-with-a-gop-cache"
+              >配置说明</a
+            >
+          </div>
+        </div>
+        <figure class="console latency">
+          <figcaption class="bar">
+            <b>首帧解码耗时</b><small>本机实测 · 共 300 次起播</small>
+          </figcaption>
+          <table aria-label="三种起播方式的首帧解码耗时">
+            <thead>
+              <tr>
+                <th scope="col">起播方式</th>
+                <th scope="col">中位数</th>
+                <th scope="col">P95</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">关闭缓存</th>
+                <td style="--ms: 1017.7">1017.7 ms</td>
+                <td>1843.1 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">当前 GOP</th>
+                <td style="--ms: 24.7">24.7 ms</td>
+                <td>39.3 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">快发 3 秒</th>
+                <td style="--ms: 25.5">25.5 ms</td>
+                <td>41.7 ms</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            H.264 + AAC，25 fps，每 2
+            秒一个关键帧。缓存预热后，从请求播放计时到解出首帧，不含播放器预缓冲和渲染。
+          </p>
+        </figure>
+      </section>
+      <section
+        id="gb28181-api"
+        class="view panels"
+        hidden
+        aria-label="国标收流"
+      >
+        <div class="lead">
+          <h2>GB/T 28181 动态收流</h2>
+          <p>
+            外部 SIP 平台申请端口和 SSRC 后发送 INVITE，点播结束后释放会话。
+          </p>
+          <div class="tools">
+            <a class="link" href="#gb28181-dashboard">控制台演示</a>
+            <button class="link" data-open="gb-options" aria-haspopup="dialog">
+              本机联调与端口复用</button
+            ><a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api"
+              >API 文档</a
+            >
+          </div>
+          <div class="choice" role="group" aria-label="国标收流步骤">
+            <button aria-pressed="true" aria-controls="gb-open">
+              申请收流
+            </button>
+            <button aria-pressed="false" aria-controls="gb-query">
+              查询状态
+            </button>
+            <button aria-pressed="false" aria-controls="gb-close">
+              关闭会话
+            </button>
+          </div>
         </div>
         <div class="ops" id="gb-open">
           <div class="op-text">
             <h3>为 live/bridge 分配 UDP 端口</h3>
             <p>
-              将 <code>port</code> 设为 0，让服务器选取可用端口。省略
-              <code>ssrc</code> 时，服务器生成十位 SSRC。以下为示例返回值。
+              设置 <code>port</code> 为 0 并省略
+              <code>ssrc</code>，由服务器自动分配。示例返回值如下。
             </p>
             <dl class="gb-result">
               <div>
@@ -1322,8 +1927,8 @@ paths:
               </div>
             </dl>
             <p>
-              将实际端口写入 SDP 的 <code>m=video</code> 行，将 SSRC 写入
-              <code>y=</code> 行，保留前导零。
+              SDP 的 <code>m=video</code> 行填实际端口，<code>y=</code> 行填
+              SSRC，保留前导零。
             </p>
           </div>
           <div class="console">
@@ -1367,7 +1972,7 @@ echo "$result" | jq .data</code></pre>
             <p>
               此时 UDP 端口已绑定。等 <code>online</code> 变为
               <code>true</code> 后，即可<a class="link" href="#routes"
-                >选择播放协议 ↑</a
+                >选择播放协议</a
               >
               预览 <code>live/bridge</code>。
             </p>
@@ -1429,61 +2034,32 @@ curl -fsS "$base/list" | jq .data</code></pre>
   curl -fsS "$base/close" --json @-</code></pre>
           </div>
         </div>
-        <details>
-          <summary>本机联调、端口复用与超时设置</summary>
-          <p>
-            在 mediamtx.yml 中设置 <code>api: true</code> 和
-            <code>apiAddress: 127.0.0.1:9997</code>，启动服务。确认
-            <code>live/bridge</code> 未被占用，使用 curl 7.82+ 和 jq
-            在同一终端依次运行上述命令。
-          </p>
-          <p>
-            示例仅在本机收流。接入远程摄像头时，将请求中的 <code>ip</code>
-            改为设备可达的本机网卡地址，并在 SDP
-            中告知设备。仅向受信的信令服务授予
-            <code>api</code> 权限，可用
+      </section>
+      <section id="ops" class="view panels" hidden aria-label="中文控制台">
+        <div class="lead">
+          <div class="bar">
+            <h2>中文控制台</h2>
             <a
               class="link"
-              href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/gb28181"
-              >SIP 示例服务 ↗</a
+              href="https://github.com/zkevindev/mediamtx-fusion#dashboard-in-this-fork"
+              >使用指南</a
             >
-            联调。
-          </p>
-          <p>
-            UDP 和被动 TCP 支持按 SSRC 复用端口。各路使用相同的
-            IP、传输方式和请求端口，开启
-            <code>multiplex</code> 并使用不同的 SSRC。主动 TCP 需指定
-            <code>remoteAddr</code>。可用
-            <code>gb28181PortRange</code> 限制自动分配范围。
-          </p>
-          <p>
-            示例中连续 120 秒未收到匹配的 RTP 包或续期请求，会话将自动释放。将
-            <code>timeout</code> 设为 0 可关闭空闲回收。暂停期间，外部平台可以用
-            <code>stream</code> 和 <code>id</code> 定期调用
-            <code>POST /v3/gb28181/keepalive</code
-            >，在读取超时和空闲回收前续期。
-          </p>
-        </details>
-      </section>
-      <section id="ops">
-        <div class="bar">
-          <h2>中文控制台</h2>
-          <a
-            class="link"
-            href="https://github.com/zkevindev/mediamtx-fusion#dashboard-in-this-fork"
-            >控制台使用指南 ↗</a
-          >
-        </div>
-        <div class="choice" role="group" aria-label="选择控制台功能">
-          <button aria-pressed="true" aria-controls="stats">运行统计</button>
-          <button aria-pressed="false" aria-controls="gb28181-dashboard">
-            国标收流
-          </button>
-          <button aria-pressed="false" aria-controls="preview">多路预览</button>
-          <button aria-pressed="false" aria-controls="sessions">
-            连接管理
-          </button>
-          <button aria-pressed="false" aria-controls="config">配置管理</button>
+          </div>
+          <div class="choice" role="group" aria-label="选择控制台功能">
+            <button aria-pressed="true" aria-controls="stats">运行统计</button>
+            <button aria-pressed="false" aria-controls="gb28181-dashboard">
+              国标收流
+            </button>
+            <button aria-pressed="false" aria-controls="preview">
+              多路预览
+            </button>
+            <button aria-pressed="false" aria-controls="sessions">
+              连接管理
+            </button>
+            <button aria-pressed="false" aria-controls="config">
+              配置管理
+            </button>
+          </div>
         </div>
         <div id="stats" class="ops">
           <div class="op-text">
@@ -1538,32 +2114,28 @@ curl -fsS "$base/list" | jq .data</code></pre>
           <div class="op-text">
             <h3>共用一个端口，单独启停每路收流</h3>
             <p>
-              选择「新建收流」，填写流名，选择 UDP、被动 TCP 或主动 TCP。端口填
-              0、SSRC 留空即可自动分配。使用 UDP 或被动 TCP 时，可用不同的 SSRC
-              在同一端口接收多路视频。
+              新建收流时选择 UDP、被动 TCP 或主动 TCP。端口填 0、SSRC
+              留空可自动分配。UDP 和被动 TCP 可按 SSRC 分流。
             </p>
             <p>
-              展开会话即可复制 SDP 参数，交给 SIP 平台点播。收到媒体后可查看 RTP
-              收包数、丢包率并预览画面。关闭一路动态会话不影响同端口的其他流。
+              复制 SDP 参数交给 SIP 平台点播。收流后可查看 RTP
+              收包数、丢包率和画面。
             </p>
-            <p>
-              <a class="link" href="#gb28181-api">动态收流 API ↑</a> ·
-              <a
+            <div class="tools">
+              <a class="link" href="#gb28181-api">动态收流 API</a
+              ><a
                 class="link"
                 href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/23-gb28181.md#manage-receivers-in-the-dashboard"
-                >控制台接入指南 ↗</a
+                >控制台接入指南</a
               >
-            </p>
-            <details>
-              <summary>谁可以开启和关闭收流？</summary>
-              <p>
-                使用同时具备 <code>api</code> 和 <code>dashboardConfig</code>
-                权限的账号登录，即可管理动态会话，包括由外部平台通过 API
-                创建的会话。无需开启独立的 Control API
-                或配置写入。静态配置的收流只读，预览需要对应流的
-                <code>read</code> 权限。
-              </p>
-            </details>
+              <button
+                class="link"
+                data-open="gb-permissions"
+                aria-haspopup="dialog"
+              >
+                查看收流权限
+              </button>
+            </div>
           </div>
           <figure class="console receivers">
             <div class="bar">
@@ -1626,7 +2198,7 @@ curl -fsS "$base/list" | jq .data</code></pre>
               在单画面与四分屏之间切换。为同一路流选择 HTTP-FLV、HTTP-fMP4、HLS
               或 WebRTC，检查浏览器能否正常播放。
             </p>
-            <p>示例展示同一插画的四个取景。实际预览会占用播放连接。</p>
+            <p>演示使用同一幅插画的四个取景。实际预览会占用播放连接。</p>
           </div>
           <figure class="console">
             <div class="bar"><b>四分屏</b><small>模拟画面</small></div>
@@ -1724,13 +2296,13 @@ curl -fsS "$base/list" | jq .data</code></pre>
             </p>
             <p>
               在「直播流」中可以按路径开启
-              <a class="link" href="#gop-cache">GOP 缓存 ↑</a
+              <a class="link" href="#gop-cache">GOP 缓存</a
               >，设置缓存上限和起播快发时长。
             </p>
             <a
               class="link"
               href="https://github.com/zkevindev/mediamtx-fusion#editing-configuration-from-the-dashboard"
-              >了解写入权限与备份 ↗</a
+              >写入权限与备份</a
             >
           </div>
           <figure class="console">
@@ -1746,27 +2318,145 @@ curl -fsS "$base/list" | jq .data</code></pre>
           </figure>
         </div>
       </section>
-      <section id="start">
-        <h2>在本机跑通第一路视频</h2>
-        <p class="intro">
-          准备 Go 1.27、Node.js 22.12+、npm 和 FFmpeg。以下示例适用于 macOS 和
-          Linux。
-        </p>
-        <details>
-          <summary>第一步　下载源码并启动服务</summary>
-          <div class="bar">
-            <p>服务仅监听本机，保留此终端运行。</p>
-            <button
-              class="copy"
-              type="button"
-              data-target="commands"
-              aria-label="复制启动命令"
-            >
-              复制
+      <section id="integrate" class="view panels" hidden aria-label="转推监控">
+        <div class="lead">
+          <h2>转推与监控</h2>
+          <div class="choice" role="group" aria-label="转推与监控">
+            <button aria-pressed="true" aria-controls="hevc">H.265 转推</button
+            ><button aria-pressed="false" aria-controls="api-stats">
+              Control API</button
+            ><button aria-pressed="false" aria-controls="metrics">
+              Prometheus
             </button>
           </div>
-
-          <pre><code id="commands">git clone https://github.com/zkevindev/mediamtx-fusion.git
+        </div>
+        <div class="ops" id="hevc">
+          <div class="op-text">
+            <h3>按接收端选择封装</h3>
+            <p>
+              RTMP 和 HTTP-FLV 支持 CodecID 12 与 Enhanced 两种封装。可以为每个
+              RTMP 转推目标单独指定格式，无需重新编码视频。
+            </p>
+            <p>
+              示例将
+              <code>live/bridge</code>
+              用传统封装转发给上游。使用时请替换目标地址。
+            </p>
+            <a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion#hevc-over-rtmp-and-http-flv"
+              >查看 HEVC 兼容设置</a
+            >
+          </div>
+          <div class="console">
+            <div class="bar">
+              <b>mediamtx.yml</b
+              ><button
+                class="copy"
+                data-target="forward-config"
+                aria-label="复制H.265 转推配置"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="forward-config">paths:
+  live/bridge:
+    forward:
+      - dest: rtmp://relay.example.com/live/bridge
+        rtmpHEVCMode: legacy</code></pre>
+          </div>
+        </div>
+        <div class="ops" id="api-stats" hidden>
+          <div class="op-text">
+            <h3>查看当前会话</h3>
+            <p>
+              在配置中开启 <code>api</code>，通过
+              <code>GET /v3/stats</code> 查看推流、在线静态源、播放和转推会话。
+            </p>
+            <a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/2-features/20-control-api.md#live-statistics"
+              >Control API 文档</a
+            >
+          </div>
+          <div class="console">
+            <div class="bar">
+              <b>查询实时统计</b
+              ><button
+                class="copy"
+                data-target="query-stats"
+                aria-label="复制统计查询命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="query-stats">curl -fsS http://127.0.0.1:9997/v3/stats</code></pre>
+          </div>
+        </div>
+        <div class="ops" id="metrics" hidden>
+          <div class="op-text">
+            <h3>排查单路视频</h3>
+            <p>
+              开启 <code>metrics</code> 后，用
+              <code>path</code> 筛选一条流和关联会话，查看流量、帧数与协议指标。
+            </p>
+            <a
+              class="link"
+              href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/2-features/21-metrics.md#protocol-statistics"
+              >Prometheus 指标说明</a
+            >
+          </div>
+          <div class="console">
+            <div class="bar">
+              <b>查询 live/bridge 指标</b
+              ><button
+                class="copy"
+                data-target="query-metrics"
+                aria-label="复制指标查询命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="query-metrics">curl -fsS 'http://127.0.0.1:9998/metrics?path=live/bridge'</code></pre>
+          </div>
+        </div>
+      </section>
+      <section id="start" class="view panels" hidden aria-label="快速开始">
+        <div class="lead">
+          <h2>快速开始</h2>
+          <p>
+            在 macOS 或 Linux 上准备 Go 1.27、Node.js 22.12+、npm 和 FFmpeg。
+          </p>
+          <div class="choice" role="group" aria-label="本机运行步骤">
+            <button aria-pressed="true" aria-controls="installation">
+              1. 启动服务</button
+            ><button aria-pressed="false" aria-controls="publish">
+              2. 推流预览
+            </button>
+          </div>
+        </div>
+        <div class="ops" id="installation">
+          <div class="op-text">
+            <h3>在本机运行 MediaMTX Fusion</h3>
+            <p>
+              在终端中下载源码、构建并启动服务。示例只监听本机，已启用中文控制台、统一播放入口和
+              GOP 缓存。
+            </p>
+            <p>保留当前终端，在另一个终端推送测试画面。</p>
+            <a class="link" href="#publish">下一步，推流预览</a>
+          </div>
+          <div class="console">
+            <div class="bar">
+              <b>终端 1　启动服务</b
+              ><button
+                class="copy"
+                data-target="commands"
+                aria-label="复制启动命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="commands">git clone https://github.com/zkevindev/mediamtx-fusion.git
 cd mediamtx-fusion
 go generate ./...
 go build -o ./tmp/mediamtx .
@@ -1783,61 +2473,428 @@ MTX_WEBRTCLOCALUDPADDRESS=127.0.0.1:8189 \
 MTX_WEBRTCIPSFROMINTERFACES=false \
 MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
 ./tmp/mediamtx mediamtx.yml</code></pre>
-        </details>
-        <details>
-          <summary>第二步　推送测试视频并预览</summary>
-          <div class="bar">
-            <p>另开终端推送测试画面，无需连接摄像头。</p>
-            <button
-              class="copy"
-              type="button"
-              data-target="push"
-              aria-label="复制推流命令"
-            >
-              复制
-            </button>
           </div>
-          <pre><code id="push">ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
+        </div>
+        <div class="ops" id="publish" hidden>
+          <div class="op-text">
+            <h3>用 FFmpeg 推送测试画面</h3>
+            <p>
+              另开终端运行命令。在本机控制台
+              <code>http://127.0.0.1:8088</code> 找到
+              <code>live/bridge</code>，打开预览。
+            </p>
+            <p>
+              推流几秒后可在<a class="link" href="#routes">播放地址</a
+              >中选择「快发 3 秒」。测试结束后，在两个终端分别按 Ctrl+C 停止。
+            </p>
+          </div>
+          <div class="console">
+            <div class="bar">
+              <b>终端 2　推送测试流</b
+              ><button
+                class="copy"
+                data-target="push"
+                aria-label="复制推流命令"
+              >
+                复制
+              </button>
+            </div>
+            <pre><code id="push">ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
   -c:v libx264 -preset ultrafast -g 50 -bf 0 \
   -f flv rtmp://127.0.0.1/live/bridge</code></pre>
-          <p>
-            打开本机仪表盘 <code>http://127.0.0.1:8088</code>，在直播流列表找到
-            <code>live/bridge</code> 并预览。本例已开启 GOP 缓存，推流几秒后可在
-            <a class="link" href="#routes">播放地址 ↑</a> 中选择「快发 3 秒」。
-            测试后在两个终端分别按 Ctrl+C 停止。
-          </p>
-        </details>
-      </section>
-      <section id="thanks">
-        <h2>感谢 MediaMTX 和每一位贡献者</h2>
-        <p>
-          感谢 aler9 和上游社区以 MIT 许可证开源并持续维护 MediaMTX。Fusion
-          沿用了它的媒体路由、RTSP 接入和 WebRTC 播放等能力。
-        </p>
-        <p>
-          Fusion 在此基础上增加 HTTP-FLV、HTTP-fMP4、GOP
-          缓存快发、统一播放入口和国标媒体接入，扩展了 HEVC
-          兼容性与协议统计，并提供中文控制台和可视化配置管理。
-        </p>
-        <div class="inline">
-          <a class="link" href="https://github.com/bluenviron/mediamtx"
-            >访问上游项目 ↗</a
-          ><a
-            class="link"
-            href="https://github.com/bluenviron/mediamtx/graphs/contributors"
-            >认识贡献者 ↗</a
-          >
+          </div>
         </div>
       </section>
+      <section id="thanks" class="view" hidden aria-label="致谢">
+        <div class="op-text">
+          <h2>致敬 MediaMTX</h2>
+          <p>
+            感谢 aler9 和上游社区以 MIT 许可证开源并持续维护 MediaMTX。Fusion
+            沿用了它的媒体路由、RTSP 接入和 WebRTC 播放等能力。
+          </p>
+          <p>
+            Fusion 在此基础上增加 HTTP-FLV、HTTP-fMP4、GOP
+            缓存快发、统一播放入口和国标媒体接入，扩展了 HEVC
+            兼容性与协议统计，并提供中文控制台和可视化配置管理。
+          </p>
+          <div class="inline">
+            <a class="link" href="https://github.com/bluenviron/mediamtx"
+              >访问上游项目</a
+            ><a
+              class="link"
+              href="https://github.com/bluenviron/mediamtx/graphs/contributors"
+              >认识贡献者</a
+            >
+          </div>
+        </div>
+        <svg
+          class="panorama"
+          viewBox="370 0 830 520"
+          role="img"
+          aria-label="海湾大桥夕阳"
+        >
+          <use href="#bay" width="1200" height="520" />
+        </svg>
+      </section>
     </main>
+    <nav class="switcher" aria-label="产品功能">
+      <a href="#top" aria-current="page"
+        ><svg aria-hidden="true" class="icon"><use href="#i-home" /></svg
+        ><span>产品概览</span></a
+      ><a href="#routes"
+        ><svg aria-hidden="true" class="icon"><use href="#i-route" /></svg
+        ><span>接入播放</span></a
+      ><a href="#gop-cache"
+        ><svg aria-hidden="true" class="icon"><use href="#i-bolt" /></svg
+        ><span>快速起播</span></a
+      ><a href="#gb28181-api"
+        ><svg aria-hidden="true" class="icon"><use href="#i-camera" /></svg
+        ><span>国标收流</span></a
+      ><a href="#ops"
+        ><svg aria-hidden="true" class="icon"><use href="#i-screen" /></svg
+        ><span>控制台</span></a
+      ><a href="#integrate"
+        ><svg aria-hidden="true" class="icon"><use href="#i-pulse" /></svg
+        ><span>转推监控</span></a
+      >
+    </nav>
     <footer>
-      <span>MediaMTX · Copyright © 2019 aler9</span
-      ><a href="https://github.com/zkevindev/mediamtx-fusion/blob/main/LICENSE"
-        >MIT License ↗</a
+      <a href="#thanks"
+        ><svg aria-hidden="true" class="icon"><use href="#i-heart" /></svg>基于
+        MediaMTX 独立维护</a
+      >
+      <span
+        >© 2019 aler9
+        <a href="https://github.com/zkevindev/mediamtx-fusion/blob/main/LICENSE"
+          >MIT License</a
+        ></span
       >
     </footer>
+    <dialog id="theater" aria-label="放大预览" closedby="any"></dialog>
+    <dialog id="video" aria-labelledby="video-heading" closedby="any">
+      <div class="bar">
+        <h2 id="video-heading">产品介绍</h2>
+        <a
+          class="link"
+          id="video-file"
+          href="media/mediamtx-fusion.mp4"
+          download
+          >下载视频</a
+        >
+        <a class="link" href="media/mediamtx-fusion.zh-CN.srt" download
+          >下载字幕</a
+        >
+        <form method="dialog">
+          <button aria-label="关闭视频">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+      <video
+        id="intro"
+        aria-label="MediaMTX Fusion 国标收流与 GOP 缓存快速起播，含中文字幕"
+        controls
+        playsinline
+        preload="metadata"
+      ></video>
+    </dialog>
+    <dialog id="gb-static" aria-labelledby="gb-static-heading" closedby="any">
+      <div class="bar">
+        <h2 id="gb-static-heading">查看单端口双路接入配置和 SIP 示例</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+
+      <p>
+        在 mediamtx.yml 中按 SSRC 绑定两路视频。两台设备都发往 UDP
+        30000，服务端分别解析 PS 流。设备注册和点播由外部 SIP 平台负责，可用
+        <a
+          class="link"
+          href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/gb28181"
+          >SIP 示例服务</a
+        >
+        联调。
+      </p>
+      <pre><code>pathDefaults:
+  gb28181Multiplex: true
+paths:
+  live/bridge:
+    source: udp+gb28181://0.0.0.0:30000?ssrc=0100000001
+  live/dock:
+    source: udp+gb28181://0.0.0.0:30000?ssrc=0100000002</code></pre>
+      <p>仅在受信网络中开放接收端口。SSRC 用于分流，设备认证需单独配置。</p>
+    </dialog>
+    <dialog
+      id="gop-settings"
+      aria-labelledby="gop-settings-heading"
+      closedby="any"
+    >
+      <div class="bar">
+        <h2 id="gop-settings-heading">开启 GOP 缓存</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+
+      <p>
+        GOP 缓存默认关闭，适用于只有一条 H.264 或 H.265
+        视频轨的流。在控制台「配置管理 →
+        直播流」中启用，或将以下设置合并到现有路径。修改后无需重新推流。
+      </p>
+      <div class="bar">
+        <p>示例最多缓存 10 秒、16 MiB，默认只快发当前 GOP。</p>
+        <button
+          class="copy"
+          data-target="gop-config"
+          aria-label="复制 GOP 缓存配置"
+        >
+          复制
+        </button>
+      </div>
+      <pre><code id="gop-config">paths:
+  live/bridge:
+    gopCache: true
+    gopCacheMaxDuration: 10s
+    gopCacheMaxSize: 16M
+    gopCacheFastSend: 0s</code></pre>
+      <p>
+        将 <code>gopCacheFastSend</code> 设为 <code>3s</code> 可默认快发 3
+        秒。在<a class="link" href="#routes">播放地址</a>中加上
+        <code>?fastsend=0</code>，服务器就只为这次请求快发当前
+        GOP。缓存不足时从最早可用的关键帧开始。
+      </p>
+      <p>
+        HTTP-FLV、HTTP-fMP4、RTMP、RTSP 单播、WebRTC 和 SRT
+        支持快发。服务端需先开启缓存，播放地址中的参数只控制快发时长。
+      </p>
+    </dialog>
+    <dialog id="benchmark" aria-labelledby="benchmark-heading" closedby="any">
+      <div class="bar">
+        <h2 id="benchmark-heading">起播测试方法</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+
+      <p>
+        FFmpeg 在本机生成 640 × 360 的视频，分别用 RTMP 和 RTSP
+        推流。在距上一个关键帧 0.2、0.6、1.0、1.4 和 1.8
+        秒时发起播放请求。每种起播方式分别通过 HTTP-FLV、HTTP-fMP4、RTSP 和 RTMP
+        各拉流 25 次，共 100 次。
+      </p>
+      <p>
+        快发 3 秒组从请求播放到解完前 3 秒视频的耗时中位数为 89.6 ms。
+        如果播放器按原速播放全部缓存，画面会落后于直播。实际观看延迟还受网络和播放器策略影响。
+      </p>
+    </dialog>
+    <dialog id="gb-options" aria-labelledby="gb-options-heading" closedby="any">
+      <div class="bar">
+        <h2 id="gb-options-heading">本机联调、端口复用与超时设置</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+
+      <p>
+        在 mediamtx.yml 中设置 <code>api: true</code> 和
+        <code>apiAddress: 127.0.0.1:9997</code>，启动服务。确认
+        <code>live/bridge</code> 未被占用，使用 curl 7.82+ 和 jq
+        在同一终端依次运行上述命令。
+      </p>
+      <p>
+        示例仅在本机收流。接入远程摄像头时，将请求中的 <code>ip</code>
+        改为设备可达的本机网卡地址，并在 SDP 中告知设备。仅向受信的信令服务授予
+        <code>api</code> 权限，可用
+        <a
+          class="link"
+          href="https://github.com/zkevindev/mediamtx-fusion/tree/main/demo/gb28181"
+          >SIP 示例服务</a
+        >
+        联调。
+      </p>
+      <p>
+        UDP 和被动 TCP 支持按 SSRC 复用端口。各路使用相同的
+        IP、传输方式和请求端口，开启
+        <code>multiplex</code> 并使用不同的 SSRC。主动 TCP 需指定
+        <code>remoteAddr</code>。可用
+        <code>gb28181PortRange</code> 限制自动分配范围。
+      </p>
+      <p>
+        示例中连续 120 秒未收到匹配的 RTP 包或续期请求，会话将自动释放。将
+        <code>timeout</code> 设为 0 可关闭空闲回收。暂停期间，外部平台可以用
+        <code>stream</code> 和 <code>id</code> 定期调用
+        <code>POST /v3/gb28181/keepalive</code>，在读取超时和空闲回收前续期。
+      </p>
+    </dialog>
+    <dialog
+      id="gb-permissions"
+      aria-labelledby="gb-permissions-heading"
+      closedby="any"
+    >
+      <div class="bar">
+        <h2 id="gb-permissions-heading">谁可以开启和关闭收流？</h2>
+        <form method="dialog">
+          <button aria-label="关闭">
+            <svg aria-hidden="true" class="icon"><use href="#i-x" /></svg>
+          </button>
+        </form>
+      </div>
+
+      <p>
+        使用同时具备 <code>api</code> 和 <code>dashboardConfig</code>
+        权限的账号登录，即可管理动态会话，包括由外部平台通过 API
+        创建的会话。无需开启独立的 Control API
+        或配置写入。静态配置的收流只读，预览需要对应流的
+        <code>read</code> 权限。
+      </p>
+    </dialog>
     <script>
       const el = (id) => document.getElementById(id);
+      const views = [...document.querySelectorAll("main > .view")];
+      const features = [...document.querySelectorAll(".switcher a")];
+      const choices = [...document.querySelectorAll(".choice button")];
+      const videoDialog = el("video");
+      const intro = el("intro");
+
+      function openVideo() {
+        if (!intro.src) {
+          intro.poster = "media/mediamtx-fusion.jpg";
+          intro.src = el("video-file").href;
+        }
+        videoDialog.showModal();
+      }
+
+      // Shared links show the poster. Start playback only on an explicit click.
+      el("watch").addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+          return;
+        event.preventDefault();
+        history.pushState({ fromOverview: true }, "", "#video");
+        openVideo();
+        intro.play().catch(() => {
+          // Native controls and the download link remain available.
+        });
+      });
+      videoDialog.addEventListener("close", () => {
+        intro.pause();
+        if (location.hash !== "#video") return;
+        if (history.state?.fromOverview) history.back();
+        else
+          history.replaceState(null, "", location.pathname + location.search);
+      });
+
+      function selectPanel(button) {
+        for (const other of button.parentElement.querySelectorAll("button")) {
+          const active = other === button;
+          other.setAttribute("aria-pressed", String(active));
+          el(other.getAttribute("aria-controls")).hidden = !active;
+        }
+      }
+
+      for (const button of choices) {
+        button.addEventListener("click", () => {
+          selectPanel(button);
+          history.replaceState(
+            null,
+            "",
+            "#" + button.getAttribute("aria-controls"),
+          );
+        });
+      }
+
+      // Keep existing links, including links to a specific console demo.
+      function showView() {
+        const key = location.hash.slice(1);
+        const tab = choices.find(
+          (button) => button.getAttribute("aria-controls") === key,
+        );
+        const active =
+          tab?.closest(".view") ||
+          views.find((view) => view.id === key) ||
+          el("top");
+
+        for (const dialog of document.querySelectorAll("dialog[open]"))
+          dialog.close();
+        for (const view of views) view.hidden = view !== active;
+        for (const link of features) {
+          if (link.hash === "#" + active.id)
+            link.setAttribute("aria-current", "page");
+          else link.removeAttribute("aria-current");
+        }
+        el("quick-link").hidden = ["top", "start"].includes(active.id);
+        const selected = tab || active.querySelector(".choice button");
+        if (selected) selectPanel(selected);
+        if (key && !document.activeElement.closest(".switcher")) {
+          active.querySelector("h1, h2").focus({ preventScroll: true });
+        }
+        window.scrollTo(0, 0);
+        if (key === "video") openVideo();
+      }
+
+      for (const title of document.querySelectorAll(".view h1, .view h2"))
+        title.tabIndex = -1;
+      history.scrollRestoration = "manual";
+      window.addEventListener("hashchange", showView);
+      showView();
+
+      for (const button of document.querySelectorAll("[data-open]")) {
+        button.addEventListener("click", () =>
+          el(button.dataset.open).showModal(),
+        );
+      }
+
+      const player = el("player");
+      const theater = el("theater");
+      const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      function labelButton(button, text) {
+        button.title = text;
+        button.setAttribute("aria-label", text);
+      }
+      function pauseDemo(paused) {
+        player.classList.toggle("paused", paused);
+        el("signal").textContent = paused ? "演示已暂停" : "模拟直播";
+        labelButton(el("play"), paused ? "播放演示" : "暂停演示");
+      }
+      pauseDemo(motion.matches);
+      motion.addEventListener("change", () => pauseDemo(motion.matches));
+      el("play").addEventListener("click", () =>
+        pauseDemo(!player.classList.contains("paused")),
+      );
+      el("split").addEventListener("click", () => {
+        const split = el("split-view").hidden;
+        el("split-view").hidden = !split;
+        player.querySelector(".landscape").toggleAttribute("hidden", split);
+        el("split").setAttribute("aria-pressed", String(split));
+        el("split").title = split ? "单画面" : "四分屏";
+        player.querySelector(".camera-name").textContent = split
+          ? "四分屏预览"
+          : "海湾大桥";
+      });
+      el("expand").addEventListener("click", () => {
+        if (theater.open) {
+          theater.close();
+        } else {
+          theater.append(player);
+          labelButton(el("expand"), "还原画面");
+          theater.showModal();
+          el("expand").focus();
+        }
+      });
+      theater.addEventListener("close", () => {
+        el("monitor").append(player);
+        labelButton(el("expand"), "放大画面");
+        if (!el("top").hidden) el("expand").focus({ preventScroll: true });
+      });
+
       const routes = [
         ["flv/live/bridge.flv", el("tip").textContent],
         [
@@ -1846,7 +2903,7 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
         ],
         [
           "hls/live/bridge/index.m3u8",
-          "HLS 按播放列表起播，不使用 GOP 缓存。Safari 可直接播放，其他浏览器可搭配 hls.js。",
+          "Safari 可直接播放，其他浏览器可搭配 hls.js。",
           false,
         ],
         [
@@ -1854,39 +2911,6 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
           "在浏览器打开此地址进入 WebRTC 播放页。对接 WHEP 客户端时在路径末尾加上 whep，保留查询参数。媒体传输还需打通 ICE 网络。",
         ],
       ];
-      for (const group of document.querySelectorAll(".choice")) {
-        const buttons = group.querySelectorAll("button");
-        for (const selected of buttons) {
-          selected.addEventListener("click", () => {
-            for (const button of buttons) {
-              const active = button === selected;
-              button.setAttribute("aria-pressed", String(active));
-              el(button.getAttribute("aria-controls")).hidden = !active;
-            }
-          });
-        }
-      }
-      const receiverTab = document.querySelector(
-        '[aria-controls="gb28181-dashboard"]',
-      );
-      function showReceiverDemo() {
-        if (location.hash === "#gb28181-dashboard") {
-          receiverTab.click();
-          el("ops").scrollIntoView();
-        }
-      }
-      window.addEventListener("hashchange", showReceiverDemo);
-      window.addEventListener("load", showReceiverDemo);
-      for (const button of document.querySelectorAll("#ops .choice button")) {
-        button.addEventListener("click", () => {
-          if (
-            button !== receiverTab &&
-            location.hash === "#gb28181-dashboard"
-          ) {
-            history.replaceState(null, "", "#ops");
-          }
-        });
-      }
 
       const dockAction = el("dock-action");
       dockAction.addEventListener("click", () => {
@@ -1917,6 +2941,7 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
       function updateAddress() {
         const [path, tip, supportsFastSend = true] = routes[selectedRoute];
         el("startup-mode").hidden = !supportsFastSend;
+        el("hls-mode").hidden = supportsFastSend;
         const query =
           supportsFastSend && fastsend.value
             ? "?fastsend=" + fastsend.value
@@ -1953,6 +2978,7 @@ MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 \
         });
       }
       el("area").setAttribute("d", el("curve").getAttribute("d") + "V80H0Z");
+
       // Build the skyline, water reflections and suspension cables in the illustration.
       function draw(group, tag, attrs) {
         const shape = document.createElementNS(
