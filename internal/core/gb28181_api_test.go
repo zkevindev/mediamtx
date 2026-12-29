@@ -72,7 +72,8 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.True(t, first.Data.Listening)
 	require.False(t, first.Data.Online)
 	require.False(t, first.Data.Record)
-	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","record":true}`, http.StatusConflict)
+	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","record":true}`,
+		http.StatusConflict)
 	checkStatus("keepalive", `{"stream":"gb/cam"}`, http.StatusBadRequest)
 	checkStatus("keepalive", `{"stream":"fixed","id":"test"}`, http.StatusNotFound)
 	checkStatus("keepalive", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
