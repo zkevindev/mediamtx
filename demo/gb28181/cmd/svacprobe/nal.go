@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"hash"
 )
 
 var startCode = []byte{0, 0, 1}
@@ -23,6 +22,7 @@ type report struct {
 	EncryptedBeforeParameters int              `json:"encryptedSlicesBeforeParameters"`
 	AuthDataBeforeParameters  int              `json:"authDataBeforeParameters"`
 	DetachedSignatureMatched  bool             `json:"detachedSignatureMatched,omitempty"`
+	EmbeddedSignaturesMatched int              `json:"embeddedSignaturesMatched,omitempty"`
 	MediaVerified             bool             `json:"mediaVerified"`
 }
 
@@ -56,7 +56,7 @@ func unescape(b []byte) ([]byte, error) {
 // Probe the SVAC 2.0 byte-stream header, not the codec payload. For the
 // optional detached test vector, the caller supplies exactly one group of
 // NAL units in decoding order. No picture boundaries are inferred here.
-func inspect(es []byte, digest hash.Hash, layout string) (report, error) {
+func inspect(es []byte, check *verifier, layout string) (report, error) {
 	var r report
 	if layout != "" {
 		if layout != "nangbd" {
@@ -115,12 +115,17 @@ func inspect(es []byte, digest hash.Hash, layout string) (report, error) {
 				return r, err
 			}
 		}
-		if digest != nil && marked {
+		if check != nil && check.embedded {
+			if err = check.embeddedUnit(r.Security, typ, encrypted, marked, rbsp); err != nil {
+				return r, fmt.Errorf("NAL %d: %w", r.NALUnits, err)
+			}
+		}
+		if check != nil && marked {
 			if typ == 10 || typ == 11 {
 				return r, errors.New("unexpected marked authentication or end unit")
 			}
-			digest.Write(nal[:1])
-			digest.Write(rbsp)
+			check.digest.Write(nal[:1])
+			check.digest.Write(rbsp)
 		}
 		if !more {
 			break
@@ -130,8 +135,8 @@ func inspect(es []byte, digest hash.Hash, layout string) (report, error) {
 	if r.VideoSlices == 0 {
 		return r, errors.New("no SVAC video slices")
 	}
-	if digest != nil && r.MarkedSlices != r.VideoSlices {
-		return r, errors.New("detached test requires all video slices to be marked for authentication")
+	if check != nil && r.MarkedSlices != r.VideoSlices {
+		return r, errors.New("signature check requires all video slices to be marked for authentication")
 	}
 	return r, nil
 }
