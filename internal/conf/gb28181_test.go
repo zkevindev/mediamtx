@@ -8,6 +8,18 @@ import (
 	"github.com/bluenviron/mediamtx/internal/conf"
 )
 
+func TestGB28181Passthrough(t *testing.T) {
+	const source = "udp+gb28181://127.0.0.1:30000?ssrc=1&passthrough=true"
+	for _, option := range []string{"record", "alwaysAvailable"} {
+		_, err := conf.LoadBytes([]byte("pathDefaults:\n  "+option+": true\npaths:\n  cam:\n    source: "+source+"\n"), nil)
+		require.ErrorContains(t, err, "passthrough")
+	}
+	c, err := conf.LoadBytes([]byte("pathDefaults:\n  record: true\n"), nil)
+	require.NoError(t, err)
+	_, err = c.ReceiverPath("cam", source, true, false, nil)
+	require.ErrorContains(t, err, "passthrough")
+}
+
 func TestGB28181Ports(t *testing.T) {
 	c, err := conf.LoadBytes([]byte("gb28181PortRange: 30000-30500"), nil)
 	require.NoError(t, err)

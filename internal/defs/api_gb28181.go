@@ -32,6 +32,10 @@ type APIGB28181Open struct {
 	Port uint16 `json:"port"`
 	// Nonzero uint32 as a decimal string. Empty generates a live SSRC.
 	SSRC string `json:"ssrc"`
+	// Expected RTP payload type, from 96 to 127. Defaults to 96.
+	PayloadType uint8 `json:"payloadType"`
+	// Publish the original PS/90000 RTP packets without demultiplexing. Incompatible with recording.
+	Passthrough bool `json:"passthrough"`
 	// udp (default), tcp-passive (alias tcp) or tcp-active.
 	Transport string `json:"transport"`
 	// Required peer IP:port for tcp-active only.
@@ -60,16 +64,18 @@ type APIGB28181Close struct {
 
 // APIGB28181Session describes a bound listener or an established outgoing TCP connection.
 type APIGB28181Session struct {
-	ID         string    `json:"id"`
-	Stream     string    `json:"stream"`
-	Created    time.Time `json:"created"`
-	LocalAddr  string    `json:"localAddr"`
-	RemoteAddr string    `json:"remoteAddr"`
-	Port       uint16    `json:"port"`
-	SSRC       string    `json:"ssrc"`
-	Transport  string    `json:"transport"`
-	Multiplex  bool      `json:"multiplex"`
-	Timeout    uint32    `json:"timeout"`
+	ID          string    `json:"id"`
+	Stream      string    `json:"stream"`
+	Created     time.Time `json:"created"`
+	LocalAddr   string    `json:"localAddr"`
+	RemoteAddr  string    `json:"remoteAddr"`
+	Port        uint16    `json:"port"`
+	SSRC        string    `json:"ssrc"`
+	PayloadType uint8     `json:"payloadType"`
+	Passthrough bool      `json:"passthrough"`
+	Transport   string    `json:"transport"`
+	Multiplex   bool      `json:"multiplex"`
+	Timeout     uint32    `json:"timeout"`
 	// Matching RTP packets received, excluding receiver keepalives.
 	InboundRTPPackets uint64 `json:"inboundRTPPackets"`
 	// Effective recording configuration, independent of media availability.
@@ -100,9 +106,9 @@ type APIGB28181SendOpen struct {
 	SSRC string `json:"ssrc"`
 	// RTP payload type, from 96 to 127. Defaults to 96.
 	PayloadType uint8 `json:"payloadType"`
-	// Skip audio tracks when sending.
+	// Skip audio tracks when sending. Unavailable for PS passthrough.
 	OnlyVideo bool `json:"onlyVideo"`
-	// Skip video tracks and send audio only.
+	// Skip video tracks and send audio only. Unavailable for PS passthrough.
 	OnlyAudio bool `json:"onlyAudio"`
 	// Seconds to wait for a tcp-passive peer connection before closing. Defaults to 30.
 	Timeout uint32 `json:"timeout"`
@@ -121,25 +127,30 @@ type APIGB28181SendClose struct {
 // APIGB28181SendSession describes an active GB28181 PS/RTP sender session.
 type APIGB28181SendSession struct {
 	// Selected tracks for the unified statistics snapshot.
-	Codecs                  []string            `json:"-"`
-	ID                      string              `json:"id"`
-	Stream                  string              `json:"stream"`
-	Created                 time.Time           `json:"created"`
-	State                   APIGB28181SendState `json:"state"`
-	Transport               string              `json:"transport"`
-	LocalAddr               string              `json:"localAddr"`
-	LocalPort               uint16              `json:"localPort"`
-	Multiplex               bool                `json:"multiplex"`
-	RemoteAddr              string              `json:"remoteAddr"`
-	SSRC                    string              `json:"ssrc"`
-	PayloadType             uint8               `json:"payloadType"`
-	OnlyVideo               bool                `json:"onlyVideo"`
-	OnlyAudio               bool                `json:"onlyAudio"`
-	Timeout                 uint32              `json:"timeout"`
-	OutboundBytes           uint64              `json:"outboundBytes"`
-	OutboundRTPPackets      uint64              `json:"outboundRTPPackets"`
-	OutboundFramesDiscarded uint64              `json:"outboundFramesDiscarded"`
-	LastError               string              `json:"lastError"`
+	Codecs             []string            `json:"-"`
+	ID                 string              `json:"id"`
+	Stream             string              `json:"stream"`
+	Created            time.Time           `json:"created"`
+	State              APIGB28181SendState `json:"state"`
+	Transport          string              `json:"transport"`
+	LocalAddr          string              `json:"localAddr"`
+	LocalPort          uint16              `json:"localPort"`
+	Multiplex          bool                `json:"multiplex"`
+	RemoteAddr         string              `json:"remoteAddr"`
+	SSRC               string              `json:"ssrc"`
+	PayloadType        uint8               `json:"payloadType"`
+	Passthrough        bool                `json:"passthrough"`
+	OnlyVideo          bool                `json:"onlyVideo"`
+	OnlyAudio          bool                `json:"onlyAudio"`
+	Timeout            uint32              `json:"timeout"`
+	OutboundBytes      uint64              `json:"outboundBytes"`
+	OutboundRTPPackets uint64              `json:"outboundRTPPackets"`
+	// Additional packets emitted by splitting PS over UDP, included in outboundRTPPackets.
+	ExtraRTPPackets uint64 `json:"extraRTPPackets"`
+	// PS packets that could not fit the UDP limit even after splitting.
+	OversizedRTPPacketsDropped uint64 `json:"oversizedRTPPacketsDropped"`
+	OutboundFramesDiscarded    uint64 `json:"outboundFramesDiscarded"`
+	LastError                  string `json:"lastError"`
 }
 
 // APIGB28181SendSessionList is a paginated list of GB28181 sender sessions.

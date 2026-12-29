@@ -30,7 +30,7 @@ func TestGB28181AudioSelection(t *testing.T) {
 	} {
 		t.Run(ca.name, func(t *testing.T) {
 			pc := &webrtc.PeerConnection{UDPMaxPayloadSize: 1462}
-			r := &stream.Reader{GB28181: ca.gb, Parent: test.NilLogger}
+			r := &stream.Reader{CameraSource: ca.gb, Parent: test.NilLogger}
 			require.NoError(t, webrtc.FromStream(&description.Session{Medias: ca.medias}, r, pc))
 			require.Len(t, pc.OutboundTracks, len(ca.want))
 			for i, mime := range ca.want {

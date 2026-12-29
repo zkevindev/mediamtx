@@ -38,7 +38,7 @@ func TestSharedAudio(t *testing.T) {
 	g := &format.G711{PayloadTyp: 8, SampleRate: 8000, ChannelCount: 1}
 	m := &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{g}}
 	s := &stream.Stream{
-		GB28181: true, OrigDesc: &description.Session{Medias: []*description.Media{m}},
+		CameraSource: true, OrigDesc: &description.Session{Medias: []*description.Media{m}},
 		WriteQueueSize: 8, UDPMaxPayloadSize: 1462, Parent: test.NilLogger,
 	}
 	require.NoError(t, s.Initialize())
@@ -49,7 +49,7 @@ func TestSharedAudio(t *testing.T) {
 
 	var c countingAudio
 	subscribe := func(cb stream.OnDataFunc) *stream.Reader {
-		r := &stream.Reader{GB28181: true, Parent: test.NilLogger}
+		r := &stream.Reader{CameraSource: true, Parent: test.NilLogger}
 		r.TranscodeAudio(g, &format.MPEG4Audio{}, c.create)
 		r.OnData(m, g, cb)
 		require.Equal(t, []format.Format{g}, r.Formats())
@@ -72,7 +72,7 @@ func TestSharedAudio(t *testing.T) {
 	}
 
 	raw := make(chan *unit.Unit, 64)
-	native := &stream.Reader{GB28181: true, Parent: test.NilLogger}
+	native := &stream.Reader{CameraSource: true, Parent: test.NilLogger}
 	native.OnData(m, g, func(u *unit.Unit) error { raw <- u; return nil })
 	require.Equal(t, []format.Format{g}, native.OutputFormats())
 	s.AddReader(native)

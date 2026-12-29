@@ -378,7 +378,7 @@ func setupVideoTrack(
 				}
 
 				if !firstReceived {
-					if r.GB28181 && !h265.IsRandomAccess(u.Payload.(unit.PayloadH265)) {
+					if r.CameraSource && !h265.IsRandomAccess(u.Payload.(unit.PayloadH265)) {
 						return nil
 					}
 					firstReceived = true
@@ -442,7 +442,7 @@ func setupVideoTrack(
 				}
 
 				if !firstReceived {
-					if r.GB28181 && !h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
+					if r.CameraSource && !h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
 						return nil
 					}
 					firstReceived = true

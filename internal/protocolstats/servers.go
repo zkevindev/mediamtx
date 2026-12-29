@@ -79,6 +79,10 @@ func (s Servers) staticSource(p *defs.APIPath) *Connection {
 		Created: *p.OnlineTime, InboundBytes: p.InboundBytes,
 	}
 	switch p.Source.Type {
+	case defs.APIPathSourceTypeJT1078Source:
+		if j := p.Source.JT1078; j != nil {
+			c.RemoteAddr, c.InboundBytes, c.OutboundBytes, c.JT1078 = j.RemoteAddr, j.InboundBytes, j.OutboundBytes, j
+		}
 	case defs.APIPathSourceTypeGB28181Source:
 		if g := p.Source.GB28181; g != nil {
 			c.RemoteAddr, c.InboundBytes, c.GB28181 = g.RemoteAddr, g.InboundBytes, g

@@ -1,4 +1,4 @@
-// Package audiotranscode implements audio fallbacks for GB28181 readers.
+// Package audiotranscode implements audio fallbacks for camera readers.
 // Readers of the same source track share the codec and its timeline.
 package audiotranscode
 
@@ -16,13 +16,13 @@ import (
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
-// SetupAAC selects the native track or requests shared conversion of GB28181 G.711.
+// SetupAAC selects the native track or requests shared conversion of camera G.711.
 func SetupAAC(r *stream.Reader, f format.Format) *format.MPEG4Audio {
 	switch v := f.(type) {
 	case *format.MPEG4Audio:
 		return v
 	case *format.G711:
-		if r.GB28181 && v.SampleRate == 8000 && v.ChannelCount == 1 {
+		if r.CameraSource && v.SampleRate == 8000 && v.ChannelCount == 1 {
 			aac := &format.MPEG4Audio{Config: &mpeg4audio.AudioSpecificConfig{
 				Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 8000, ChannelConfig: 1,
 			}}
@@ -51,10 +51,10 @@ func FindAAC(desc *description.Session, r *stream.Reader, cb stream.OnDataFunc) 
 	return aac
 }
 
-// SetupOpus requests shared conversion of mono or stereo GB28181 AAC-LC.
+// SetupOpus requests shared conversion of mono or stereo camera AAC-LC.
 func SetupOpus(r *stream.Reader, aac *format.MPEG4Audio) bool {
 	cfg := aac.Config
-	if !r.GB28181 || cfg == nil || cfg.Type != mpeg4audio.ObjectTypeAACLC || cfg.SampleRate <= 0 ||
+	if !r.CameraSource || cfg == nil || cfg.Type != mpeg4audio.ObjectTypeAACLC || cfg.SampleRate <= 0 ||
 		(cfg.ChannelConfig != 1 && cfg.ChannelConfig != 2) {
 		return false
 	}

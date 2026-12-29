@@ -15,6 +15,44 @@ security: []
 
 components:
   responses:
+    JT1078Result:
+      description: Bound JT/T 1078 receiver.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code:
+                type: integer
+                enum: [0]
+              data:
+                $ref: "#/components/schemas/JT1078Session"
+
+    JT1078OK:
+      description: Operation completed.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code:
+                type: integer
+                enum: [0]
+
+    JT1078Conflict:
+      description: Unavailable route, port or media peer, or stale session ID.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    JT1078NotFound:
+      description: No such temporary JT/T 1078 receiver.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
     GB28181Conflict:
       description: Stream or SSRC conflict, unavailable socket, failed dial or stale session ID.
       content:
@@ -112,6 +150,7 @@ components:
 
     StaticSourceTypeSpecific:
       oneOf:
+        - $ref: "#/components/schemas/JT1078Source"
         - $ref: "#/components/schemas/StaticSourceTypeSpecificGB28181"
         - $ref: "#/components/schemas/StaticSourceTypeSpecificRTMP"
         - $ref: "#/components/schemas/StaticSourceTypeSpecificMoQ"
@@ -213,6 +252,7 @@ components:
     PathSourceType:
       type: string
       enum:
+        - jt1078Source
         - gb28181Source
         - hlsSource
         - redirect
@@ -284,6 +324,7 @@ components:
         - G711
         - LPCM
         - MPEG-TS
+        - MPEG-PS
         - KLV
         - Generic
 
@@ -335,6 +376,153 @@ components:
         - read
         - publish
 
+    JT1078Open:
+      type: object
+      properties:
+        channel:
+          type: integer
+          format: uint64
+        ip:
+          type: string
+          description: Local listener IP. Defaults to 127.0.0.1.
+        port:
+          type: integer
+          format: uint64
+          description: Zero allocates a dedicated port. Fixed ports can be shared by SIM and channel.
+        record:
+          type: boolean
+        sim:
+          type: string
+          description: Decimal SIM. Up to 12 digits uses six BCD bytes, 13..20 uses ten.
+        stream:
+          type: string
+        timeout:
+          type: integer
+          format: uint64
+          description: Seconds without matching media or keepalive. Zero disables idle expiry.
+        transport:
+          type: string
+          description: tcp (passive, default) or udp.
+
+    JT1078Target:
+      type: object
+      properties:
+        id:
+          type: string
+        stream:
+          type: string
+
+    JT1078Audio:
+      type: object
+      properties:
+        id:
+          type: string
+        pcma:
+          type: string
+          description: Base64-encoded raw mono A-law, 8 kHz, 1..950 samples.
+        pcmu:
+          type: string
+          description: Base64-encoded raw mono mu-law, 8 kHz, 1..950 samples.
+        stream:
+          type: string
+
+    JT1078Listener:
+      type: object
+      properties:
+        bytes:
+          type: integer
+          format: uint64
+        filteredPackets:
+          type: integer
+          format: uint64
+          description: Transparent data, conflicting senders or route changes on a TCP connection.
+        invalidPackets:
+          type: integer
+          format: uint64
+        packets:
+          type: integer
+          format: uint64
+          description: Complete packets and their bytes, including unmatched and filtered traffic.
+        queueDrops:
+          type: integer
+          format: uint64
+        routes:
+          type: integer
+          format: int64
+        unknownRoutes:
+          type: integer
+          format: uint64
+          description: Packets whose SIM and channel do not match a subscribed route.
+
+    JT1078Source:
+      type: object
+      properties:
+        channel:
+          type: integer
+          format: uint64
+        decodeErrors:
+          type: integer
+          format: uint64
+        inboundBytes:
+          type: integer
+          format: uint64
+        inboundPackets:
+          type: integer
+          format: uint64
+        latePackets:
+          type: integer
+          format: uint64
+        listener:
+          $ref: "#/components/schemas/JT1078Listener"
+          description: Shared by all routes on this transport and local address. Do not sum across paths.
+        localAddr:
+          type: string
+        missingPackets:
+          type: integer
+          format: uint64
+          description: UDP sequence gaps after reordering, buffered packets recovered, and late or duplicate packets.
+        outboundBytes:
+          type: integer
+          format: uint64
+        outboundPackets:
+          type: integer
+          format: uint64
+        queueDrops:
+          type: integer
+          format: uint64
+        remoteAddr:
+          type: string
+        reorderedPackets:
+          type: integer
+          format: uint64
+        sim:
+          type: string
+        transport:
+          type: string
+
+    JT1078Session:
+      type: object
+      properties:
+        id:
+          type: string
+        online:
+          type: boolean
+        port:
+          type: integer
+          format: uint64
+        record:
+          type: boolean
+        source:
+          type: object
+          allOf:
+            - $ref: "#/components/schemas/JT1078Source"
+          nullable: true
+        stream:
+          type: string
+        timeout:
+          type: integer
+          format: uint64
+
     GB28181Open:
       type: object
       properties:
@@ -344,6 +532,13 @@ components:
         multiplex:
           type: boolean
           description: Share a listener by SSRC. Only for UDP and passive TCP.
+        passthrough:
+          type: boolean
+          description: Publish the original PS/90000 RTP packets without demultiplexing. Incompatible with recording.
+        payloadType:
+          type: integer
+          format: uint64
+          description: Expected RTP payload type, from 96 to 127. Defaults to 96.
         port:
           type: integer
           format: uint64
@@ -407,6 +602,11 @@ components:
         online:
           type: boolean
           description: True when the media stream is online.
+        passthrough:
+          type: boolean
+        payloadType:
+          type: integer
+          format: uint64
         port:
           type: integer
           format: uint64
@@ -443,10 +643,10 @@ components:
           description: Share one local UDP socket across multiple senders with the same localIP and requested localPort.
         onlyAudio:
           type: boolean
-          description: Skip video tracks and send audio only.
+          description: Skip video tracks and send audio only. Unavailable for PS passthrough.
         onlyVideo:
           type: boolean
-          description: Skip audio tracks when sending.
+          description: Skip audio tracks when sending. Unavailable for PS passthrough.
         payloadType:
           type: integer
           format: uint64
@@ -486,6 +686,10 @@ components:
       properties:
         created:
           type: string
+        extraRTPPackets:
+          type: integer
+          format: uint64
+          description: Additional packets emitted by splitting PS over UDP, included in outboundRTPPackets.
         id:
           type: string
         lastError:
@@ -510,6 +714,12 @@ components:
         outboundRTPPackets:
           type: integer
           format: uint64
+        oversizedRTPPacketsDropped:
+          type: integer
+          format: uint64
+          description: PS packets that could not fit the UDP limit even after splitting.
+        passthrough:
+          type: boolean
         payloadType:
           type: integer
           format: uint64
@@ -518,7 +728,7 @@ components:
         ssrc:
           type: string
         state:
-          type: string
+          $ref: "#/components/schemas/GB28181SendState"
         stream:
           type: string
         timeout:
@@ -605,6 +815,11 @@ components:
         inboundBytes:
           type: integer
           format: uint64
+        jt1078:
+          type: object
+          allOf:
+            - $ref: "#/components/schemas/JT1078Source"
+          nullable: true
         kickable:
           type: boolean
         outboundBytes:
@@ -1980,6 +2195,11 @@ components:
           nullable: true
         id:
           type: string
+        jt1078:
+          type: object
+          allOf:
+            - $ref: "#/components/schemas/JT1078Source"
+          nullable: true
         type:
           $ref: "#/components/schemas/PathSourceType"
 
@@ -3041,7 +3261,13 @@ components:
         inboundRTPPacketsInError:
           type: integer
           format: uint64
+        inboundRTPPacketsLate:
+          type: integer
+          format: uint64
         inboundRTPPacketsLost:
+          type: integer
+          format: uint64
+        inboundRTPPacketsReordered:
           type: integer
           format: uint64
         listener:
@@ -3053,6 +3279,11 @@ components:
           type: string
         multiplex:
           type: boolean
+        passthrough:
+          type: boolean
+        payloadType:
+          type: integer
+          format: uint64
         queueDrops:
           type: integer
           format: uint64
@@ -3540,11 +3771,165 @@ components:
           format: int64
 
 paths:
+  /v3/jt1078/open:
+    post:
+      operationId: jt1078Open
+      tags: [JT1078]
+      summary: Bind a temporary JT/T 1078 media receiver.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/JT1078Open"
+                - type: object
+                  required: [stream, sim, channel]
+      responses:
+        "200":
+          $ref: "#/components/responses/JT1078Result"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/JT1078Conflict"
+
+  /v3/jt1078/close:
+    post:
+      operationId: jt1078Close
+      tags: [JT1078]
+      summary: Release the specified receiver and its route.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/JT1078Target"
+                - type: object
+                  required: [stream, id]
+      responses:
+        "200":
+          $ref: "#/components/responses/JT1078OK"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/JT1078NotFound"
+        "409":
+          $ref: "#/components/responses/JT1078Conflict"
+
+  /v3/jt1078/keepalive:
+    post:
+      operationId: jt1078Keepalive
+      tags: [JT1078]
+      summary: Refresh the read and idle deadlines of a paused receiver.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/JT1078Target"
+                - type: object
+                  required: [stream, id]
+      responses:
+        "200":
+          $ref: "#/components/responses/JT1078OK"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/JT1078NotFound"
+        "409":
+          $ref: "#/components/responses/JT1078Conflict"
+
+  /v3/jt1078/audio:
+    post:
+      operationId: jt1078Audio
+      tags: [JT1078]
+      summary: Send one PCMA or PCMU block to the current TCP or UDP peer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/JT1078Audio"
+                - type: object
+                  required: [stream, id]
+                  oneOf:
+                    - required: [pcma]
+                    - required: [pcmu]
+      responses:
+        "200":
+          $ref: "#/components/responses/JT1078OK"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/JT1078NotFound"
+        "409":
+          $ref: "#/components/responses/JT1078Conflict"
+
+  /v3/jt1078/get/{stream}:
+    get:
+      operationId: jt1078Get
+      tags: [JT1078]
+      summary: Inspect one temporary receiver.
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/JT1078Result"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/JT1078NotFound"
+
+  /v3/jt1078/list:
+    get:
+      operationId: jt1078List
+      tags: [JT1078]
+      summary: List temporary receivers.
+      responses:
+        "200":
+          description: Receivers sorted by stream name.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum: [0]
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/JT1078Session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
   /v3/gb28181/open:
     post:
       operationId: gb28181Open
       tags: [GB28181]
       summary: Bind a temporary PS/RTP receiver or return an identical existing session.
+      description: |
+        Set passthrough to true to expose a single PS/90000 RTP track to RTSP clients and cascade senders.
+        The first matching packet brings this path online. Passthrough cannot be combined with recording.
+        RTSP over UDP and TCP splits oversized PS packets to fit udpMaxPayloadSize, reserving 10 bytes
+        when RTSP encryption is optional or strict.
       requestBody:
         required: true
         content:
@@ -3685,6 +4070,12 @@ paths:
       operationId: gb28181SendOpen
       tags: [GB28181]
       summary: Start a temporary PS/RTP sender for GB28181 cascade or talk.
+      description: |
+        A single PS/90000 track is relayed without demultiplexing. The sender rewrites SSRC and payload type
+        and preserves PS bytes and timestamps. TCP preserves packet boundaries, sequence numbers and markers.
+        UDP splits oversized packets to fit udpMaxPayloadSize, adjusts sequence numbers and carries the
+        original marker on the last fragment. See extraRTPPackets and oversizedRTPPacketsDropped in sender status.
+        Audio and video filters are unavailable in this mode.
       requestBody:
         required: true
         content:

@@ -34,7 +34,7 @@ func newCacheTest(t *testing.T, video format.Format) *cacheTest {
 	}
 	c.st = &stream.Stream{
 		OrigDesc:          &description.Session{Medias: []*description.Media{c.video, c.audio}},
-		UDPMaxPayloadSize: 1462, WriteQueueSize: 8, GB28181: true, Parent: test.NilLogger,
+		UDPMaxPayloadSize: 1462, WriteQueueSize: 8, CameraSource: true, Parent: test.NilLogger,
 	}
 	require.NoError(t, c.st.Initialize())
 	t.Cleanup(c.st.Close)
@@ -331,7 +331,7 @@ func TestGOPCacheHEVCReorder(t *testing.T) {
 func TestGOPCacheTranscodedAudio(t *testing.T) {
 	c := newCacheTest(t, test.FormatH264)
 	var encoders countingAudio
-	r := &stream.Reader{Parent: test.NilLogger, GB28181: true}
+	r := &stream.Reader{Parent: test.NilLogger, CameraSource: true}
 	input := c.audio.Formats[0]
 	r.TranscodeAudio(input, test.FormatMPEG4Audio, encoders.create)
 	r.OnData(c.video, test.FormatH264, func(*unit.Unit) error { return nil })

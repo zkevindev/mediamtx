@@ -778,7 +778,7 @@ func (p *Core) createResources(initial bool) error {
 
 	if p.pathManager == nil {
 		p.pathManager = &pathManager{
-			gbConfig:           p.apiConfigSnapshot,
+			receiverConfig:     p.apiConfigSnapshot,
 			logLevel:           p.conf.LogLevel,
 			dumpPackets:        p.conf.DumpPackets,
 			rtspAddress:        p.conf.RTSPAddress,
@@ -1084,6 +1084,7 @@ func (p *Core) createResources(initial bool) error {
 		p.api == nil {
 		i := &api.API{
 			GB28181:        p.pathManager,
+			JT1078:         p.pathManager,
 			Protocols:      p.protocolServers(),
 			Version:        string(version),
 			Started:        started,

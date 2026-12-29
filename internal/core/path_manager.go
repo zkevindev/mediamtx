@@ -19,6 +19,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/metrics"
 	"github.com/bluenviron/mediamtx/internal/servers/hls"
 	"github.com/bluenviron/mediamtx/internal/staticsources/gb28181"
+	"github.com/bluenviron/mediamtx/internal/staticsources/jt1078"
 )
 
 func pathConfCanBeUpdated(oldPathConf *conf.Path, newPathConf *conf.Path) bool {
@@ -103,28 +104,30 @@ type pathManager struct {
 	rtspEncryption     conf.Encryption
 	supportsIPv6       bool
 	pathConfs          map[string]*conf.Path
-	gbConfig           func() *conf.Conf
+	receiverConfig     func() *conf.Conf
 	authManager        pathManagerAuthManager
 	externalCmdPool    *externalcmd.Pool
 	metrics            *metrics.Metrics
 	parent             pathManagerParent
 
-	ctx         context.Context
-	ctxCancel   func()
-	wg          sync.WaitGroup
-	hlsServer   *hls.Server
-	paths       map[string]*path
-	gbPool      gb28181.Pool
-	gbSessions  map[string]*gbSession
-	gbTicker    *time.Ticker
-	gbSendersMu sync.Mutex
-	gbSenders   map[string]*gbSender
+	ctx            context.Context
+	ctxCancel      func()
+	wg             sync.WaitGroup
+	hlsServer      *hls.Server
+	paths          map[string]*path
+	jtPool         jt1078.Pool
+	jtSessions     map[string]*jtSession
+	gbPool         gb28181.Pool
+	gbSessions     map[string]*gbSession
+	receiverTicker *time.Ticker
+	gbSendersMu    sync.Mutex
+	gbSenders      map[string]*gbSender
 
 	gbSendPoolMu sync.Mutex
 	gbSendPool   map[string]*sharedUDPSender
 
 	// in
-	chGB                  chan func()
+	chReceiver            chan func()
 	chReloadConf          chan map[string]*conf.Path
 	chSetHLSServer        chan pathSetHLSServerReq
 	chRemovePath          chan *path
@@ -149,12 +152,13 @@ func (pm *pathManager) initialize() {
 	pm.ctxCancel = ctxCancel
 	pm.paths = make(map[string]*path)
 	pm.pathConfs = maps.Clone(pm.pathConfs)
-	pm.chGB = make(chan func())
+	pm.chReceiver = make(chan func())
+	pm.jtSessions = make(map[string]*jtSession)
 	pm.gbSessions = make(map[string]*gbSession)
 	pm.gbSenders = make(map[string]*gbSender)
 	pm.gbSendPool = make(map[string]*sharedUDPSender)
-	pm.gbTicker = time.NewTicker(time.Second)
-	pm.gbTicker.Stop()
+	pm.receiverTicker = time.NewTicker(time.Second)
+	pm.receiverTicker.Stop()
 	pm.chReloadConf = make(chan map[string]*conf.Path)
 	pm.chSetHLSServer = make(chan pathSetHLSServerReq)
 	pm.chRemovePath = make(chan *path)
@@ -206,15 +210,16 @@ func (pm *pathManager) Log(level logger.Level, format string, args ...any) {
 
 func (pm *pathManager) run() {
 	defer pm.wg.Done()
-	defer pm.gbTicker.Stop()
+	defer pm.receiverTicker.Stop()
 
 outer:
 	for {
 		select {
-		case fn := <-pm.chGB:
+		case fn := <-pm.chReceiver:
 			fn()
-		case <-pm.gbTicker.C:
+		case <-pm.receiverTicker.C:
 			pm.expireGB()
+			pm.expireJT()
 		case newPaths := <-pm.chReloadConf:
 			pm.doReloadConf(newPaths)
 
@@ -276,6 +281,13 @@ func (pm *pathManager) doReloadConf(newPaths map[string]*conf.Path) {
 	// Keep transient sessions across unrelated reloads. An explicit configured
 	// path takes ownership of its name and cannot be closed by a stale session.
 	newPaths = maps.Clone(newPaths)
+	for name := range pm.jtSessions {
+		if _, exists := newPaths[name]; exists {
+			pm.removeJT(name)
+		} else {
+			newPaths[name] = pm.pathConfs[name]
+		}
+	}
 	for name := range pm.gbSessions {
 		if _, exists := newPaths[name]; exists {
 			pm.removeGB(name)
@@ -558,6 +570,7 @@ func (pm *pathManager) createPath(
 	pa := &path{
 		parentCtx:          pm.ctx,
 		gbPool:             &pm.gbPool,
+		jtPool:             &pm.jtPool,
 		logLevel:           pm.logLevel,
 		dumpPackets:        pm.dumpPackets,
 		rtspAddress:        pm.rtspAddress,
@@ -575,6 +588,9 @@ func (pm *pathManager) createPath(
 		wg:                 &pm.wg,
 		externalCmdPool:    pm.externalCmdPool,
 		parent:             pm,
+	}
+	if session := pm.jtSessions[name]; session != nil {
+		pa.jtReceiver = session.receiver
 	}
 	if session := pm.gbSessions[name]; session != nil {
 		pa.gbReceiver = session.receiver

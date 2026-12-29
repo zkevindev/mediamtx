@@ -17,9 +17,11 @@ type OnDataFunc func(*unit.Unit) error
 
 // Reader is a stream reader.
 type Reader struct {
-	GB28181           bool
+	CameraSource      bool
 	SkipOutboundBytes bool
-	Parent            logger.Writer
+	// Deliver original PS packets to outputs that handle their own RTP size limit.
+	PreserveMPEGPSPackets bool
+	Parent                logger.Writer
 
 	audioTranscoders        map[format.Format]audioConversion
 	onDatas                 map[*description.Media]map[format.Format]OnDataFunc

@@ -594,7 +594,7 @@ func (s *session) runRead(errGroupCtx context.Context, errGroup *errgroup.Group,
 		Log:                          s,
 	}
 
-	r := &stream.Reader{GB28181: res.Stream.GB28181, Parent: s}
+	r := &stream.Reader{CameraSource: res.Stream.CameraSource, Parent: s}
 
 	err = webrtc.FromStream(res.Stream.OrigDesc, r, pc)
 	if err != nil {

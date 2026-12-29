@@ -6,7 +6,7 @@ import {
   entryName,
   protocol,
   traffic,
-  type GB,
+  type MediaListener,
   type Status,
 } from "./data";
 const props = defineProps<{ data: Status }>();
@@ -62,13 +62,29 @@ const formats = computed(() => {
       add(c.hevcMode === "legacy" ? "HEVC · CodecID 12" : "HEVC · Enhanced");
   return map;
 });
-const ports = computed(() => {
-  const map = new Map<string, GB>();
+const portGroups = computed(() => {
+  // Listener counters are repeated on every route. Show each socket once.
+  type Port = MediaListener & { unknown: number };
+  const gb = new Map<string, Port>();
+  const jt = new Map<string, Port>();
   for (const p of props.data.paths || []) {
     const g = p.source?.gb28181;
-    if (g?.listener) map.set(g.transport + " · " + g.localAddr, g);
+    if (g?.listener)
+      gb.set(g.transport + " · " + g.localAddr, {
+        ...g.listener,
+        unknown: g.listener.unknownSSRC,
+      });
+    const j = p.source?.jt1078;
+    if (j?.listener)
+      jt.set(j.transport.toUpperCase() + " · " + j.localAddr, {
+        ...j.listener,
+        unknown: j.listener.unknownRoutes,
+      });
   }
-  return map;
+  return [
+    { name: "国标共享端口", unknown: "未知 SSRC", ports: gb },
+    { name: "JT/T 1078 监听端口", unknown: "未匹配 SIM / 通道", ports: jt },
+  ].filter((g) => g.ports.size);
 });
 </script>
 
@@ -113,8 +129,8 @@ const ports = computed(() => {
         >{{ name }} <b>{{ n }}</b></span
       >
     </div>
-    <details v-if="ports.size" open>
-      <summary>国标共享端口 · {{ ports.size }}</summary>
+    <details v-for="group in portGroups" :key="group.name" open>
+      <summary>{{ group.name }} · {{ group.ports.size }}</summary>
       <div class="scroll">
         <table>
           <thead>
@@ -122,24 +138,22 @@ const ports = computed(() => {
               <th>监听地址</th>
               <th>路由</th>
               <th>收包 / 流量</th>
-              <th>未知 SSRC</th>
+              <th>{{ group.unknown }}</th>
               <th>过滤 / 无效</th>
               <th>队列丢包</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="[name, g] of ports" :key="name">
+            <tr v-for="[name, port] of group.ports" :key="name">
               <td>{{ name }}</td>
-              <td>{{ g.listener!.routes }}</td>
+              <td>{{ port.routes }}</td>
+              <td>{{ port.packets }} / {{ traffic(port.bytes) }}</td>
+              <td>{{ port.unknown }}</td>
               <td>
-                {{ g.listener!.packets }} / {{ traffic(g.listener!.bytes) }}
+                {{ port.filteredPackets }} /
+                {{ port.invalidPackets }}
               </td>
-              <td>{{ g.listener!.unknownSSRC }}</td>
-              <td>
-                {{ g.listener!.filteredPackets }} /
-                {{ g.listener!.invalidPackets }}
-              </td>
-              <td>{{ g.listener!.queueDrops }}</td>
+              <td>{{ port.queueDrops }}</td>
             </tr>
           </tbody>
         </table>

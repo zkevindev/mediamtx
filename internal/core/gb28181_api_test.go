@@ -52,6 +52,8 @@ func TestGB28181SessionAPI(t *testing.T) {
 		`{}`, `{"stream":"all_others"}`, `{"stream":"~.*"}`, `{"stream":"../a"}`,
 		`{"stream":"cam","ssrc":"4294967296"}`, `{"stream":"cam","port":65536}`,
 		`{"stream":"cam","transport":"tcp-active","multiplex":true,"remoteAddr":"127.0.0.1:30000"}`,
+		`{"stream":"cam","passthrough":true,"record":true}`,
+		`{"stream":"cam","payloadType":95}`, `{"stream":"cam","payloadType":128}`,
 		`{"stream":"cam","ip":"invalid"}`, `{"stream":"cam","typo":true}`,
 	} {
 		checkStatus("open", body, http.StatusBadRequest)
@@ -72,6 +74,12 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.True(t, first.Data.Listening)
 	require.False(t, first.Data.Online)
 	require.False(t, first.Data.Record)
+	require.False(t, first.Data.Passthrough)
+	require.Equal(t, uint8(96), first.Data.PayloadType)
+	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","passthrough":true}`,
+		http.StatusConflict)
+	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","payloadType":97}`,
+		http.StatusConflict)
 	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","record":true}`,
 		http.StatusConflict)
 	checkStatus("keepalive", `{"stream":"gb/cam"}`, http.StatusBadRequest)
@@ -79,6 +87,7 @@ func TestGB28181SessionAPI(t *testing.T) {
 	checkStatus("keepalive", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
 	checkStatus("keepalive", `{"stream":"gb/cam","id":"`+first.Data.ID+`"}`, http.StatusOK)
 	require.NotContains(t, p.apiConfigSnapshot().Paths, req.Stream)
+	req.PayloadType = 96 // Explicit and implicit defaults are the same request.
 	httpRequest(t, client, http.MethodPost, base+"open", req, &second)
 	require.Equal(t, first.Data.ID, second.Data.ID)
 	checkStatus("open", `{"stream":"gb/cam","ssrc":"2"}`, http.StatusConflict)

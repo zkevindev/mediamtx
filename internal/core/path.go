@@ -24,6 +24,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/recorder"
 	"github.com/bluenviron/mediamtx/internal/staticsources"
 	"github.com/bluenviron/mediamtx/internal/staticsources/gb28181"
+	"github.com/bluenviron/mediamtx/internal/staticsources/jt1078"
 	"github.com/bluenviron/mediamtx/internal/stream"
 )
 
@@ -115,6 +116,8 @@ type path struct {
 	parentCtx          context.Context
 	gbPool             *gb28181.Pool
 	gbReceiver         *gb28181.Receiver
+	jtPool             *jt1078.Pool
+	jtReceiver         *jt1078.Receiver
 	logLevel           conf.LogLevel
 	dumpPackets        bool
 	rtspAddress        string
@@ -261,6 +264,8 @@ func (pa *path) run() {
 			Conf:               pa.conf,
 			GB28181Pool:        pa.gbPool,
 			GB28181Receiver:    pa.gbReceiver,
+			JT1078Pool:         pa.jtPool,
+			JT1078Receiver:     pa.jtReceiver,
 			LogLevel:           pa.logLevel,
 			DumpPackets:        pa.dumpPackets,
 			ReadTimeout:        pa.readTimeout,
@@ -504,10 +509,10 @@ func (pa *path) doReloadConf(newConf *conf.Path) {
 }
 
 func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
-	// GB devices can replace their stream map in an existing RTP session.
+	// GB28181 and JT1078 devices can change tracks during a session.
 	// Readers with negotiated formats must reconnect. Cascade senders can
 	// publish a new PSM over their existing transport.
-	changing := pa.stream != nil && pa.stream.GB28181 && !pa.conf.AlwaysAvailable
+	changing := pa.stream != nil && pa.stream.CameraSource && !pa.conf.AlwaysAvailable
 	var senders []*gbSender
 	if changing {
 		for r := range pa.readers {
@@ -1008,8 +1013,9 @@ func (pa *path) setAvailable(
 	replaceNTP bool,
 ) error {
 	strm := &stream.Stream{
-		GB28181: strings.HasPrefix(pa.conf.Source, "udp+gb28181://") ||
-			strings.HasPrefix(pa.conf.Source, "tcp+gb28181://"),
+		CameraSource: strings.HasPrefix(pa.conf.Source, "udp+gb28181://") ||
+			strings.HasPrefix(pa.conf.Source, "tcp+gb28181://") ||
+			strings.HasPrefix(pa.conf.Source, "udp+jt1078://") || strings.HasPrefix(pa.conf.Source, "tcp+jt1078://"),
 		OrigDesc:              desc,
 		AlwaysAvailable:       pa.conf.AlwaysAvailable,
 		AlwaysAvailableTracks: pa.conf.AlwaysAvailableTracks,

@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bluenviron/gortsplib/v5/pkg/rtpreceiver"
-	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/conf"
@@ -45,6 +43,7 @@ type Source struct {
 	peer                                               atomic.Pointer[peer]
 	shared                                             atomic.Pointer[listener]
 	packets, lost, bytes, invalid, decodeErrors, drops atomic.Uint64
+	reordered, late                                    atomic.Uint64
 }
 
 type peer struct {
@@ -78,6 +77,8 @@ func (s *Source) snapshot() *defs.APIStaticSourceTypeSpecificGB28181 {
 	item.InboundBytes = s.bytes.Load()
 	item.InboundRTPPackets = s.packets.Load()
 	item.InboundRTPPacketsLost = s.lost.Load()
+	item.InboundRTPPacketsReordered = s.reordered.Load()
+	item.InboundRTPPacketsLate = s.late.Load()
 	item.InboundRTPPacketsInError = s.invalid.Load()
 	item.DecodeErrors = s.decodeErrors.Load()
 	item.QueueDrops = s.drops.Load()
@@ -165,7 +166,7 @@ func (s *Source) runUDP(ctx context.Context, u *gb28181.URL) error {
 	stop := context.AfterFunc(ctx, closeListener)
 	defer stop()
 	addr := l.LocalAddr().String()
-	s.bound(&defs.APIStaticSourceTypeSpecificGB28181{LocalAddr: addr, Transport: "udp", SSRC: u.SSRC})
+	s.bound(u, &defs.APIStaticSourceTypeSpecificGB28181{LocalAddr: addr, Transport: "udp"})
 	defer s.info.Store(nil)
 	s.Log(logger.Info, "listening on %s (UDP)", addr)
 
@@ -193,8 +194,8 @@ func (s *Source) runTCP(ctx context.Context, u *gb28181.URL) error {
 		if err != nil {
 			return err
 		}
-		s.bound(&defs.APIStaticSourceTypeSpecificGB28181{
-			LocalAddr: conn.LocalAddr().String(), RemoteAddr: conn.RemoteAddr().String(), Transport: "tcp-active", SSRC: u.SSRC,
+		s.bound(u, &defs.APIStaticSourceTypeSpecificGB28181{
+			LocalAddr: conn.LocalAddr().String(), RemoteAddr: conn.RemoteAddr().String(), Transport: "tcp-active",
 		})
 		defer s.info.Store(nil)
 		return s.readTCP(ctx, u, conn)
@@ -208,7 +209,7 @@ func (s *Source) runTCP(ctx context.Context, u *gb28181.URL) error {
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	addr := l.Addr().String()
-	s.bound(&defs.APIStaticSourceTypeSpecificGB28181{LocalAddr: addr, Transport: "tcp-passive", SSRC: u.SSRC})
+	s.bound(u, &defs.APIStaticSourceTypeSpecificGB28181{LocalAddr: addr, Transport: "tcp-passive"})
 	defer s.info.Store(nil)
 	s.Log(logger.Info, "listening on %s (TCP)", addr)
 
@@ -250,7 +251,7 @@ func readTCPPacket(r io.Reader, buf []byte) (int, error) {
 }
 
 func (s *Source) readConn(ctx context.Context, u *gb28181.URL, conn net.Conn) error {
-	if s.Receiver != nil {
+	if u.TCP && s.Receiver != nil {
 		s.Receiver.setRefresh(conn.SetReadDeadline)
 		defer s.Receiver.setRefresh(nil)
 	}
@@ -286,23 +287,88 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		}
 	}()
 
-	var rr rtpreceiver.Receiver
+	var reorder udp.Reorderer[rtp.Packet]
+	deadlines := udpDeadlines{apply: setDeadline}
 	if !u.TCP {
-		rr.UnrealiableTransport = true
-		rr.Period = 10 * time.Second
-		rr.WritePacketRTCP = func(rtcp.Packet) {}
-		if err := rr.Initialize(); err != nil {
-			return err
+		setDeadline = deadlines.setIdle
+		if s.Receiver != nil {
+			s.Receiver.setRefresh(setDeadline)
+			defer s.Receiver.setRefresh(nil)
 		}
-		defer rr.Close()
 	}
 
 	ssrc := u.SSRC
 	var decoder gb28181.Decoder
-	var prev uint16
+	var prev, decodedSeq uint16
+	var decoded bool
 	started := false
+	deliver := func(pkts []*rtp.Packet) error {
+		for _, p := range pkts {
+			if u.Passthrough {
+				// UDP already owns a copy for reordering. TCP can reuse its
+				// read buffer before asynchronous readers consume this unit.
+				if u.TCP {
+					p = p.Clone()
+				}
+				if err := ss.writeRTP(p); err != nil {
+					return err
+				}
+				if err := setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
+					return err
+				}
+				continue
+			}
+			if decoded && p.SequenceNumber != decodedSeq+1 {
+				ss.lostPacket()
+			}
+			decoded, decodedSeq = true, p.SequenceNumber
+			packs, decodeErr := decoder.Decode(p)
+			if decodeErr != nil {
+				onDecodeError(decodeErr)
+			}
+			for _, pack := range packs {
+				if err := ss.write(pack); err != nil {
+					s.decodeErrors.Add(1)
+					return err
+				}
+				if err := setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	ready := make([]*rtp.Packet, 0, 1)
+	push := func(seq uint16, pkt *rtp.Packet) error {
+		prevDeadline := reorder.Deadline
+		var counts udp.ReorderCounts
+		ready, counts = reorder.Push(ready[:0], seq, pkt)
+		if counts.Missing != 0 {
+			s.lost.Add(counts.Missing)
+		}
+		if counts.Late != 0 {
+			s.late.Add(counts.Late)
+		}
+		if counts.Reordered != 0 {
+			s.reordered.Add(counts.Reordered)
+		}
+		if prevDeadline != reorder.Deadline {
+			if err := deadlines.setGap(reorder.Deadline); err != nil {
+				return err
+			}
+		}
+		err := deliver(ready)
+		clear(ready)
+		return err
+	}
 	for {
 		buf, addr, err := read()
+		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() {
+			if err = push(0, nil); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -342,27 +408,14 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			}
 		}
 
-		pkts := []*rtp.Packet{&pkt}
-		if !u.TCP {
-			// The reorder buffer may keep the packet after the next read.
-			var lost uint64
-			pkts, lost = rr.ProcessPacket2(pkt.Clone(), time.Now(), false)
-			s.lost.Add(lost)
+		if u.TCP {
+			err = deliver([]*rtp.Packet{&pkt})
+		} else {
+			// Packets may remain queued across reads into the same buffer.
+			err = push(pkt.SequenceNumber, pkt.Clone())
 		}
-		for _, p := range pkts {
-			packs, decodeErr := decoder.Decode(p)
-			if decodeErr != nil {
-				onDecodeError(decodeErr)
-			}
-			for _, pack := range packs {
-				if err = ss.write(pack); err != nil {
-					s.decodeErrors.Add(1)
-					return err
-				}
-				if err = setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
-					return err
-				}
-			}
+		if err != nil {
+			return err
 		}
 	}
 }

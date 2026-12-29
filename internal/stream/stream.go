@@ -298,7 +298,7 @@ func cloneDesc(desc *description.Session) *description.Session {
 // Stream is a media stream.
 // It stores tracks, readers and allows to write data to readers, remuxing it when needed.
 type Stream struct {
-	GB28181               bool
+	CameraSource          bool
 	OrigDesc              *description.Session
 	AlwaysAvailable       bool
 	AlwaysAvailableTracks []conf.AlwaysAvailableTrack
@@ -411,7 +411,7 @@ func (s *Stream) Close() {
 		s.offlineSubStream.close(false)
 	}
 
-	if s.GB28181 {
+	if s.CameraSource {
 		s.closeSharedAudio()
 	}
 	s.inboundFramesInError.Stop()

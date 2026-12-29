@@ -6,6 +6,8 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+
+	"github.com/bluenviron/mediamtx/internal/protocols/rtpmpegps"
 )
 
 // Label is a format label.
@@ -37,6 +39,7 @@ const (
 	LPCM           Label = "LPCM"
 	// other
 	MPEGTS  Label = "MPEG-TS"
+	MPEGPS  Label = "MPEG-PS"
 	KLV     Label = "KLV"
 	Generic Label = "Generic"
 )
@@ -90,6 +93,9 @@ func FormatToLabel(forma format.Format) Label {
 	case *format.KLV:
 		return KLV
 	case *format.Generic:
+		if rtpmpegps.IsFormat(forma) {
+			return MPEGPS
+		}
 		if strings.HasPrefix(strings.ToLower(forma.RTPMap()), "flac/") {
 			return FLAC
 		}

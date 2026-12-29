@@ -20,6 +20,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/protocols/httpp"
+	"github.com/bluenviron/mediamtx/internal/protocols/jt1078"
 	"github.com/bluenviron/mediamtx/internal/protocols/srt"
 )
 
@@ -891,10 +892,18 @@ func (pconf *Path) validateShared(conf *Conf) error {
 
 	case strings.HasPrefix(pconf.Source, "unix+mpegts://"):
 
+	case strings.HasPrefix(pconf.Source, "tcp+jt1078://"), strings.HasPrefix(pconf.Source, "udp+jt1078://"):
+		if _, err := jt1078.ParseURL(source); err != nil {
+			return fmt.Errorf("'source': %w", err)
+		}
+
 	case strings.HasPrefix(pconf.Source, "udp+gb28181://"), strings.HasPrefix(pconf.Source, "tcp+gb28181://"):
 		u, err := gb28181.ParseURL(source)
 		if err != nil {
 			return fmt.Errorf("'source': %w", err)
+		}
+		if u.Passthrough && (pconf.Record || pconf.AlwaysAvailable) {
+			return fmt.Errorf("GB28181 passthrough is incompatible with 'record' and 'alwaysAvailable'")
 		}
 		if pconf.GB28181Multiplex && (u.Active || u.SSRC == nil) {
 			return fmt.Errorf("'gb28181Multiplex' requires a UDP or passive TCP source with an explicit SSRC")

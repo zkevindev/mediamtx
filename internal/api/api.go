@@ -78,6 +78,7 @@ type apiParent interface {
 type API struct {
 	Protocols      protocolstats.Servers
 	GB28181        defs.APIGB28181Manager
+	JT1078         defs.APIJT1078Manager
 	Version        string
 	Started        time.Time
 	Address        string
@@ -114,6 +115,14 @@ func (a *API) Initialize() error {
 	group := router.Group(defs.ControlAPIPrefix)
 
 	group.GET("/info", a.onInfo)
+	if a.JT1078 != nil {
+		group.POST("/jt1078/open", a.onJT1078Open)
+		group.POST("/jt1078/close", a.onJT1078Close)
+		group.POST("/jt1078/keepalive", a.onJT1078KeepAlive)
+		group.POST("/jt1078/audio", a.onJT1078Audio)
+		group.GET("/jt1078/get/*name", a.onJT1078Get)
+		group.GET("/jt1078/list", a.onJT1078List)
+	}
 	if a.GB28181 != nil {
 		group.POST("/gb28181/open", a.onGB28181Open)
 		group.POST("/gb28181/keepalive", a.onGB28181KeepAlive)

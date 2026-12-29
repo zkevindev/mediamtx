@@ -176,11 +176,11 @@ func TestGB28181Multiplex(t *testing.T) {
 				"readTimeout: 1s\npathDefaults:\n  gb28181Multiplex: true\npaths: {}\n")
 			require.True(t, ok)
 			defer p.Close()
-			add := func(name, ssrc string) error {
+			add := func(name, query string) error {
 				t.Helper()
 				var in conf.OptionalPath
 				require.NoError(t, json.Unmarshal(fmt.Appendf(nil,
-					`{"source":"%s+gb28181://127.0.0.1:0?ssrc=%s&source=127.0.0.1"}`, network, ssrc), &in))
+					`{"source":"%s+gb28181://127.0.0.1:0?%s&source=127.0.0.1"}`, network, query), &in))
 				return p.APIConfigPathsAdd(t.Context(), name, in)
 			}
 			addr := func(name string) string {
@@ -197,11 +197,11 @@ func TestGB28181Multiplex(t *testing.T) {
 				}, 2*time.Second, 10*time.Millisecond)
 				return result
 			}
-			require.NoError(t, add("a", "0000000001"))
+			require.NoError(t, add("a", "ssrc=0000000001"))
 			address := addr("a")
-			require.NoError(t, add("b", "2"))
+			require.NoError(t, add("b", "ssrc=2"))
 			require.Equal(t, address, addr("b"))
-			require.ErrorContains(t, add("duplicate", "1"), "duplicate GB28181 SSRC")
+			require.ErrorContains(t, add("duplicate", "ssrc=1"), "duplicate GB28181 SSRC")
 
 			dial := func() net.Conn {
 				t.Helper()
@@ -261,6 +261,19 @@ func TestGB28181Multiplex(t *testing.T) {
 			require.Equal(t, uint64(1), g.Listener.UnknownSSRC)
 			require.Equal(t, uint64(3), g.Listener.Packets)
 			require.Positive(t, b.InboundVideoFrames)
+
+			// Relay and demux can share the same socket, even when the
+			// encapsulated codec would otherwise be recognized.
+			require.NoError(t, add("opaque", "ssrc=3&passthrough=true"))
+			require.Equal(t, address, addr("opaque"))
+			send(conn, 3, 1)
+			online("opaque", "MPEG-PS", 0)
+			opaque, getErr := p.pathManager.APIStaticSourcesGet("opaque")
+			require.NoError(t, getErr)
+			info := opaque.TypeSpecific.(*defs.APIStaticSourceTypeSpecificGB28181)
+			require.True(t, info.Passthrough)
+			require.Equal(t, uint8(96), info.PayloadType)
+			require.NoError(t, p.APIConfigPathsDelete(t.Context(), "opaque"))
 			require.NoError(t, p.APIConfigPathsDelete(t.Context(), "a"))
 			require.Eventually(t, func() bool {
 				_, err := p.pathManager.APIPathsGet("a")
@@ -268,7 +281,7 @@ func TestGB28181Multiplex(t *testing.T) {
 			}, 2*time.Second, 10*time.Millisecond)
 			send(conn, 2, 2)
 			size = online("b", "H265", size)
-			require.NoError(t, add("c", "1"))
+			require.NoError(t, add("c", "ssrc=1"))
 			require.Equal(t, address, addr("c"))
 			other := dial()
 			send(other, 1, 10)

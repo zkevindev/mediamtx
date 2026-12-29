@@ -44,6 +44,8 @@ import {
   codecName,
   codecs,
   bitrate,
+  jtRoute,
+  isPS,
   loss,
   entryName,
   measureRates,
@@ -181,8 +183,9 @@ const clients = computed(() =>
     ...c,
     name: c.path,
     action: { read: "拉流", publish: "输入", forward: "转推" }[c.state],
-    entryLabel:
-      c.type.endsWith("Source") && c.type !== "gb28181Source"
+    entryLabel: c.jt1078
+      ? c.jt1078.transport.toUpperCase()
+      : c.type.endsWith("Source") && c.type !== "gb28181Source"
         ? "静态源"
         : entryName(c.entry),
   })),
@@ -235,6 +238,8 @@ const connections = computed(() =>
           protocol(c.type),
           c.remoteAddr,
           c.gb28181?.ssrc,
+          c.jt1078 && jtRoute(c.jt1078),
+          c.jt1078?.localAddr,
           c.entryLabel,
         ].join(" "),
       ),
@@ -251,11 +256,20 @@ function state(stream: Stream) {
 const filtered = computed(() =>
   paths.value.filter(
     (s) =>
-      matches(s.name) && (filter.value === "全部" || state(s) === filter.value),
+      (matches(s.name) ||
+        (s.source?.jt1078 &&
+          matches(
+            [
+              jtRoute(s.source.jt1078),
+              s.source.jt1078.localAddr,
+              protocol(s.source.type),
+            ].join(" "),
+          ))) &&
+      (filter.value === "全部" || state(s) === filter.value),
   ),
 );
 const previews = computed(() => {
-  const list = filtered.value.filter((s) => s.available);
+  const list = filtered.value.filter((s) => s.available && !isPS(s));
   return list.sort(
     (a, b) => Number(b.name === chosen.value) - Number(a.name === chosen.value),
   );
@@ -277,6 +291,19 @@ const shown = computed(() =>
     : filtered.value.slice(offset.value, offset.value + size.value),
 );
 const endpoints = computed(() => dashboard.value?.endpoints || {});
+const psLinks = computed(() => {
+  const path = paths.value.find((s) => s.name === linkName.value);
+  return path && isPS(path);
+});
+const playbackEndpoints = computed(() =>
+  psLinks.value
+    ? Object.fromEntries(
+        Object.entries(endpoints.value).filter(
+          ([key]) => key === "RTSP" || key === "RTSPS",
+        ),
+      )
+    : endpoints.value,
+);
 const stats = [
   { label: "在线直播流", icon: Radio, key: "online", color: "blue" },
   { label: "拉流连接", icon: Users, key: "readers", color: "green" },
@@ -614,12 +641,23 @@ async function copy(value: string) {
                     {{ s.source ? protocol(s.source.type) : "—" }}
                     <template v-if="!home"
                       ><small class="detail">{{
-                        s.source?.gb28181?.remoteAddr || sourcePeers.get(s.name)
+                        s.source?.gb28181?.remoteAddr ||
+                        s.source?.jt1078?.remoteAddr ||
+                        sourcePeers.get(s.name)
                       }}</small>
                       <small v-if="s.source?.gb28181" class="detail"
                         >{{ s.source.gb28181.transport }} · SSRC
                         {{ s.source.gb28181.ssrc ?? "自动" }}</small
-                      ></template
+                      >
+                      <template v-if="s.source?.jt1078">
+                        <small class="detail">{{
+                          jtRoute(s.source.jt1078)
+                        }}</small>
+                        <small class="detail"
+                          >{{ s.source.jt1078.transport.toUpperCase() }} ·
+                          {{ s.source.jt1078.localAddr }}</small
+                        >
+                      </template></template
                     >
                   </td>
                   <td>{{ codecs(s) }}</td>
@@ -644,8 +682,12 @@ async function copy(value: string) {
                     <div class="ops">
                       <button
                         :aria-label="'预览 ' + s.name"
-                        title="预览"
-                        :disabled="!s.available"
+                        :title="
+                          isPS(s)
+                            ? 'PS 透传需使用支持该格式的 RTSP 客户端'
+                            : '预览'
+                        "
+                        :disabled="!s.available || isPS(s)"
                         @click="openPreview(s.name)"
                       >
                         <Play :size="16" fill="currentColor" />
@@ -774,10 +816,30 @@ async function copy(value: string) {
                         loss(c.gb28181)
                       }})</small
                     >
+                    <small class="detail" v-if="c.gb28181.transport === 'udp'"
+                      >乱序恢复 {{ c.gb28181.inboundRTPPacketsReordered }} ·
+                      迟到或重复 {{ c.gb28181.inboundRTPPacketsLate }}</small
+                    >
                     <small class="detail"
                       >RTP 错误 {{ c.gb28181.inboundRTPPacketsInError }} ·
                       解复用错误 {{ c.gb28181.decodeErrors }} · 队列丢包
                       {{ c.gb28181.queueDrops }}</small
+                    >
+                  </td>
+                  <td v-else-if="c.jt1078">
+                    {{ jtRoute(c.jt1078) }}
+                    <small class="detail"
+                      >收包 {{ c.jt1078.inboundPackets }} · 发包
+                      {{ c.jt1078.outboundPackets }}</small
+                    >
+                    <small class="detail" v-if="c.jt1078.transport === 'udp'"
+                      >序号缺失 {{ c.jt1078.missingPackets }} · 乱序恢复
+                      {{ c.jt1078.reorderedPackets }} · 迟到或重复
+                      {{ c.jt1078.latePackets }}</small
+                    >
+                    <small class="detail"
+                      >解码错误 {{ c.jt1078.decodeErrors }} · 队列丢包
+                      {{ c.jt1078.queueDrops }}</small
                     >
                   </td>
                   <td v-else>
@@ -867,7 +929,11 @@ async function copy(value: string) {
         </header>
         <template v-if="linkName">
           <p>{{ linkName }}</p>
-          <label v-for="(_, key) in endpoints" :key="key"
+          <p v-if="psLinks">
+            原始 PS/RTP 透传。客户端需支持 PS/90000
+            和内部编码，加密内容由接收端处理。
+          </p>
+          <label v-for="(_, key) in playbackEndpoints" :key="key"
             >{{ key }}
             <div class="copy">
               <input
@@ -882,7 +948,9 @@ async function copy(value: string) {
               </button>
             </div>
           </label>
-          <p v-if="!Object.keys(endpoints).length">没有可用的播放地址。</p>
+          <p v-if="!Object.keys(playbackEndpoints).length">
+            没有可用的播放地址。
+          </p>
         </template>
         <template v-else-if="publish">
           <p>

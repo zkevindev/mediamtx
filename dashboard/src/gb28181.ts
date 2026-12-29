@@ -30,6 +30,8 @@ function receiver(name: string, path?: Stream, session?: GBSession) {
     remote: session?.remoteAddr || stats?.remoteAddr,
     transport: transport ? transports[transport] : "—",
     shared: session?.multiplex ?? stats?.multiplex,
+    payloadType: session?.payloadType ?? stats?.payloadType,
+    passthrough: session?.passthrough ?? stats?.passthrough,
     state: online ? "收流中" : local ? "等待推流" : "未连接",
   };
 }
@@ -65,9 +67,10 @@ export function sdp(s: GBSession) {
       "m=video " +
         (active ? 9 : s.port) +
         (tcp ? " TCP/RTP/AVP" : " RTP/AVP") +
-        " 96",
+        " " +
+        s.payloadType,
       "a=recvonly",
-      "a=rtpmap:96 PS/90000",
+      "a=rtpmap:" + s.payloadType + " PS/90000",
       ...(tcp
         ? ["a=setup:" + (active ? "active" : "passive"), "a=connection:new"]
         : []),

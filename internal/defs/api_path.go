@@ -26,6 +26,7 @@ type APIPathSourceType string
 
 // source types.
 const (
+	APIPathSourceTypeJT1078Source    APIPathSourceType = "jt1078Source"
 	APIPathSourceTypeGB28181Source   APIPathSourceType = "gb28181Source"
 	APIPathSourceTypeHLSSource       APIPathSourceType = "hlsSource"
 	APIPathSourceTypeRedirect        APIPathSourceType = "redirect"
@@ -48,6 +49,7 @@ const (
 
 // APIPathSource is a source.
 type APIPathSource struct {
+	JT1078  *APIJT1078Source                    `json:"jt1078,omitempty"`
 	GB28181 *APIStaticSourceTypeSpecificGB28181 `json:"gb28181,omitempty"`
 	Type    APIPathSourceType                   `json:"type"`
 	ID      string                              `json:"id"`

@@ -16,6 +16,7 @@ type URL struct {
 	Source      net.IP
 	SSRC        *uint32
 	PayloadType uint8
+	Passthrough bool
 }
 
 // ListenerKey identifies a shared listening socket.
@@ -44,7 +45,7 @@ func ParseURL(raw string) (*URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid GB28181 query")
 	}
-	ret := &URL{Address: u.Host, TCP: u.Scheme == "tcp+gb28181", PayloadType: 96}
+	ret := &URL{Address: u.Host, TCP: u.Scheme == "tcp+gb28181", PayloadType: DefaultPayloadType}
 	for key, values := range q {
 		if len(values) != 1 {
 			return nil, fmt.Errorf("duplicate GB28181 parameter %q", key)
@@ -64,6 +65,12 @@ func ParseURL(raw string) (*URL, error) {
 				return nil, fmt.Errorf("GB28181 payload type must be between 96 and 127")
 			}
 			ret.PayloadType = uint8(v)
+
+		case "passthrough":
+			if value != "true" && value != "false" {
+				return nil, fmt.Errorf("GB28181 passthrough must be true or false")
+			}
+			ret.Passthrough = value == "true"
 
 		case "source":
 			ret.Source = net.ParseIP(value)

@@ -29,6 +29,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
+	"github.com/bluenviron/mediamtx/internal/protocols/rtpmpegps"
 	"github.com/bluenviron/mediamtx/internal/restrictnetwork"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
@@ -118,6 +119,7 @@ type sharedUDPSender struct {
 type gbSenderTrackSelection struct {
 	codecs []string
 
+	ps         format.Format
 	videoMedia *description.Media
 	videoH264  *format.H264
 	videoH265  *format.H265
@@ -131,6 +133,21 @@ type gbSenderTrackSelection struct {
 
 func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) (*gbSenderTrackSelection, error) {
 	sel := &gbSenderTrackSelection{}
+
+	// A PS track already multiplexes all elementary streams. Never silently
+	// discard other media or treat a generic RTP track as PS based on PT.
+	if len(desc.Medias) == 1 && len(desc.Medias[0].Formats) == 1 {
+		media := desc.Medias[0]
+		if ps := media.Formats[0]; rtpmpegps.IsFormat(ps) {
+			if onlyVideo || onlyAudio {
+				return nil, fmt.Errorf("PS passthrough does not support onlyVideo or onlyAudio")
+			}
+			sel.ps = ps
+			sel.videoMedia = media
+			sel.codecs = []string{string(formatlabel.MPEGPS)}
+			return sel, nil
+		}
+	}
 
 	if !onlyAudio {
 		var avc *format.H264
@@ -187,7 +204,7 @@ func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) 
 }
 
 func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
-	if err := validateGBStream(req.Stream); err != nil {
+	if err := validateReceiverStream(req.Stream); err != nil {
 		return 0, err
 	}
 	if req.OnlyVideo && req.OnlyAudio {
@@ -202,10 +219,8 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 	}
 	req.SSRC = fmt.Sprintf("%010d", ssrcVal)
 
-	if req.PayloadType == 0 {
-		req.PayloadType = gb28181.DefaultPayloadType
-	} else if req.PayloadType < 96 || req.PayloadType > 127 {
-		return 0, fmt.Errorf("payloadType must be between 96 and 127")
+	if err = normalizeGBPayloadType(&req.PayloadType); err != nil {
+		return 0, err
 	}
 
 	var remoteAddr netip.AddrPort
@@ -300,6 +315,8 @@ type gbSender struct {
 
 	outboundBytes   atomic.Uint64
 	outboundPackets atomic.Uint64
+	extraPackets    atomic.Uint64
+	oversizedDrops  atomic.Uint64
 }
 
 // Log implements logger.Writer.
@@ -329,8 +346,10 @@ func (s *gbSender) snapshot() defs.APIGB28181SendSession {
 	lastError := s.lastError
 	discarded := s.discarded
 	var codecs []string
+	var passthrough bool
 	if s.tracks != nil {
 		codecs = s.tracks.codecs
+		passthrough = s.tracks.ps != nil
 	}
 	if s.reader != nil {
 		discarded += s.reader.OutboundFramesDiscarded()
@@ -338,25 +357,28 @@ func (s *gbSender) snapshot() defs.APIGB28181SendSession {
 	s.mu.RUnlock()
 
 	return defs.APIGB28181SendSession{
-		Codecs:                  codecs,
-		ID:                      s.id,
-		Stream:                  s.req.Stream,
-		Created:                 s.created,
-		State:                   state,
-		Transport:               s.req.Transport,
-		LocalAddr:               localAddr,
-		LocalPort:               localPort,
-		Multiplex:               s.req.Multiplex,
-		RemoteAddr:              remoteAddr,
-		SSRC:                    s.req.SSRC,
-		PayloadType:             s.req.PayloadType,
-		OnlyVideo:               s.req.OnlyVideo,
-		OnlyAudio:               s.req.OnlyAudio,
-		Timeout:                 s.req.Timeout,
-		OutboundBytes:           s.outboundBytes.Load(),
-		OutboundRTPPackets:      s.outboundPackets.Load(),
-		OutboundFramesDiscarded: discarded,
-		LastError:               lastError,
+		Codecs:                     codecs,
+		ID:                         s.id,
+		Stream:                     s.req.Stream,
+		Created:                    s.created,
+		State:                      state,
+		Transport:                  s.req.Transport,
+		LocalAddr:                  localAddr,
+		LocalPort:                  localPort,
+		Multiplex:                  s.req.Multiplex,
+		RemoteAddr:                 remoteAddr,
+		SSRC:                       s.req.SSRC,
+		PayloadType:                s.req.PayloadType,
+		Passthrough:                passthrough,
+		OnlyVideo:                  s.req.OnlyVideo,
+		OnlyAudio:                  s.req.OnlyAudio,
+		Timeout:                    s.req.Timeout,
+		OutboundBytes:              s.outboundBytes.Load(),
+		OutboundRTPPackets:         s.outboundPackets.Load(),
+		ExtraRTPPackets:            s.extraPackets.Load(),
+		OversizedRTPPacketsDropped: s.oversizedDrops.Load(),
+		OutboundFramesDiscarded:    discarded,
+		LastError:                  lastError,
 	}
 }
 
@@ -545,6 +567,12 @@ func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
 			return sendErr
 		}
 		for _, pkt := range pkts {
+			if sel.ps != nil {
+				// The input packet is shared with RTSP and other senders.
+				out := *pkt
+				out.SSRC, out.PayloadType = s.ssrc, s.req.PayloadType
+				pkt = &out
+			}
 			raw, err := pkt.Marshal()
 			if err != nil {
 				sendErr = err
@@ -559,6 +587,33 @@ func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
 	}
 
 	r := &stream.Reader{Parent: s}
+
+	if sel.ps != nil {
+		r.PreserveMPEGPSPackets = true
+		// TCP keeps the original RFC 4571 packet boundaries. Each UDP
+		// sender has its own sequence space, independent of RTSP and SRTP.
+		resizer := rtpmpegps.Repacketizer{MaxPacketSize: s.pm.udpMaxPayloadSize}
+		r.OnData(sel.videoMedia, sel.ps, func(u *unit.Unit) error {
+			if s.req.Transport != "udp" {
+				return sendPackets(u.RTPPackets)
+			}
+			pkts, err := resizer.Process(u.RTPPackets)
+			if err != nil {
+				if n := uint64(len(u.RTPPackets)); s.oversizedDrops.Add(n) == n {
+					s.Log(logger.Warn, "dropping oversized PS packets: %v", err)
+				}
+				return nil
+			}
+			if err = sendPackets(pkts); err != nil {
+				return err
+			}
+			if extra := len(pkts) - len(u.RTPPackets); extra > 0 {
+				s.extraPackets.Add(uint64(extra))
+			}
+			return nil
+		})
+		return r
+	}
 
 	if sel.videoH264 != nil {
 		d := &h264.DTSExtractor{}
@@ -968,8 +1023,8 @@ func (pm *pathManager) GB28181SendOpen(
 	s.mu.Unlock()
 
 	var first, last int
-	if pm.gbConfig != nil {
-		if c := pm.gbConfig(); c != nil {
+	if pm.receiverConfig != nil {
+		if c := pm.receiverConfig(); c != nil {
 			first, last, _ = c.GB28181Ports()
 		}
 	}
@@ -1002,7 +1057,7 @@ func (pm *pathManager) GB28181SendClose(_ context.Context, req defs.APIGB28181Se
 		return fmt.Errorf("id or stream is required")
 	}
 	if req.Stream != "" {
-		if err := validateGBStream(req.Stream); err != nil {
+		if err := validateReceiverStream(req.Stream); err != nil {
 			return err
 		}
 	}

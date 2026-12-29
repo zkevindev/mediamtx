@@ -92,7 +92,10 @@ paths:
 	if first.SSRC == req.SSRC {
 		req.SSRC = "0000000003"
 	}
+	req.PayloadType, req.Passthrough = 106, true
 	request("admin", open, req, "1", "", 200, &second)
+	require.Equal(t, req.PayloadType, second.PayloadType)
+	require.True(t, second.Passthrough)
 	require.Equal(t, first.Port, second.Port)
 	require.Equal(t, req.SSRC, second.SSRC)
 	require.Empty(t, request("viewer", "/status", nil, "", "", 200, &snapshot).Get(permission))

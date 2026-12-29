@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/protocols/udp"
 )
 
@@ -42,7 +43,10 @@ func (s *Source) signal(err error) {
 	}
 }
 
-func (s *Source) bound(info *defs.APIStaticSourceTypeSpecificGB28181) {
+func (s *Source) bound(u *gb28181.URL, info *defs.APIStaticSourceTypeSpecificGB28181) {
+	info.SSRC = u.SSRC
+	info.PayloadType = u.PayloadType
+	info.Passthrough = u.Passthrough
 	s.info.Store(info)
 	s.signal(nil)
 }
