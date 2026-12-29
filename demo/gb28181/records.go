@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -143,9 +144,24 @@ func (p *platform) recordRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /devices/{device}/record/{channel}", p.record)
 	mux.HandleFunc("POST /devices/{device}/playback/{channel}", func(w http.ResponseWriter, r *http.Request) {
 		if span := readRange(w, r); span != nil {
-			p.openCall(w, r, span)
+			p.openCall(w, r, span, 0)
 		}
 	})
+	mux.HandleFunc("POST /devices/{device}/download/{channel}", func(w http.ResponseWriter, r *http.Request) {
+		speed := 1
+		if v := r.URL.Query().Get("speed"); v != "" {
+			var err error
+			speed, err = strconv.Atoi(v)
+			if err != nil || (speed != 1 && speed != 2 && speed != 4) {
+				http.Error(w, "expected download speed 1, 2 or 4", http.StatusBadRequest)
+				return
+			}
+		}
+		if span := readRange(w, r); span != nil {
+			p.openCall(w, r, span, speed)
+		}
+	})
+	mux.HandleFunc("DELETE /devices/{device}/download/{channel}", p.closeCall("gb-download/"))
 	mux.HandleFunc("POST /devices/{device}/playback/{channel}/control", p.controlPlayback)
 	mux.HandleFunc("DELETE /devices/{device}/playback/{channel}", p.closeCall("gb-playback/"))
 }

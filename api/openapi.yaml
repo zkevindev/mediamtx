@@ -348,6 +348,9 @@ components:
           type: integer
           format: uint64
           description: Listening port. Zero selects an available port.
+        record:
+          type: boolean
+          description: Enable recording for this receiver. False inherits the path default.
         remoteAddr:
           type: string
           description: Required peer IP:port for tcp-active only.
@@ -403,6 +406,9 @@ components:
         port:
           type: integer
           format: uint64
+        record:
+          type: boolean
+          description: Effective recording configuration, independent of media availability.
         remoteAddr:
           type: string
         ssrc:

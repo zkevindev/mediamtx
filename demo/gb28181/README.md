@@ -2,13 +2,13 @@
 
 联调平台和 MediaMTX 是两个独立进程，分别使用各自的 Go 模块构建。联调平台通过 MediaMTX Control API 管理媒体会话，也可以由其他国标平台替代。MediaMTX 无需设备注册密码、设备目录或 SIP 库。
 
-| 场景           | MediaMTX 媒体服务                                  | 独立 GB28181 平台                                   |
-| -------------- | -------------------------------------------------- | --------------------------------------------------- |
-| 实时点播与级联 | PS/RTP 收发、共享端口、SSRC 分流、转封装和音频转码 | 注册、心跳、目录、INVITE、ACK、BYE 与上下级信令协商 |
-| 编码变更       | 更新轨道、保持级联、报告 `waitingKeyFrame`         | 判断是否需要通过 SIP 请求设备发送关键帧             |
-| 设备录像       | 接收和分发回放流，区分直播与回放路径               | 手动录像、检索、回放协商、暂停、继续、定位与倍速    |
-| 对讲           | 分发点播上行音频                                   | Broadcast、反向 INVITE，联调示例自行发送下行 G.711  |
-| 云台与告警     | 无设备控制职责                                     | PTZ、预置位、告警回执、去重、存储与布撤防           |
+| 场景           | MediaMTX 媒体服务                                  | 独立 GB28181 平台                                      |
+| -------------- | -------------------------------------------------- | ------------------------------------------------------ |
+| 实时点播与级联 | PS/RTP 收发、共享端口、SSRC 分流、转封装和音频转码 | 注册、心跳、目录、INVITE、ACK、BYE 与上下级信令协商    |
+| 编码变更       | 更新轨道、保持级联、报告 `waitingKeyFrame`         | 判断是否需要通过 SIP 请求设备发送关键帧                |
+| 设备录像       | 接收、分发回放流，按收流会话录制媒体               | 手动录像、检索、回放和下载协商、暂停、继续、定位与倍速 |
+| 对讲           | 分发点播上行音频                                   | Broadcast、反向 INVITE，联调示例自行发送下行 G.711     |
+| 云台与告警     | 无设备控制职责                                     | PTZ、预置位、告警回执、去重、存储与布撤防              |
 
 表中列出职责分工。示例目前仅实现下级设备接入，上级平台注册和目录共享需要由外部平台实现。下文设备控制接口都属于独立平台，默认监听 `127.0.0.1:18080`。MediaMTX 的 `/v3/gb28181` 只管理收发流和媒体状态。
 
@@ -151,7 +151,7 @@ ffplay -rtsp_transport tcp "rtsp://127.0.0.1:8554/gb-playback/$device/$channel"
 curl -X DELETE "$base/devices/$device/playback/$channel"
 ```
 
-回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。回放控制在原 SIP 对话中发送 INFO，支持暂停、继续、按相对秒数定位及倍速。暂不支持文件下载。
+回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。回放控制在原 SIP 对话中发送 INFO，支持暂停、继续、按相对秒数定位及倍速。
 
 录像自然播完时，设备在原回放对话中发送 `MediaStatus` 通知（`NotifyType=121`）。平台核对当前注册来源、设备或通道 ID 和对话标识，回复 200，释放对应的媒体会话并发送 BYE。旧对话的通知不会关闭新回放。设备未通知时，仍可用 DELETE 主动结束，也可以由设备发送 BYE 或等待收流超时。
 
@@ -168,6 +168,20 @@ curl -H 'Content-Type: application/json' -d '{"action":"speed","scale":2}' "$con
 `offset` 为相对于请求开始时间的整秒数。`scale` 支持 0.25、0.5、1、2、4。返回 202 表示设备接受信令，实际播放效果取决于设备。
 
 向 `/devices/{device}/record/{channel}` 发送 POST 或 DELETE 可请求设备开始或停止手动录像。返回 202 表示 SIP 请求成功，需另行检索确认设备是否写入。MediaMTX 本地录制配置保持不变。
+
+## 下载设备已有录像
+
+下载使用独立的 `gb-download/{device}/{channel}` 收流路径。Demo 先请求 MediaMTX 为该路启用录制，再按 [GB/T 28181-2022 附录 G](https://ossrs.io/lts/zh-cn/assets/files/GBT28181-2022-e617420a7a79d48164835321c4ecc429.pdf#page=133) 发起 `s=Download`，时间范围沿用上面的 `span`。同一通道一次只能启动一个下载。可选 `transport=tcp` 或 `udp`（默认），`speed` 接受 1（默认）、2 或 4，实际速度取决于设备。
+
+```sh
+download="$base/devices/$device/download/$channel"
+curl -fsS -H 'Content-Type: application/json' -d "$span" "$download?transport=tcp&speed=1"
+curl -fsS "$base/sessions"
+# 如要提前结束
+curl -X DELETE "$download"
+```
+
+HTTP 201 只表示会话已建立。收到匹配的 `MediaStatus 121`、设备 BYE 或超时后释放接收器，提前结束可能只留下部分媒体。默认文件位于媒体服务工作目录的 `recordings/gb-download/{device}/{channel}/`。文件由内置录制器重新封装，格式、路径和分段遵循媒体服务的 `pathDefaults`，请预留磁盘空间并自行核对存储和清理策略。用 `ffmpeg -v error -xerror -i 文件名 -f null -` 验证可解码性，另核对音视频轨和时长。下载不下发设备端手动录像指令，也不改变其他路径的录制配置。
 
 ## 告警
 

@@ -53,11 +53,14 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 	}
 	body := map[string]any{"stream": c.Path, "ip": bind.Addr().String(), "port": bind.Port(),
 		"timeout": p.mediaTimeout, "ssrc": c.SSRC, "multiplex": true, "transport": c.Transport}
+	if c.DownloadSpeed != 0 {
+		body["record"] = true
+	}
 	var result struct {
 		Data struct {
-			ID, SSRC, Stream     string
-			Port                 int
-			Listening, Multiplex bool
+			ID, SSRC, Stream             string
+			Port                         int
+			Listening, Multiplex, Record bool
 		}
 	}
 	if _, err = p.media(ctx, http.MethodPost, "gb28181/open", body, &result); err != nil {
@@ -68,6 +71,9 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 		return 0, fmt.Errorf("unexpected MediaMTX session")
 	}
 	c.sessionID = item.ID
+	if c.DownloadSpeed != 0 && !item.Record {
+		return 0, fmt.Errorf("receiver recording is disabled")
+	}
 	if !item.Listening || !item.Multiplex || item.Port == 0 || item.SSRC != c.SSRC {
 		return 0, fmt.Errorf("unexpected MediaMTX listener")
 	}
