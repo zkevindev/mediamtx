@@ -62,6 +62,7 @@ type streamFormat struct {
 	rtpTimeOffset uint32
 	ntpEstimator  *ntpestimator.Estimator
 	onDatas       map[*Reader]OnDataFunc
+	audio         *sharedAudio
 
 	timeInitialized bool
 	lastPTS         time.Duration

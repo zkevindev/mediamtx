@@ -410,6 +410,9 @@ func (s *Stream) Close() {
 		s.offlineSubStream.close(false)
 	}
 
+	if s.GB28181 {
+		s.closeSharedAudio()
+	}
 	s.inboundFramesInError.Stop()
 
 	if s.rtspStream != nil {
@@ -541,7 +544,7 @@ func (s *Stream) AddReader(r *Reader) {
 
 		for origFormat, onData := range origFormats {
 			sf := sm.formats[origFormat]
-			sf.onDatas[r] = onData
+			sf.addReader(r, onData)
 		}
 	}
 
@@ -562,7 +565,7 @@ func (s *Stream) RemoveReader(r *Reader) {
 
 		for forma := range formats {
 			sf := sm.formats[forma]
-			delete(sf.onDatas, r)
+			sf.removeReader(r)
 		}
 	}
 

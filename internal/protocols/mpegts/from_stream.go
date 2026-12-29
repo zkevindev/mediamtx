@@ -254,7 +254,7 @@ func FromStream(
 					})
 
 			case *format.MPEG4Audio, *format.G711:
-				aac := audiotranscode.AACFormat(r, forma)
+				aac := audiotranscode.SetupAAC(r, forma)
 				if aac == nil {
 					continue
 				}
@@ -266,7 +266,7 @@ func FromStream(
 					media,
 					forma,
 					track,
-					audiotranscode.ToAAC(r, forma, func(u *unit.Unit) error {
+					func(u *unit.Unit) error {
 						if u.NilPayload() {
 							return nil
 						}
@@ -280,7 +280,7 @@ func FromStream(
 							return err
 						}
 						return bw.Flush()
-					}))
+					})
 
 			case *format.MPEG4AudioLATM:
 				track := &mcmpegts.Track{Codec: &tscodecs.MPEG4AudioLATM{}}

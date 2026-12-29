@@ -203,6 +203,10 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit) error {
 
 	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
 
+	if ssf.streamFormat.audio != nil {
+		ssf.streamFormat.pushAudio(u, size)
+	}
+
 	for sr, onData := range ssf.streamFormat.onDatas {
 		sr.push(func() error {
 			if !sr.SkipOutboundBytes {

@@ -19,7 +19,6 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/g711"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
-	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/opus"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -867,9 +866,7 @@ func setupAudioTrack(
 	}
 
 	var aac *format.MPEG4Audio
-	if media = desc.FindFormat(&aac); r.GB28181 && media != nil && aac.Config != nil &&
-		aac.Config.Type == mpeg4audio.ObjectTypeAACLC && aac.Config.SampleRate > 0 &&
-		(aac.Config.ChannelConfig == 1 || aac.Config.ChannelConfig == 2) {
+	if media = desc.FindFormat(&aac); media != nil && audiotranscode.SetupOpus(r, aac) {
 		fmtp := "minptime=10;useinbandfec=1"
 		if aac.Config.ChannelConfig == 2 {
 			fmtp += ";stereo=1;sprop-stereo=1"
@@ -882,12 +879,15 @@ func setupAudioTrack(
 			return nil, err
 		}
 		seq := uint16(start)
-		write := func(pts int64, ntp time.Time, data []byte) error {
-			pkt := &rtp.Packet{Version: 2, SequenceNumber: seq, Timestamp: uint32(pts), Payload: data}
+		r.OnData(media, aac, func(u *unit.Unit) error {
+			// Only the encoded packet is shared. Each peer owns its RTP headers and extensions.
+			pkt := &rtp.Packet{
+				Version: 2, SequenceNumber: seq, Timestamp: uint32(u.PTS),
+				Payload: u.Payload.(unit.PayloadOpus)[0],
+			}
 			seq++
-			return track.WriteRTPWithNTP(pkt, ntp)
-		}
-		r.OnData(media, aac, audiotranscode.ToOpus(r, aac.Config, write))
+			return track.WriteRTPWithNTP(pkt, u.NTP)
+		})
 		return track, nil
 	}
 	return nil, nil

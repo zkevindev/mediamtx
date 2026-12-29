@@ -58,7 +58,7 @@ Read it with FFplay or a browser player such as mpegts.js in live FLV mode.
 ffplay http://127.0.0.1:8080/live/cam.flv
 ```
 
-- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track without transcoding. Video-only and audio-only streams work. Video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- `GET /<path>.flv` streams the first H.264 track (falling back to H.265) and the first AAC (MPEG4Audio) track. [GB28181 sources](docs/3-publish/23-gb28181.md#media-requirements) can also supply mono 8 kHz G.711 through a shared AAC encoder. Video-only and audio-only streams work. Video playback starts at the next keyframe. Other tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the existing `read` permission, HTTP Basic or Bearer credentials, and `runOnRead` / `runOnUnread` hooks. External authentication receives protocol `httpflv`. Path readers appear as `httpFlvConn`.
 - For remote access, set `httpFLVAddress` to the desired interface (`:8080` listens on all interfaces). Configure read permissions and HTTPS with `httpFLVEncryption`, `httpFLVServerCert` and `httpFLVServerKey`. Set `httpFLVAllowOrigins` for browser clients and `httpFLVTrustedProxies` for trusted reverse proxies. Disable proxy response buffering for live playback.
 
@@ -110,8 +110,8 @@ MTX_HTTPFMP4=true MTX_HTTPFMP4ADDRESS=127.0.0.1:8081 ./tmp/mediamtx mediamtx.yml
 ffplay http://127.0.0.1:8081/live/cam.mp4
 ```
 
-- `GET /<path>.mp4` returns one continuous HTTP response containing an initialization segment and successive fragmented MP4 media segments. No recording, HLS playlist or transcoding is required. Seeking and byte ranges are unavailable.
-- Video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
+- `GET /<path>.mp4` returns one continuous HTTP response containing an initialization segment and successive fragmented MP4 media segments. No recording or HLS playlist is required. Seeking and byte ranges are unavailable.
+- Video starts at the next random access frame. The server selects the first H.264 track, falling back to H.265, plus the first AAC track if present. GB28181 sources with mono 8 kHz G.711 share the same AAC encoder as HTTP-FLV, HLS and SRT playback. Audio-only and video-only streams work. Unsupported tracks are skipped. A stream with no compatible tracks returns HTTP 415.
 - The listener uses the same `read` permissions, Basic or Bearer authentication and read hooks as HTTP-FLV. The external authentication protocol is `httpfmp4` and the reader type is `httpFmp4Conn`. For HTTPS, CORS and forwarded client addresses, see the `httpFMP4` settings in [mediamtx.yml](mediamtx.yml).
 - The dashboard uses Media Source Extensions to play this response. Browser support depends on the codec, especially for H.265. For a single H.264 source shared with WebRTC, disable B-frames (for example, use `-bf 0` with FFmpeg).
 

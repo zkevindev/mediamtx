@@ -310,7 +310,7 @@ func setupAudioTracks(
 				}
 
 			case *format.MPEG4Audio, *format.G711:
-				aac := audiotranscode.AACFormat(r, forma)
+				aac := audiotranscode.SetupAAC(r, forma)
 				if aac == nil {
 					continue
 				}
@@ -325,7 +325,7 @@ func setupAudioTracks(
 					media,
 					forma,
 					track,
-					audiotranscode.ToAAC(r, forma, func(u *unit.Unit) error {
+					func(u *unit.Unit) error {
 						if u.NilPayload() {
 							return nil
 						}
@@ -340,7 +340,7 @@ func setupAudioTracks(
 						}
 
 						return nil
-					}))
+					})
 
 			case *format.MPEG4AudioLATM:
 				if !forma.CPresent {

@@ -1,5 +1,5 @@
 // Package audiotranscode implements audio fallbacks for GB28181 readers.
-// Each reader owns its codec state and runs conversion on its own queue.
+// Readers of the same source track share the codec and its timeline.
 package audiotranscode
 
 import (
@@ -16,13 +16,16 @@ import (
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
-// AACFormat returns the output format without changing the source description.
-func AACFormat(r *stream.Reader, f format.Format) *format.MPEG4Audio {
+// SetupAAC selects the native track or requests shared conversion of GB28181 G.711.
+func SetupAAC(r *stream.Reader, f format.Format) *format.MPEG4Audio {
 	switch v := f.(type) {
 	case *format.MPEG4Audio:
 		return v
 	case *format.G711:
 		if r.GB28181 && v.SampleRate == 8000 && v.ChannelCount == 1 {
+			r.TranscodeAudio(v, func() stream.AudioTranscoder {
+				return &toAAC{muLaw: v.MULaw}
+			})
 			return &format.MPEG4Audio{Config: &mpeg4audio.AudioSpecificConfig{
 				Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 8000, ChannelConfig: 1,
 			}}
@@ -40,11 +43,25 @@ func FindAAC(desc *description.Session, r *stream.Reader, cb stream.OnDataFunc) 
 	}
 	var g *format.G711
 	if media := desc.FindFormat(&g); media != nil {
-		if aac = AACFormat(r, g); aac != nil {
-			r.OnData(media, g, ToAAC(r, g, cb))
+		if aac = SetupAAC(r, g); aac != nil {
+			r.OnData(media, g, cb)
 		}
 	}
 	return aac
+}
+
+// SetupOpus requests shared conversion of mono or stereo GB28181 AAC-LC.
+func SetupOpus(r *stream.Reader, aac *format.MPEG4Audio) bool {
+	cfg := aac.Config
+	if !r.GB28181 || cfg == nil || cfg.Type != mpeg4audio.ObjectTypeAACLC || cfg.SampleRate <= 0 ||
+		(cfg.ChannelConfig != 1 && cfg.ChannelConfig != 2) {
+		return false
+	}
+
+	r.TranscodeAudio(aac, func() stream.AudioTranscoder {
+		return &toOpus{config: *cfg}
+	})
+	return true
 }
 
 // timeline advances by the encoded sample count even when a single input
@@ -72,129 +89,126 @@ func (t *timeline) advance(n, rate int64) {
 	t.ntp = t.ntp.Add(time.Duration(n) * time.Second / time.Duration(rate))
 }
 
-// ToAAC wraps a reader callback when G.711 needs conversion to AAC-LC.
-func ToAAC(r *stream.Reader, f format.Format, cb stream.OnDataFunc) stream.OnDataFunc {
-	g, ok := f.(*format.G711)
-	if !ok {
-		return cb
-	}
-	law := "pcma"
-	if g.MULaw {
-		law = "pcmu"
-	}
-	var enc *api.UniversalAACEncoder
-	var clock timeline
-	closeCodec := func() {
-		if enc != nil {
-			_ = enc.Close()
-			enc = nil
-		}
-	}
-	r.OnClose(closeCodec)
-	return func(u *unit.Unit) error {
-		if u.NilPayload() {
-			return nil
-		}
-		data := u.Payload.(unit.PayloadG711)
-		if clock.input(u, int64(len(data)), 8000, 8000) {
-			closeCodec()
-			var err error
-			enc, err = api.NewG711ToAACEncoder(law, 1, 8000)
-			if err != nil {
-				return err
-			}
-		}
-		buf, err := enc.Encode(data)
-		if err != nil || len(buf) == 0 {
-			return err
-		}
-		var packets mpeg4audio.ADTSPackets
-		if err = packets.Unmarshal(buf); err != nil {
-			return err
-		}
-		for _, pkt := range packets {
-			if err = cb(&unit.Unit{PTS: clock.pts, NTP: clock.ntp, Payload: unit.PayloadMPEG4Audio{pkt.AU}}); err != nil {
-				return err
-			}
-			clock.advance(mpeg4audio.SamplesPerAccessUnit, 8000)
-		}
-		return nil
+type toAAC struct {
+	muLaw bool
+	enc   *api.UniversalAACEncoder
+	clock timeline
+}
+
+func (c *toAAC) Close() {
+	if c.enc != nil {
+		_ = c.enc.Close()
+		c.enc = nil
 	}
 }
 
-// ToOpus converts ADTS-compatible AAC-LC to individual raw Opus packets.
-func ToOpus(r *stream.Reader, cfg *mpeg4audio.AudioSpecificConfig,
-	write func(int64, time.Time, []byte) error,
-) stream.OnDataFunc {
-	var dec *api.AACStreamDecoder
-	var enc *api.PCMToOpusEncoder
-	var clock timeline
-	var channels uint8
-	closeCodecs := func() {
-		if enc != nil {
-			_ = enc.Close()
-			enc = nil
+func (c *toAAC) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
+	if u.NilPayload() {
+		return nil, nil
+	}
+	data := u.Payload.(unit.PayloadG711)
+	if c.clock.input(u, int64(len(data)), 8000, 8000) {
+		c.Close()
+		law := "pcma"
+		if c.muLaw {
+			law = "pcmu"
 		}
-		if dec != nil {
-			_ = dec.Close()
-			dec = nil
+		var err error
+		c.enc, err = api.NewG711ToAACEncoder(law, 1, 8000)
+		if err != nil {
+			return nil, err
 		}
 	}
-	r.OnClose(closeCodecs)
-	return func(u *unit.Unit) error {
-		if u.NilPayload() {
-			return nil
+
+	buf, err := c.enc.Encode(data)
+	if err != nil || len(buf) == 0 {
+		return nil, err
+	}
+	var packets mpeg4audio.ADTSPackets
+	if err = packets.Unmarshal(buf); err != nil {
+		return nil, err
+	}
+	out := make([]*unit.Unit, len(packets))
+	for i, pkt := range packets {
+		out[i] = &unit.Unit{PTS: c.clock.pts, NTP: c.clock.ntp, Payload: unit.PayloadMPEG4Audio{pkt.AU}}
+		c.clock.advance(mpeg4audio.SamplesPerAccessUnit, 8000)
+	}
+	return out, nil
+}
+
+type toOpus struct {
+	config   mpeg4audio.AudioSpecificConfig
+	dec      *api.AACStreamDecoder
+	enc      *api.PCMToOpusEncoder
+	clock    timeline
+	channels uint8
+}
+
+func (c *toOpus) Close() {
+	if c.enc != nil {
+		_ = c.enc.Close()
+		c.enc = nil
+	}
+	if c.dec != nil {
+		_ = c.dec.Close()
+		c.dec = nil
+	}
+}
+
+func (c *toOpus) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
+	if u.NilPayload() {
+		return nil, nil
+	}
+	cfg := c.config
+	aus := u.Payload.(unit.PayloadMPEG4Audio)
+	if c.clock.input(u, int64(len(aus))*mpeg4audio.SamplesPerAccessUnit, int64(cfg.SampleRate), 48000) {
+		c.Close()
+		var err error
+		c.dec, err = api.NewAACStreamDecoder(api.AACDecoderConfig{
+			Transport:  api.AACTransportADTS,
+			SampleRate: uint32(cfg.SampleRate), Channels: cfg.ChannelConfig, DisableImplicitSBR: true,
+		})
+		if err != nil {
+			return nil, err
 		}
-		aus := u.Payload.(unit.PayloadMPEG4Audio)
-		if clock.input(u, int64(len(aus))*mpeg4audio.SamplesPerAccessUnit, int64(cfg.SampleRate), 48000) {
-			closeCodecs()
-			var err error
-			dec, err = api.NewAACStreamDecoder(api.AACDecoderConfig{
-				Transport:  api.AACTransportADTS,
-				SampleRate: uint32(cfg.SampleRate), Channels: cfg.ChannelConfig, DisableImplicitSBR: true,
+	}
+
+	var out []*unit.Unit
+	for _, au := range aus {
+		adts, err := (mpeg4audio.ADTSPackets{{
+			Type: cfg.Type, SampleRate: cfg.SampleRate, ChannelConfig: cfg.ChannelConfig, AU: au,
+		}}).Marshal()
+		if err != nil {
+			return nil, err
+		}
+		pcm, err := c.dec.DecodeChunk(adts)
+		if err != nil {
+			return nil, err
+		}
+		if len(pcm.PCM) == 0 {
+			continue
+		}
+		if c.enc == nil {
+			c.channels = pcm.Channels
+			c.enc, err = api.NewPCMToOpusEncoder(api.PCMToOpusConfig{
+				InputSampleRate: pcm.SampleRate,
+				InputChannels:   c.channels, SampleRate: 48000, Channels: cfg.ChannelConfig, BitDepth: 16,
 			})
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
-		for _, au := range aus {
-			adts, err := (mpeg4audio.ADTSPackets{{
-				Type: cfg.Type, SampleRate: cfg.SampleRate, ChannelConfig: cfg.ChannelConfig, AU: au,
-			}}).Marshal()
-			if err != nil {
-				return err
-			}
-			pcm, err := dec.DecodeChunk(adts)
-			if err != nil {
-				return err
-			}
-			if len(pcm.PCM) == 0 {
-				continue
-			}
-			if enc == nil {
-				channels = pcm.Channels
-				enc, err = api.NewPCMToOpusEncoder(api.PCMToOpusConfig{
-					InputSampleRate: pcm.SampleRate,
-					InputChannels:   channels, SampleRate: 48000, Channels: cfg.ChannelConfig, BitDepth: 16,
-				})
-				if err != nil {
-					return err
-				}
-			}
-			if pcm.SampleRate != uint32(cfg.SampleRate) || pcm.Channels != channels {
-				return fmt.Errorf("AAC output format changed")
-			}
-			packets, err := enc.Encode(pcm.PCM)
-			if err != nil {
-				return err
-			}
-			for _, pkt := range packets {
-				if err = write(clock.pts, clock.ntp, pkt); err != nil {
-					return err
-				}
-				clock.advance(opus.PacketDuration2(pkt), 48000)
-			}
+		if pcm.SampleRate != uint32(cfg.SampleRate) || pcm.Channels != c.channels {
+			return nil, fmt.Errorf("AAC output format changed")
 		}
-		return nil
+		packets, err := c.enc.Encode(pcm.PCM)
+		if err != nil {
+			return nil, err
+		}
+		for _, pkt := range packets {
+			out = append(out, &unit.Unit{PTS: c.clock.pts, NTP: c.clock.ntp, Payload: unit.PayloadOpus{pkt}})
+			c.clock.advance(opus.PacketDuration2(pkt), 48000)
+		}
 	}
+	return out, nil
 }
