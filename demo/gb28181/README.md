@@ -141,7 +141,17 @@ ffplay -rtsp_transport tcp "rtsp://127.0.0.1:8554/gb-playback/$device/$channel"
 curl -X DELETE "$base/devices/$device/playback/$channel"
 ```
 
-回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。结束后用 DELETE 释放，也可由设备发送 BYE 或等待收流超时。暂不支持倍速、暂停和文件下载。
+回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。结束后用 DELETE 释放，也可由设备发送 BYE 或等待收流超时。回放控制在原 SIP 对话中发送 INFO，支持暂停、继续、按相对秒数定位及倍速。暂停期间仍受 MediaMTX 的 `readTimeout` 和平台 `-media-timeout` 限制，长暂停可能需要重新发起回放。暂不支持文件下载。
+
+```sh
+control="$base/devices/$device/playback/$channel/control"
+curl -H 'Content-Type: application/json' -d '{"action":"pause"}' "$control"
+curl -H 'Content-Type: application/json' -d '{"action":"resume"}' "$control"
+curl -H 'Content-Type: application/json' -d '{"action":"seek","offset":15}' "$control"
+curl -H 'Content-Type: application/json' -d '{"action":"speed","scale":2}' "$control"
+```
+
+`offset` 为相对于请求开始时间的整秒数。`scale` 支持 0.25、0.5、1、2、4。返回 202 表示设备接受信令，实际播放效果取决于设备。
 
 向 `/devices/{device}/record/{channel}` 发送 POST 或 DELETE 可请求设备开始或停止手动录像。返回 202 表示 SIP 请求成功，需另行检索确认设备是否写入。MediaMTX 本地录制配置保持不变。
 

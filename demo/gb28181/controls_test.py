@@ -52,6 +52,18 @@ def controls(pool, cam, base):
             assert "t=1767589200 1767589260" in invite
         else:
             assert "s=Play\r\n" in invite and info["ssrc"].startswith("0")
+    dialog = re.search(r"Call-ID: (.+?)\r", invite).group(1)
+    for seq, (command, expected) in enumerate([
+            (dict(action="pause"), "PauseTime: now"),
+            (dict(action="resume"), "Range: npt=now-"),
+            (dict(action="seek", offset=12), "Range: npt=12-"),
+            (dict(action="speed", scale=0.25), "Scale: 0.25")], 1):
+        job = pool.submit(http, playback + "/control", "POST", command)
+        request = cam.answer("INFO")
+        assert f"Call-ID: {dialog}\r" in request and "Application/MANSRTSP" in request
+        method = "PAUSE" if seq == 1 else "PLAY"
+        assert f"{method} RTSP/1.0\r\nCSeq: {seq}\r\n{expected}\r\n" in request
+        job.result()
     for count, url in enumerate([playback, live]):
         job = pool.submit(http, url, "DELETE")
         cam.answer("BYE")

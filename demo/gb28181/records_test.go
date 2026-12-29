@@ -36,3 +36,18 @@ func TestRecordInfo(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybackControl(t *testing.T) {
+	for _, cmd := range []playbackCommand{
+		{Action: "seek"}, {Action: "seek", Offset: new(int64(-1))}, {Action: "seek", Offset: new(int64(60))},
+		{Action: "seek", Offset: new(int64(5)), Scale: new(2.0)}, {Action: "speed", Scale: new(8.0)},
+		{Action: "pause", Offset: new(int64(5))}, {Action: "invalid"},
+	} {
+		if _, err := cmd.encode(60, 1); err == nil {
+			t.Fatalf("accepted %v", cmd)
+		}
+	}
+	if _, err := (playbackCommand{Action: "seek", Offset: new(int64(0))}).encode(60, 1); err != nil {
+		t.Fatal(err)
+	}
+}

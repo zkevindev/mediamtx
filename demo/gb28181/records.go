@@ -146,5 +146,6 @@ func (p *platform) recordRoutes(mux *http.ServeMux) {
 			p.openCall(w, r, span)
 		}
 	})
+	mux.HandleFunc("POST /devices/{device}/playback/{channel}/control", p.controlPlayback)
 	mux.HandleFunc("DELETE /devices/{device}/playback/{channel}", p.closeCall("gb-playback/"))
 }

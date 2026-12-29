@@ -27,6 +27,7 @@ type callInfo struct {
 type call struct {
 	callInfo
 	playback            *recordRange
+	controlSeq          uint32     // MANSRTSP CSeq, protected by c.mu
 	mu                  sync.Mutex // serialize setup and teardown for this channel only
 	addr                string
 	sipTransport        string
