@@ -2,23 +2,29 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 )
 
+const alarmLimit = 100
+
 // Caller holds p.mu. Retransmissions still require a MANSCDP response.
-func (p *platform) addAlarm(a alarm) {
+func (p *platform) addAlarm(a alarm) bool {
 	if a.Serial != "" {
 		for _, old := range p.alarms {
 			if old == a {
-				return
+				return false
 			}
 		}
 	}
 	p.stats.Alarms++
-	if len(p.alarms) == 100 {
+	if len(p.alarms) == alarmLimit {
 		p.alarms = p.alarms[1:]
 	}
 	p.alarms = append(p.alarms, a)
+	return true
 }
 
 func (p *platform) alarmRoutes(mux *http.ServeMux) {
@@ -62,4 +68,47 @@ func (p *platform) alarmRoutes(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
+}
+
+func (p *platform) loadAlarms() error {
+	if p.alarmFile == "" {
+		return nil
+	}
+	data, err := os.ReadFile(p.alarmFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, &p.alarms); err != nil {
+		return err
+	}
+	if len(p.alarms) > alarmLimit {
+		p.alarms = append([]alarm(nil), p.alarms[len(p.alarms)-alarmLimit:]...)
+	}
+	return nil
+}
+
+// Serialize snapshots before copying so an older write cannot undo a newer
+// one. Network handlers can still use p.mu while the file is being written.
+func (p *platform) saveAlarms() error {
+	p.alarmFileMu.Lock()
+	defer p.alarmFileMu.Unlock()
+	p.mu.Lock()
+	items := append([]alarm(nil), p.alarms...)
+	p.mu.Unlock()
+	f, err := os.CreateTemp(filepath.Dir(p.alarmFile), ".gb-alarms-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(items)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p.alarmFile)
 }

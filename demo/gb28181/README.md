@@ -157,7 +157,7 @@ curl -H 'Content-Type: application/json' -d '{"action":"speed","scale":2}' "$con
 
 ## 告警
 
-`GET /alarms?device=设备ID&target=通道ID` 支持按发送设备、报警目标过滤最近 100 条事件。平台兼容根节点和 Info 中的 AlarmType。收到带有效 SN 的 Alarm Notify 后，除 SIP 200 外还会发送对应 SN 的 Alarm Response。缓存内相同 SN 且内容完全一致的通知只记一次，重发仍会应答。无 SN 的旧设备仅回复 SIP 200。事件仅存内存，未实现订阅续期。
+`GET /alarms?device=设备ID&target=通道ID` 支持按发送设备、报警目标过滤最近 100 条事件。平台兼容根节点和 Info 中的 AlarmType。收到带有效 SN 的 Alarm Notify 后，除 SIP 200 外还会发送对应 SN 的 Alarm Response。缓存内相同 SN 且内容完全一致的通知只记一次，重发仍会应答。无 SN 的旧设备仅回复 SIP 200。默认只存内存。可选 `-alarm-file ./alarms.json` 在每次新告警后原子替换该文件，重启时恢复最近 100 条并继续去重。请使用独立文件，父目录须可写，文件中含设备 ID、位置及事件详情。写入失败时记录日志并保留内存中的事件，损坏的文件会阻止启动。未实现主动订阅续期。
 
 `POST /devices/{device}/alarm/{channel}` 接收 JSON，`action` 可选 `arm`（布防）、`disarm`（撤防）或 `reset`（报警复位）。操作会改变设备状态，返回 202 仅确认信令成功。
 

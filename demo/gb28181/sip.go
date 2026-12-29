@@ -240,6 +240,7 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	d.LastSeen = time.Now()
+	changed := false
 	switch msg.CmdType {
 	case "Keepalive":
 		p.stats.Heartbeats++
@@ -252,11 +253,16 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 			if msg.AlarmType == "" {
 				msg.AlarmType = msg.RootType
 			}
-			p.addAlarm(msg.alarm)
+			changed = p.addAlarm(msg.alarm)
 		}
 	}
 	p.mu.Unlock()
 	reply(req, tx, 200, "OK")
+	if changed && p.alarmFile != "" {
+		if err := p.saveAlarms(); err != nil {
+			log.Printf("persist alarms: %v", err)
+		}
+	}
 	if msg.CmdType == "Alarm" && msg.XMLName.Local == "Notify" && msg.SN != "" {
 		if _, err := strconv.ParseUint(msg.SN, 10, 32); err == nil {
 			body := fmt.Sprintf("<Response><CmdType>Alarm</CmdType><SN>%s</SN><DeviceID>%s</DeviceID>"+

@@ -24,6 +24,7 @@ import (
 var validID = regexp.MustCompile(`^[0-9]{20}$`)
 
 type config struct {
+	alarmFile                                                  string
 	id, realm, ip, mediaIP, mediaAddr, api, httpAddr, password string
 	sipPort                                                    int
 	mediaTimeout                                               uint
@@ -37,14 +38,15 @@ type platform struct {
 	serial atomic.Uint32
 	moving sync.Map // device/channel with a pending PTZ stop
 
-	mu         sync.Mutex
-	talks      map[string]*talkSession
-	stats      statistics
-	alarms     []alarm
-	queries    map[string]*recordQuery
-	devices    map[string]*device
-	challenges map[string]challenge
-	calls      map[string]*call
+	mu          sync.Mutex
+	talks       map[string]*talkSession
+	stats       statistics
+	alarms      []alarm
+	alarmFileMu sync.Mutex
+	queries     map[string]*recordQuery
+	devices     map[string]*device
+	challenges  map[string]challenge
+	calls       map[string]*call
 }
 
 func main() {
@@ -59,6 +61,7 @@ func main() {
 	flag.StringVar(&c.mediaAddr, "media-bind", "0.0.0.0:30000", "shared MediaMTX listener address")
 	flag.StringVar(&c.api, "mtx", "http://127.0.0.1:9997", "MediaMTX Control API base URL")
 	flag.StringVar(&c.httpAddr, "http", "127.0.0.1:18080", "local control HTTP address")
+	flag.StringVar(&c.alarmFile, "alarm-file", "", "optional JSON file for the last 100 alarms")
 	flag.Parse()
 	if uint64(c.mediaTimeout) > 1<<32-1 || c.heartbeatTimeout < 0 {
 		log.Fatal("invalid timeout")
@@ -114,6 +117,9 @@ func run(ctx context.Context, c config) error {
 	}
 	p := &platform{talks: make(map[string]*talkSession), config: c, client: client, devices: make(map[string]*device),
 		challenges: make(map[string]challenge), calls: make(map[string]*call)}
+	if err := p.loadAlarms(); err != nil {
+		return fmt.Errorf("load alarms: %w", err)
+	}
 	p.ua = &sipgo.DialogUA{Client: client, RewriteContact: true, ContactHDR: sip.ContactHeader{
 		Address: sip.Uri{Scheme: "sip", User: c.id, Host: c.ip, Port: c.sipPort},
 	}}
