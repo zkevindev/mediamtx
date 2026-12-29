@@ -657,6 +657,11 @@ async function copy(value: string) {
                           >{{ s.source.jt1078.transport.toUpperCase() }} ·
                           {{ s.source.jt1078.localAddr }}</small
                         >
+                        <small
+                          v-if="s.source.jt1078.waitingKeyFrame"
+                          class="detail"
+                          >等待视频关键帧</small
+                        >
                       </template></template
                     >
                   </td>
@@ -832,6 +837,16 @@ async function copy(value: string) {
                       >收包 {{ c.jt1078.inboundPackets }} · 发包
                       {{ c.jt1078.outboundPackets }}</small
                     >
+                    <small
+                      class="detail"
+                      v-if="
+                        c.jt1078.waitingKeyFrame || c.jt1078.skippedVideoFrames
+                      "
+                    >
+                      {{
+                        c.jt1078.waitingKeyFrame ? "等待视频关键帧 · " : ""
+                      }}已跳过 {{ c.jt1078.skippedVideoFrames }} 帧
+                    </small>
                     <small class="detail" v-if="c.jt1078.transport === 'udp'"
                       >序号缺失 {{ c.jt1078.missingPackets }} · 乱序恢复
                       {{ c.jt1078.reorderedPackets }} · 迟到或重复

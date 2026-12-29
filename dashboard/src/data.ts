@@ -25,6 +25,8 @@ export type MediaListener = {
 export type JT1078 = {
   sim: string;
   channel: number;
+  waitingKeyFrame: boolean;
+  skippedVideoFrames: number;
   missingPackets: number;
   reorderedPackets: number;
   latePackets: number;

@@ -93,7 +93,7 @@ type session struct {
 	videoPT, audioPT byte
 	pending          []*frame
 	pendingSize      int
-	waitKey          bool
+	receiver         *Receiver
 	audioClock       audioClock
 	base             uint64
 }
@@ -113,10 +113,9 @@ func (s *session) write(f *frame) error {
 		}
 	} else {
 		changed = s.video == nil || s.videoPT != p.PT
-		if !f.key && (changed || s.waitKey) {
+		if !s.receiver.acceptVideo(f.key, changed) {
 			return nil
 		}
-		s.waitKey = false
 		if changed {
 			s.videoPT = p.PT
 			s.video = &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{f.format}}

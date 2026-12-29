@@ -68,10 +68,14 @@ type APIJT1078Source struct {
 	MissingPackets   uint64 `json:"missingPackets"`
 	ReorderedPackets uint64 `json:"reorderedPackets"`
 	LatePackets      uint64 `json:"latePackets"`
-	DecodeErrors     uint64 `json:"decodeErrors"`
-	QueueDrops       uint64 `json:"queueDrops"`
-	OutboundPackets  uint64 `json:"outboundPackets"`
-	OutboundBytes    uint64 `json:"outboundBytes"`
+	// Video is waiting for a random access frame. Audio may still be online.
+	WaitingKeyFrame bool `json:"waitingKeyFrame"`
+	// Predictive frames withheld while waiting, excluding incomplete or malformed frames.
+	SkippedVideoFrames uint64 `json:"skippedVideoFrames"`
+	DecodeErrors       uint64 `json:"decodeErrors"`
+	QueueDrops         uint64 `json:"queueDrops"`
+	OutboundPackets    uint64 `json:"outboundPackets"`
+	OutboundBytes      uint64 `json:"outboundBytes"`
 	// Shared by all routes on this transport and local address. Do not sum across paths.
 	Listener APIJT1078Listener `json:"listener"`
 }

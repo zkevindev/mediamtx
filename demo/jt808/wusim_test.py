@@ -142,8 +142,11 @@ def exercise(work, control, api, rtsp, flv, dashboard):
     snapshot(extended)
     time.sleep(11)
     assert path(playback)["inboundVideoFrames"] == paused
+    snapshot_status = request(extended + "/playback/1")
+    assert snapshot_status["id"] == playback["id"] and snapshot_status["paused"] and snapshot_status["online"]
     request(extended + "/playback/1/resume", {})
     wait_for(lambda: path(playback)["inboundVideoFrames"] > paused)
+    assert not request(extended + "/playback/1")["paused"]
     request(extended + f"/playback/1/seek?time={day}071000", {})
     decode(flv + "/" + playback["stream"] + ".flv")
     request(extended + "/playback/1", method="DELETE")
@@ -164,6 +167,7 @@ def exercise(work, control, api, rtsp, flv, dashboard):
     expect_error(409, extended + "/live/1", {})
     request(extended + "/broadcast/1/audio", b"\xd5" * 320)
     assert status(broadcast)["source"]["outboundPackets"] == 1
+    assert request(extended + "/broadcast/1")["source"]["outboundPackets"] == 1
     request(extended + "/broadcast/1", method="DELETE")
     print("PASS TCP broadcast, channel locking and PCMA delivery to the socket")
 
