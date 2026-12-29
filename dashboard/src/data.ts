@@ -128,27 +128,29 @@ export type Status = {
   paths: Stream[] | null;
 };
 export const players = ["HTTP-FLV", "HTTP-fMP4", "WebRTC", "HLS"];
-export const protocol = (value: string) =>
-  (
-    ({
-      gb28181: "GB28181",
-      httpFlv: "HTTP-FLV",
-      httpFmp4: "HTTP-fMP4",
-      webRTC: "WebRTC",
-      moq: "MoQ",
-      rpiCamera: "树莓派",
-      redirect: "重定向",
-    }) as Record<string, string>
-  )[value.replace(/(Session|Conn|Source)$/, "")] ||
-  value.replace(/(Session|Conn|Source)$/, "").toUpperCase();
-export function codecs(s: Stream) {
+export function protocol(value: string) {
+  const name = value.replace(/(Session|Conn|Source|Sender)$/, "");
   return (
-    s.tracks2
-      .map((t) =>
-        t.codec === "MPEG-4 Audio" ? "AAC" : t.codec.replace(/^H26/, "H.26"),
-      )
-      .join(" · ") || "—"
+    (
+      {
+        gb28181: "GB28181",
+        httpFlv: "HTTP-FLV",
+        httpFmp4: "HTTP-fMP4",
+        webRTC: "WebRTC",
+        moq: "MoQ",
+        rpiCamera: "树莓派",
+        redirect: "重定向",
+      } as Record<string, string>
+    )[name] || name.toUpperCase()
   );
+}
+export function codecName(codec: string) {
+  return codec === "MPEG-4 Audio"
+    ? "AAC"
+    : codec.replace(/^([HG])(\d{3})$/, "$1.$2");
+}
+export function codecs(s: Stream) {
+  return s.tracks2.map((t) => codecName(t.codec)).join(" · ") || "—";
 }
 export function resolution(s: Stream) {
   const props = s.tracks2.find((t) => t.codecProps?.width)?.codecProps;

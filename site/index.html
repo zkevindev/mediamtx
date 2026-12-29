@@ -1092,8 +1092,9 @@ paths:
         <article>
           <h3>Control API 与 Prometheus</h3>
           <p>
-            用 <code>GET /v3/stats</code> 查询推流、播放和转推会话。用
-            Prometheus 跟踪各入口的发送流量、丢帧数和配置变更结果。
+            用 <code>GET /v3/stats</code> 查看推流、在线静态源、播放和转推会话。
+            排查单路视频时，可用 <code>/metrics?path=live/bridge</code>
+            筛选这条流及相关会话的 Prometheus 指标。
           </p>
           <div class="inline">
             <a
@@ -1318,14 +1319,16 @@ curl -fsS "$base/list" | jq .data</code></pre>
           <div class="op-text">
             <h3>带宽都用在哪些流上？</h3>
             <p>
-              查看各协议的推流、拉流和转推数量，按流检查码率、帧率和分辨率。对比
-              HTTP 独立端口、统一入口与控制台预览的流量。
+              按流查看码率、帧率和分辨率。协议统计将推流和在线静态源计入输入，按播放连接统计拉流，正在发送的国标级联单独计入转推。
             </p>
-            <p>国标通道还可以查看 SSRC、RTP 丢包率和 PS 解复用错误。</p>
+            <p>
+              对比 HTTP 独立端口、统一入口与控制台预览的流量。国标通道还可查看
+              SSRC、RTP 丢包率和 PS 解复用错误。
+            </p>
           </div>
           <figure
             class="console"
-            aria-label="模拟监控数据，入口码率 4.82 Mbps，每秒 25 帧，六个播放连接，H.264 视频"
+            aria-label="模拟监控数据，入站码率 4.82 Mbps，每秒 25 帧，两个拉流连接，H.264 视频"
           >
             <div class="bar"><b>live/bridge</b><small>模拟监控数据</small></div>
             <div class="pair" style="margin-top: 15px">
@@ -1356,7 +1359,7 @@ curl -fsS "$base/list" | jq .data</code></pre>
             </svg>
             <div class="pair">
               <div><small>视频帧率</small><b>25 fps</b></div>
-              <div><small>播放连接</small><b>6</b></div>
+              <div><small>拉流连接</small><b>2</b></div>
               <div><small>视频编码</small><b>H.264</b></div>
             </div>
           </figure>
@@ -1483,46 +1486,60 @@ curl -fsS "$base/list" | jq .data</code></pre>
           <div class="op-text">
             <h3>按流名、协议或 IP 找到连接</h3>
             <p>
-              查看每个会话的持续时间、收发流量和丢帧情况。管理员可以断开支持此操作的单个会话。
-              请在<a class="link" href="#gb28181-dashboard">国标收流</a
+              按方向筛选连接，查看时长、流量和丢帧数。HTTP-FLV 和 HTTP-fMP4
+              显示实际输出编码，方便核对 G.711 转 AAC 的结果。
+            </p>
+            <p>
+              管理员可单独断开播放或国标级联会话。请在<a
+                class="link"
+                href="#gb28181-dashboard"
+                >国标收流</a
               >中关闭动态收流会话，并在 SIP 平台结束点播。
             </p>
           </div>
           <figure class="console">
-            <div class="bar"><b>live/bridge</b><small>部分模拟连接</small></div>
-            <table>
+            <div class="bar">
+              <b>live/bridge</b
+              ><small>模拟连接 · 输入 1 · 拉流 2 · 转推 1</small>
+            </div>
+            <table aria-label="live/bridge 的模拟连接">
               <thead>
                 <tr>
                   <th>协议</th>
                   <th>方向</th>
                   <th>时长</th>
                   <th>流量</th>
+                  <th>丢帧</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>RTMP</td>
-                  <td>推流</td>
+                  <td>RTSP <small>静态源</small></td>
+                  <td>输入</td>
                   <td>36:20</td>
                   <td>1.31 GB</td>
+                  <td>—</td>
                 </tr>
                 <tr>
                   <td>HTTP-FLV</td>
                   <td>拉流</td>
                   <td>08:32</td>
                   <td>307 MB</td>
+                  <td>0</td>
                 </tr>
                 <tr>
                   <td>WebRTC</td>
                   <td>拉流</td>
                   <td>01:45</td>
                   <td>63 MB</td>
+                  <td>2</td>
                 </tr>
                 <tr>
-                  <td>RTMPS</td>
+                  <td>GB28181</td>
                   <td>转推</td>
                   <td>20:04</td>
                   <td>725 MB</td>
+                  <td>0</td>
                 </tr>
               </tbody>
             </table>
