@@ -1763,7 +1763,7 @@
             <p>
               车载终端通过 TCP 或 UDP 上传音视频。按 SIM
               和逻辑通道号分流，多辆车可共用一个端口。外部 JT/T 808
-              平台负责注册、鉴权和点播。
+              平台负责注册、鉴权和点播。可按通道查看收包、等待关键帧和重连状态。
             </p>
             <div class="tools">
               <button class="link" data-open="jt-open" aria-haspopup="dialog">
@@ -1987,8 +1987,8 @@ echo "$result" | jq .data</code></pre>
               PS 流。接收端需支持 PS 和对应编码，并负责验签、解密和解码。
             </p>
             <p>
-              GB 35114 实验工具可录制原始 PS 样本，离线查看 SVAC
-              安全参数。收流在线只表示媒体已到达。
+              GB 35114 实验工具可录制原始 PS，离线查看 SVAC
+              安全参数。对符合实验分组的样本，还可用独立公钥核对流内签名。尚未通过真机验证。
             </p>
             <a
               class="link"
@@ -2184,8 +2184,8 @@ curl -fsS "$base/list" | jq .data</code></pre>
               留空可自动分配。UDP 和被动 TCP 可按 SSRC 分流。
             </p>
             <p>
-              复制 SDP 参数交给 SIP 平台点播。收流后可区分 UDP
-              乱序恢复、迟到或重复包和丢包，并预览已解复用的视频。
+              复制 SDP 参数交给 SIP 平台点播。UDP
+              首帧分片乱序时，接收端会短暂等待首片。可查看乱序恢复、迟到或重复包和丢包，并预览已解复用的视频。
             </p>
             <div class="tools">
               <a class="link" href="#gb28181-api">动态收流 API</a
@@ -2699,9 +2699,23 @@ echo "$result" | jq .data</code></pre>
         <code>0x9101</code
         >。本例仅监听本机。跨机器测试请设置终端可达的监听地址。
       </p>
+      <div class="bar">
+        <code>查询通道收流状态</code>
+        <button
+          class="copy"
+          data-target="jt-status-cmd"
+          aria-label="复制车载收流查询命令"
+        >
+          复制
+        </button>
+      </div>
+      <pre><code id="jt-status-cmd">curl -fsS http://127.0.0.1:9997/v3/jt1078/get/live/bridge |
+  jq '.data | {online, source: (.source |
+    {inboundPackets, waitingKeyFrame, skippedVideoFrames, missingPackets})}'</code></pre>
       <p>
-        等 <code>online</code> 为真且视频帧数增长后，使用本页的播放地址。UDP
-        收流还可在控制台查看乱序恢复和迟到包。<a
+        <code>waitingKeyFrame</code>
+        为真时，视频仍在等关键帧，音频可能已经上线。
+        等视频帧数开始增长后再播放。UDP 收流可在控制台查看乱序恢复和迟到包。<a
           class="link"
           href="https://github.com/zkevindev/mediamtx-fusion/blob/main/docs/3-publish/24-jt1078.md"
           >查看固定端口、对讲和关流示例</a
