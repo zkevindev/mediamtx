@@ -72,7 +72,7 @@ def controls(pool, cam, base):
     print("PASS PTZ, recording controls, fragmented RecordInfo and independent playback")
 
 
-def talk(pool, cam, base):
+def talk(pool, cam, base, tcp, codec, payload):
     ch = CHANNELS[0]
     url = f"{base}/devices/{DEVICE}/talk/{ch}"
     samples = bytes(range(160)) * 5
@@ -87,14 +87,18 @@ def talk(pool, cam, base):
         cam.sock.send(ack.encode())
 
     def upload():
-        req = urllib.request.Request(url, data=samples, headers={"Content-Type": "audio/PCMA"})
+        req = urllib.request.Request(url, data=samples, headers={"Content-Type": "audio/" + codec})
         with urllib.request.urlopen(req, timeout=15) as response:
             return response.status
 
-    with socket.socket(type=socket.SOCK_DGRAM) as udp:
-        udp.bind((HOST, 0))
+    with contextlib.ExitStack() as stack:
+        media = stack.enter_context(socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM))
+        media.bind((HOST, 0))
+        proto = "TCP/RTP/AVP" if tcp else "RTP/AVP"
+        extra = "a=setup:active\r\na=connection:new\r\n" if tcp else ""
         sdp = (f"v=0\r\no={DEVICE} 0 0 IN IP4 {HOST}\r\ns=Play\r\nc=IN IP4 {HOST}\r\nt=0 0\r\n"
-               f"m=audio {udp.getsockname()[1]} RTP/AVP 8\r\na=recvonly\r\na=rtpmap:8 PCMA/8000\r\ny=0100000001\r\n")
+               f"m=audio {media.getsockname()[1]} {proto} {payload}\r\na=recvonly\r\n"
+               f"a=rtpmap:{payload} {codec}/8000\r\n{extra}y=0100000001\r\n")
         denied = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
         assert denied.startswith("SIP/2.0 403")
         acknowledge(denied)
@@ -106,19 +110,30 @@ def talk(pool, cam, base):
                     "<Result>OK</Result></Response>")
         answer = cam.request("INVITE", "Content-Type: application/sdp\r\n", sdp)
         assert "200 OK" in answer and "a=sendonly" in answer, answer
-        udp.settimeout(0.08)
+        port = int(re.search(rf"m=audio (\d+) {proto} {payload}", answer).group(1))
+        if tcp:
+            assert "a=setup:passive" in answer
+            media.settimeout(3)
+            media.connect((HOST, port))
+        media.settimeout(0.08)
         try:
-            udp.recv(512)
+            media.recv(512)
             raise AssertionError("audio sent before ACK")
         except TimeoutError:
             pass
         acknowledge(answer)
-        udp.settimeout(3)
+        media.settimeout(3)
+        if tcp:
+            reader = stack.enter_context(media.makefile("rb"))
         received = bytearray()
         for i in range(5):
-            pkt = udp.recv(512)
+            if tcp:
+                size, = struct.unpack("!H", reader.read(2))
+                pkt = reader.read(size)
+            else:
+                pkt = media.recv(512)
             version, pt, seq, stamp, ssrc = struct.unpack("!BBHII", pkt[:12])
-            assert version == 128 and pt == (136 if not i else 8) and ssrc == 100000001
+            assert version == 128 and pt == (payload + (128 if not i else 0)) and ssrc == 100000001
             if i:
                 assert seq == (prev + 1) % 65536 and stamp == (last + 160) % 2**32
             prev, last = seq, stamp
@@ -126,7 +141,7 @@ def talk(pool, cam, base):
         assert received == samples
         cam.answer("BYE")
         assert job.result() == 204
-    print("PASS Broadcast, reverse INVITE, ACK, 5 PCMA packets and BYE")
+    print("PASS Broadcast, reverse INVITE, ACK, 5 RTP packets and BYE", proto, codec)
 
 
 def duplex(pool, cam, base, rtsp):
@@ -154,7 +169,7 @@ def duplex(pool, cam, base, rtsp):
                                  f"rtsp://{HOST}:{rtsp}/{info['path']}", "-t", "1", "-map", "0:a",
                                  "-f", "framemd5", "-"], capture_output=True, timeout=10, check=True)
             time.sleep(0.2)
-            talk(pool, cam, base)
+            talk(pool, cam, base, False, "PCMA", 8)
             assert http(base + "/sessions")[0]["online"]
             assert reader.result().stdout.count(b"\n0,") >= 10
         finally:
@@ -209,6 +224,9 @@ paths: {{}}
         assert http(base + "/stats")["alarms"] == 1
         print("PASS alarm acknowledgement, deduplication and filtering")
         duplex(pool, cam, base, rtsp)
+        talk(pool, cam, base, True, "PCMA", 8)
+        talk(pool, cam, base, False, "PCMU", 0)
+        talk(pool, cam, base, True, "PCMU", 0)
         cam.register(0)
 
 

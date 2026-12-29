@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -27,11 +28,14 @@ type talkSession struct {
 	target
 	sn     string
 	conn   *net.UDPConn
+	codec  string
+	pt     uint8
 	ctx    context.Context
 	cancel context.CancelFunc
 	ready  chan struct{}
 
 	// Guarded by p.mu until ready is closed.
+	listener *net.TCPListener
 	accepted bool
 	dialog   *sipgo.DialogServerSession
 	remote   netip.AddrPort
@@ -43,8 +47,15 @@ func (p *platform) talk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !strings.EqualFold(r.Header.Get("Content-Type"), "audio/PCMA") {
-		http.Error(w, "expected audio/PCMA (8 kHz mono)", 415)
+	var pt uint8
+	codec := strings.ToUpper(r.Header.Get("Content-Type"))
+	switch codec {
+	case "AUDIO/PCMA":
+		pt = 8
+	case "AUDIO/PCMU":
+		pt = 0
+	default:
+		http.Error(w, "expected audio/PCMA or audio/PCMU (8 kHz mono)", 415)
 		return
 	}
 	if r.ContentLength == 0 {
@@ -59,7 +70,11 @@ func (p *platform) talk(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	t := &talkSession{target: dst, sn: fmt.Sprint(p.serial.Add(1)), conn: conn, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
+	t := &talkSession{
+		target: dst, sn: fmt.Sprint(p.serial.Add(1)), conn: conn,
+		codec: strings.TrimPrefix(codec, "AUDIO/"), pt: pt,
+		ctx: ctx, cancel: cancel, ready: make(chan struct{}),
+	}
 	p.mu.Lock()
 	if p.talks[dst.device] != nil {
 		p.mu.Unlock()
@@ -104,9 +119,28 @@ func (p *platform) talk(w http.ResponseWriter, r *http.Request) {
 
 // 160 G.711 samples per 20 ms. Pace file uploads as well as live bodies.
 func (t *talkSession) stream(w http.ResponseWriter, body io.Reader) error {
+	var tcp *net.TCPConn
+	if l := t.listener; l != nil {
+		if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		for {
+			c, err := l.AcceptTCP()
+			if err != nil {
+				return err
+			}
+			if c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap() == t.remote.Addr() {
+				tcp = c
+				break
+			}
+			c.Close()
+		}
+		l.Close()
+		defer tcp.Close()
+	}
 	rc := http.NewResponseController(w)
 	defer rc.SetReadDeadline(time.Time{})
-	pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 8, SSRC: t.ssrc, Marker: true,
+	pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: t.pt, SSRC: t.ssrc, Marker: true,
 		SequenceNumber: uint16(rand.Uint32()), Timestamp: rand.Uint32()}}
 	buf := make([]byte, 160)
 	var next time.Time
@@ -139,7 +173,16 @@ func (t *talkSession) stream(w http.ResponseWriter, body io.Reader) error {
 		if err != nil {
 			return err
 		}
-		if _, err = t.conn.WriteToUDPAddrPort(raw, t.remote); err != nil {
+		if tcp != nil {
+			// RFC 4571 frames each RTP packet with its length in network order.
+			frame := binary.BigEndian.AppendUint16(nil, uint16(len(raw)))
+			if err = tcp.SetWriteDeadline(time.Now().Add(3 * time.Second)); err == nil {
+				_, err = tcp.Write(append(frame, raw...))
+			}
+		} else {
+			_, err = t.conn.WriteToUDPAddrPort(raw, t.remote)
+		}
+		if err != nil {
 			return err
 		}
 		pkt.Marker = false
@@ -153,8 +196,15 @@ func (t *talkSession) stream(w http.ResponseWriter, body io.Reader) error {
 	}
 }
 
-func talkOffer(body []byte, peer string) (netip.AddrPort, uint32, error) {
-	invalid := errors.New("expected PCMA/8000 over UDP to the registered IP")
+type audioOffer struct {
+	remote netip.AddrPort
+	ssrc   uint32
+	tcp    bool
+}
+
+func (t *talkSession) talkOffer(body []byte, peer string) (audioOffer, error) {
+	invalid := errors.New("expected matching G.711 audio on the registered IP")
+	pt := strconv.Itoa(int(t.pt))
 	var desc sdp.SessionDescription
 	var lines []string
 	var ssrc uint32
@@ -163,7 +213,7 @@ func talkOffer(body []byte, peer string) (netip.AddrPort, uint32, error) {
 		if y, ok := strings.CutPrefix(line, "y="); ok {
 			id, err := strconv.ParseUint(y, 10, 32)
 			if err != nil {
-				return netip.AddrPort{}, 0, invalid
+				return audioOffer{}, invalid
 			}
 			ssrc = uint32(id)
 		} else if line != "" && !strings.HasPrefix(line, "f=") {
@@ -171,7 +221,7 @@ func talkOffer(body []byte, peer string) (netip.AddrPort, uint32, error) {
 		}
 	}
 	if desc.Unmarshal([]byte(strings.Join(lines, "\r\n")+"\r\n")) != nil || len(desc.MediaDescriptions) != 1 {
-		return netip.AddrPort{}, 0, invalid
+		return audioOffer{}, invalid
 	}
 	m := desc.MediaDescriptions[0]
 	c := m.ConnectionInformation
@@ -182,21 +232,35 @@ func talkOffer(body []byte, peer string) (netip.AddrPort, uint32, error) {
 	name := m.MediaName
 	if err != nil || c == nil || c.Address == nil || c.Address.Address != src.Addr().String() ||
 		name.Media != "audio" || name.Port.Value < 1 || name.Port.Value > 65535 ||
-		strings.Join(name.Protos, "/") != "RTP/AVP" || !slices.Contains(name.Formats, "8") {
-		return netip.AddrPort{}, 0, invalid
+		!slices.Contains(name.Formats, pt) {
+		return audioOffer{}, invalid
 	}
+	setup := ""
 	for _, attrs := range [][]sdp.Attribute{desc.Attributes, m.Attributes} {
 		for _, a := range attrs {
-			if a.Key == "sendonly" || a.Key == "inactive" ||
-				(a.Key == "rtpmap" && strings.HasPrefix(a.Value, "8 ") && !strings.EqualFold(a.Value, "8 PCMA/8000") && !strings.EqualFold(a.Value, "8 PCMA/8000/1")) {
-				return netip.AddrPort{}, 0, invalid
+			switch a.Key {
+			case "sendonly", "inactive":
+				return audioOffer{}, invalid
+			case "setup":
+				setup = a.Value
+			case "rtpmap":
+				fields := strings.Fields(a.Value)
+				if len(fields) > 0 && fields[0] == pt && (len(fields) != 2 ||
+					!strings.EqualFold(strings.TrimSuffix(fields[1], "/1"), t.codec+"/8000")) {
+					return audioOffer{}, invalid
+				}
 			}
 		}
+	}
+	proto := strings.Join(name.Protos, "/")
+	tcp := proto == "TCP/RTP/AVP"
+	if (!tcp && proto != "RTP/AVP") || (tcp && setup != "active") {
+		return audioOffer{}, invalid
 	}
 	if ssrc == 0 {
 		ssrc = 1 + rand.Uint32N(999999999)
 	}
-	return netip.AddrPortFrom(src.Addr(), uint16(name.Port.Value)), ssrc, nil
+	return audioOffer{remote: netip.AddrPortFrom(src.Addr(), uint16(name.Port.Value)), ssrc: ssrc, tcp: tcp}, nil
 }
 
 // Only accept an offer after a matching positive Broadcast Response.
@@ -220,11 +284,25 @@ func (p *platform) talkInvite(req *sip.Request, tx sip.ServerTransaction) {
 		reply(req, tx, 403, "Broadcast required")
 		return
 	}
-	remote, ssrc, err := talkOffer(req.Body(), req.Source())
+	offer, err := t.talkOffer(req.Body(), req.Source())
 	if err != nil {
 		t.cancel()
 		reply(req, tx, 488, "Unsupported audio offer")
 		return
+	}
+	proto, extra := "RTP/AVP", ""
+	port := t.conn.LocalAddr().(*net.UDPAddr).Port
+	var l *net.TCPListener
+	if offer.tcp {
+		l, err = net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(p.ip)})
+		if err != nil {
+			t.cancel()
+			reply(req, tx, 500, "Audio listener unavailable")
+			return
+		}
+		context.AfterFunc(t.ctx, func() { l.Close() })
+		proto, extra = "TCP/RTP/AVP", "a=setup:passive\r\na=connection:new\r\n"
+		port = l.Addr().(*net.TCPAddr).Port
 	}
 	dlg, err := p.ua.ReadInvite(req, tx)
 	if err != nil {
@@ -238,11 +316,11 @@ func (p *platform) talkInvite(req *sip.Request, tx sip.ServerTransaction) {
 		reply(req, tx, 486, "Busy")
 		return
 	}
-	t.dialog, t.remote, t.ssrc = dlg, remote, ssrc
+	t.dialog, t.remote, t.ssrc, t.listener = dlg, offer.remote, offer.ssrc, l
 	p.mu.Unlock()
-	port := t.conn.LocalAddr().(*net.UDPAddr).Port
 	answer := fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=Play\r\nc=IN IP4 %s\r\nt=0 0\r\n"+
-		"m=audio %d RTP/AVP 8\r\na=sendonly\r\na=rtpmap:8 PCMA/8000\r\ny=%010d\r\n", p.id, p.ip, p.ip, port, ssrc)
+		"m=audio %d %s %d\r\na=sendonly\r\na=rtpmap:%d %s/8000\r\n%sy=%010d\r\n",
+		p.id, p.ip, p.ip, port, proto, t.pt, t.pt, t.codec, extra, offer.ssrc)
 	stop := context.AfterFunc(t.ctx, tx.Terminate)
 	defer stop()
 	if err = dlg.RespondSDP([]byte(answer)); err != nil || dlg.LoadState() != sip.DialogStateConfirmed {
