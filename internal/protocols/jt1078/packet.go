@@ -180,6 +180,9 @@ func (r Route) MarshalAudio(seq uint16, timestamp uint64, pt byte, samples []byt
 	return append(b, samples...), nil
 }
 
+// ErrSequenceDiscontinuity signals a gap that can affect both tracks.
+var ErrSequenceDiscontinuity = errors.New("JT1078 sequence discontinuity")
+
 // Decoder reassembles one route. Packet sequences are shared by audio and video.
 type Decoder struct {
 	seen    bool
@@ -191,12 +194,9 @@ type Decoder struct {
 // A discontinuity discards incomplete frames, including across sequence wrap.
 func (d *Decoder) Decode(p *Packet) (*Packet, error) {
 	var err error
-	if d.seen && p.Sequence == d.last {
-		return nil, nil
-	}
 	if d.seen && p.Sequence != d.last+1 {
 		d.pending = [2]*Packet{}
-		err = errors.New("JT1078 sequence discontinuity")
+		err = ErrSequenceDiscontinuity
 	}
 	d.seen, d.last = true, p.Sequence
 	if p.Type == Transparent {
@@ -208,12 +208,20 @@ func (d *Decoder) Decode(p *Packet) (*Packet, error) {
 	}
 	prev := d.pending[i]
 	d.pending[i] = nil
+	if prev != nil && p.Fragment <= 1 {
+		// A new frame implicitly abandons the previous one. Keep the new
+		// frame so an immediately following keyframe can restore video.
+		err = errors.New("incomplete JT1078 frame")
+	}
 	switch p.Fragment {
 	case 0:
 		return p, err
 	case 1:
 		d.pending[i] = p
 	case 2, 3:
+		if err != nil {
+			return nil, err
+		}
 		if prev == nil || prev.Timestamp != p.Timestamp || prev.PT != p.PT ||
 			prev.Type != p.Type || prev.Route != p.Route ||
 			len(prev.Body)+len(p.Body) > h264.MaxAccessUnitSize {

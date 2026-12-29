@@ -96,3 +96,28 @@ func TestDecoder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte{7}, f.Body)
 }
+
+func TestDecoderInterruptedFrame(t *testing.T) {
+	for _, next := range []byte{0, 1} {
+		var d Decoder
+		_, err := d.Decode(&Packet{Sequence: 10, Fragment: 1, Body: []byte{1}})
+		require.NoError(t, err)
+		// Interleaved audio does not disturb a pending video frame.
+		audio := &Packet{Sequence: 11, Type: Audio, Body: []byte{3}}
+		f, err := d.Decode(audio)
+		require.NoError(t, err)
+		require.Same(t, audio, f)
+
+		// Replace the unfinished picture without a gap in packet numbers.
+		f, err = d.Decode(&Packet{Sequence: 12, Timestamp: 20, Fragment: next, Body: []byte{4}})
+		require.Error(t, err)
+		if next == 1 {
+			require.Nil(t, f)
+			f, err = d.Decode(&Packet{Sequence: 13, Timestamp: 20, Fragment: 2, Body: []byte{5}})
+			require.NoError(t, err)
+			require.Equal(t, []byte{4, 5}, f.Body)
+		} else {
+			require.Equal(t, []byte{4}, f.Body)
+		}
+	}
+}

@@ -35,10 +35,13 @@ type Frame struct {
 
 // Pack contains one video access unit and any accompanying audio frames.
 type Pack struct {
-	VideoType byte
-	AudioType byte
-	Video     Frame
-	Audio     []Frame
+	// Discontinuity marks a gap or broken PS data before this pack, even
+	// when the same RTP packet contains other complete packs.
+	Discontinuity bool
+	VideoType     byte
+	AudioType     byte
+	Video         Frame
+	Audio         []Frame
 }
 
 type streamMap struct {
@@ -104,18 +107,19 @@ func parseMap(b []byte) (streamMap, error) {
 // Decoder reassembles ordered RTP payloads into MPEG-2 program stream packs.
 // Its zero value is ready to use.
 type Decoder struct {
-	lastSeq   uint16
-	started   bool
-	pending   []byte
-	synced    bool
-	streams   streamMap
-	haveMap   bool
-	pack      Pack
-	audioSize int
-	clock     mpegts.TimeDecoder
-	rtpBase   uint32
-	ptsBase   int64
-	haveBase  bool
+	discontinuity bool
+	lastSeq       uint16
+	started       bool
+	pending       []byte
+	synced        bool
+	streams       streamMap
+	haveMap       bool
+	pack          Pack
+	audioSize     int
+	clock         mpegts.TimeDecoder
+	rtpBase       uint32
+	ptsBase       int64
+	haveBase      bool
 }
 
 func (d *Decoder) resetPack() {
@@ -123,13 +127,22 @@ func (d *Decoder) resetPack() {
 	d.audioSize = 0
 }
 
+// Discontinuity reports damage after the last complete pack. The caller
+// can start recovery immediately even if no more packets arrive.
+func (d *Decoder) Discontinuity() bool {
+	return d.discontinuity
+}
+
 func (d *Decoder) loseSync() {
+	d.discontinuity = true
 	d.synced = false
 	d.resetPack()
 }
 
 func (d *Decoder) flush(packs *[]Pack) {
 	if len(d.pack.Video.Data) != 0 || len(d.pack.Audio) != 0 {
+		d.pack.Discontinuity = d.discontinuity
+		d.discontinuity = false
 		d.pack.VideoType = d.streams.videoType
 		d.pack.AudioType = d.streams.audioType
 		*packs = append(*packs, d.pack)

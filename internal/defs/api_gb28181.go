@@ -84,8 +84,10 @@ type APIGB28181Session struct {
 	Listening bool `json:"listening"`
 	// True when the media stream is online.
 	Online bool `json:"online"`
-	// True while waiting for the first random access frame of the current video track.
+	// True while waiting for a random access frame at startup or after video damage or a codec change.
 	WaitingKeyFrame bool `json:"waitingKeyFrame,omitempty"`
+	// Predictive video frames withheld while waiting for a random access frame.
+	SkippedVideoFrames uint64 `json:"skippedVideoFrames"`
 }
 
 // APIGB28181SendOpen describes a temporary PS/RTP sender for GB28181 cascade.

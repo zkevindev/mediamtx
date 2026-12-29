@@ -9,6 +9,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/jt1078"
+	"github.com/bluenviron/mediamtx/internal/protocols/tcp"
 	"github.com/bluenviron/mediamtx/internal/protocols/udp"
 )
 
@@ -16,6 +17,13 @@ type parent interface {
 	logger.Writer
 	SetReady(defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
 	SetNotReady()
+}
+
+// A sequence number can be reused for a different frame. Keep the full
+// millisecond timestamp and fragment identity when checking TCP copies.
+type packetTag struct {
+	timestamp         uint64
+	typ, pt, fragment byte
 }
 
 // Source receives an explicitly configured SIM and channel.
@@ -72,6 +80,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	s.Log(logger.Info, "listening on %s (%s)", r.l.addr, u.Network)
 
 	var decoder jt1078.Decoder
+	var sequence tcp.Sequence[packetTag]
 	initial := udp.Reorderer[jt1078.Packet]{IsStart: func(p *jt1078.Packet) bool {
 		return p.Fragment <= 1
 	}}
@@ -86,6 +95,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 			s.Parent.SetNotReady()
 		}
 		decoder = jt1078.Decoder{}
+		sequence = tcp.Sequence[packetTag]{}
 		reorder = initial
 		if gapTimer != nil {
 			gapTimer.Stop()
@@ -144,12 +154,12 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 				idle.Reset(r.l.timeout)
 			}
 		}
+		var counts udp.ReorderCounts
 		if u.Network == "udp" {
 			var seq uint16
 			if input != nil {
 				seq = input.Sequence
 			}
-			var counts udp.ReorderCounts
 			prevDeadline := reorder.Deadline
 			ready, counts = reorder.Push(ready[:0], seq, input)
 			if prevDeadline != reorder.Deadline {
@@ -164,22 +174,34 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 					gapTimer.Reset(time.Until(reorder.Deadline))
 				}
 			}
-			if counts != (udp.ReorderCounts{}) {
-				r.mu.Lock()
-				r.info.MissingPackets += counts.Missing
-				r.info.ReorderedPackets += counts.Reordered
-				r.info.LatePackets += counts.Late
-				r.mu.Unlock()
-			}
 		} else {
-			ready = append(ready[:0], input)
+			lost, duplicate := sequence.Observe(input.Sequence, packetTag{
+				input.Timestamp, input.Type, input.PT, input.Fragment,
+			})
+			counts.Missing = uint64(lost)
+			ready = ready[:0]
+			if duplicate {
+				counts.Late = 1
+			} else {
+				ready = append(ready, input)
+			}
+		}
+		if counts != (udp.ReorderCounts{}) {
+			r.mu.Lock()
+			r.info.MissingPackets += counts.Missing
+			r.info.ReorderedPackets += counts.Reordered
+			r.info.LatePackets += counts.Late
+			r.mu.Unlock()
 		}
 		for _, p := range ready {
 			sawVideo = sawVideo || p.Type < jt1078.Audio
 			frame, decodeErr := decoder.Decode(p)
 			if decodeErr != nil {
-				ss.audioClock = audioClock{}
-				r.decodeError(sawVideo)
+				gapDetected := errors.Is(decodeErr, jt1078.ErrSequenceDiscontinuity)
+				if gapDetected || p.Type == jt1078.Audio {
+					ss.audioClock = audioClock{}
+				}
+				r.decodeError(sawVideo && (gapDetected || p.Type < jt1078.Audio))
 			}
 			if frame == nil {
 				continue

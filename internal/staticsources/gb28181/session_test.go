@@ -56,7 +56,7 @@ func (p *testParent) next() *unit.Unit {
 
 func TestSessionAAC(t *testing.T) {
 	p := &testParent{t: t, units: make(chan *unit.Unit, 2)}
-	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+	s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 	pack := gb28181.Pack{VideoType: gb28181.H265, AudioType: gb28181.AAC}
 	pack.Video = gb28181.Frame{PTS: 90000, Data: []byte{0, 0, 1, 0x26, 1, 2}}
 	require.NoError(t, s.write(pack))
@@ -80,7 +80,7 @@ func TestSessionAAC(t *testing.T) {
 
 func TestSessionInitialAudioMapChange(t *testing.T) {
 	p := &testParent{t: t, units: make(chan *unit.Unit, 2)}
-	s := &session{receiver: &Receiver{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+	s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 	require.NoError(t, s.write(gb28181.Pack{
 		VideoType: gb28181.H264, AudioType: gb28181.PCMA,
 		Video: gb28181.Frame{Data: []byte{0, 0, 1, 0x65, 1}},
@@ -95,7 +95,7 @@ func TestSessionInitialAudioMapChange(t *testing.T) {
 		VideoType: gb28181.H264, AudioType: gb28181.AAC,
 		Audio: []gb28181.Frame{{Data: adts}},
 	}))
-	require.False(t, s.receiver.WaitingKeyFrame())
+	require.False(t, s.state.waiting.Load())
 	require.Equal(t, unit.PayloadH264{{0x65, 1}}, p.next().Payload)
 	require.Equal(t, unit.PayloadMPEG4Audio{{2, 3}}, p.next().Payload)
 }
@@ -103,7 +103,7 @@ func TestSessionInitialAudioMapChange(t *testing.T) {
 func TestSessionG711(t *testing.T) {
 	for _, typ := range []byte{gb28181.PCMA, gb28181.PCMU} {
 		p := &testParent{t: t, units: make(chan *unit.Unit, 1)}
-		s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+		s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 		require.NoError(t, s.write(gb28181.Pack{
 			AudioType: typ, Audio: []gb28181.Frame{{PTS: 90000, Data: []byte{1, 2, 3}}},
 		}))
@@ -117,7 +117,7 @@ func TestSessionG711(t *testing.T) {
 func TestSessionAnnouncedAudioWithoutPES(t *testing.T) {
 	for _, typ := range []byte{gb28181.PCMA, gb28181.PCMU, gb28181.AAC} {
 		p := &testParent{t: t, units: make(chan *unit.Unit, 33)}
-		s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+		s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 		for i := range 33 {
 			require.NoError(t, s.write(gb28181.Pack{
 				VideoType: gb28181.H264, AudioType: typ,
@@ -134,7 +134,7 @@ func TestSessionAnnouncedAudioWithoutPES(t *testing.T) {
 
 func TestSessionLateAudio(t *testing.T) {
 	p := &testParent{t: t, units: make(chan *unit.Unit, 64)}
-	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+	s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 	pack := gb28181.Pack{
 		VideoType: gb28181.H264, AudioType: gb28181.PCMA,
 		Video: gb28181.Frame{Data: []byte{0, 0, 1, 0x65, 1}},
@@ -154,26 +154,76 @@ func TestSessionLateAudio(t *testing.T) {
 	require.Same(t, previous, s.stream)
 }
 
+func TestSessionWaitingRetainsParameterSets(t *testing.T) {
+	s := &session{state: &videoState{}, videoType: gb28181.H264}
+	s.discardVideo()
+	u, err := s.videoUnit(gb28181.Frame{Data: []byte{
+		0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x41, 3,
+	}})
+	require.NoError(t, err)
+	require.Equal(t, unit.PayloadH264{{0x67, 1}, {0x68, 2}}, u.Payload)
+	require.EqualValues(t, 1, s.state.skipped.Load())
+	s.videoType = gb28181.H265
+	u, err = s.videoUnit(gb28181.Frame{Data: []byte{
+		0, 0, 1, 0x40, 1, 0, 0, 1, 0x42, 1, 0, 0, 1, 0x44, 1,
+	}})
+	require.NoError(t, err)
+	require.Equal(t, unit.PayloadH265{{0x40, 1}, {0x42, 1}, {0x44, 1}}, u.Payload)
+	require.EqualValues(t, 1, s.state.skipped.Load())
+	require.True(t, s.state.waiting.Load())
+}
+
+func TestSessionDamagedVideoKeepsAudio(t *testing.T) {
+	p := &testParent{t: t, units: make(chan *unit.Unit, 8)}
+	errors := 0
+	s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(error) { errors++ }}
+	send := func(data []byte, sample byte) {
+		t.Helper()
+		require.NoError(t, s.write(gb28181.Pack{
+			VideoType: gb28181.H264, AudioType: gb28181.PCMA,
+			Video: gb28181.Frame{Data: data}, Audio: []gb28181.Frame{{Data: []byte{sample}}},
+		}))
+	}
+	key := []byte{0, 0, 1, 0x65, 1}
+	send(key, 1)
+	require.Equal(t, unit.PayloadH264{{0x65, 1}}, p.next().Payload)
+	require.Equal(t, unit.PayloadG711{1}, p.next().Payload)
+	send([]byte{1, 2, 3}, 2)
+	send([]byte{0, 0, 1, 0x41, 1}, 3)
+	require.Equal(t, unit.PayloadG711{2}, p.next().Payload)
+	require.Equal(t, unit.PayloadG711{3}, p.next().Payload)
+	require.True(t, s.state.waiting.Load())
+	require.EqualValues(t, 1, s.state.skipped.Load())
+	require.Equal(t, 1, errors)
+	send(key, 4)
+	require.Equal(t, unit.PayloadH264{{0x65, 1}}, p.next().Payload)
+	require.Equal(t, unit.PayloadG711{4}, p.next().Payload)
+	require.False(t, s.state.waiting.Load())
+}
+
 func TestSessionWaitingKeyFrame(t *testing.T) {
 	p := &testParent{t: t, units: make(chan *unit.Unit, 16)}
-	r := &Receiver{}
-	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }, receiver: r}
+	r := &videoState{}
+	s := &session{state: r, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 	send := func(codec, nalu byte, waiting bool) {
 		t.Helper()
 		require.NoError(t, s.write(gb28181.Pack{
 			VideoType: codec, Video: gb28181.Frame{Data: []byte{0, 0, 1, nalu, 1, 2}},
 		}))
-		require.Equal(t, waiting, r.WaitingKeyFrame())
+		require.Equal(t, waiting, r.waiting.Load())
 	}
 	send(gb28181.H264, 0x41, true)
+	require.Nil(t, s.stream)
+	require.EqualValues(t, 1, r.skipped.Load())
 	send(gb28181.H264, 0x65, false)
 	send(gb28181.H264, 0x41, false)
 	send(gb28181.H265, 0x02, true)
 	send(gb28181.H265, 0x40, true) // VPS alone is insufficient.
+	require.EqualValues(t, 2, r.skipped.Load())
 	send(gb28181.H265, 0x26, false)
 	send(gb28181.H264, 0x65, false)
 	require.NoError(t, s.write(gb28181.Pack{
 		AudioType: gb28181.PCMA, Audio: []gb28181.Frame{{Data: []byte{1}}},
 	}))
-	require.False(t, r.WaitingKeyFrame())
+	require.False(t, r.waiting.Load())
 }

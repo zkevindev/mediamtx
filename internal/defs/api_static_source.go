@@ -32,22 +32,26 @@ type APISharedListener struct {
 
 // APIStaticSourceTypeSpecificGB28181 describes the source and its RTP traffic.
 type APIStaticSourceTypeSpecificGB28181 struct {
-	PayloadType                uint8              `json:"payloadType"`
-	Passthrough                bool               `json:"passthrough"`
-	RemoteAddr                 string             `json:"remoteAddr"`
-	InboundBytes               uint64             `json:"inboundBytes"`
-	InboundRTPPackets          uint64             `json:"inboundRTPPackets"`
-	InboundRTPPacketsLost      uint64             `json:"inboundRTPPacketsLost"`
-	InboundRTPPacketsReordered uint64             `json:"inboundRTPPacketsReordered"`
-	InboundRTPPacketsLate      uint64             `json:"inboundRTPPacketsLate"`
-	InboundRTPPacketsInError   uint64             `json:"inboundRTPPacketsInError"`
-	DecodeErrors               uint64             `json:"decodeErrors"`
-	QueueDrops                 uint64             `json:"queueDrops"`
-	Listener                   *APISharedListener `json:"listener,omitempty"`
-	LocalAddr                  string             `json:"localAddr"`
-	Multiplex                  bool               `json:"multiplex"`
-	SSRC                       *uint32            `json:"ssrc"`
-	Transport                  string             `json:"transport"`
+	PayloadType                uint8  `json:"payloadType"`
+	Passthrough                bool   `json:"passthrough"`
+	RemoteAddr                 string `json:"remoteAddr"`
+	InboundBytes               uint64 `json:"inboundBytes"`
+	InboundRTPPackets          uint64 `json:"inboundRTPPackets"`
+	InboundRTPPacketsLost      uint64 `json:"inboundRTPPacketsLost"`
+	InboundRTPPacketsReordered uint64 `json:"inboundRTPPacketsReordered"`
+	InboundRTPPacketsLate      uint64 `json:"inboundRTPPacketsLate"`
+	InboundRTPPacketsInError   uint64 `json:"inboundRTPPacketsInError"`
+	// Waiting for a random access frame at startup or after video damage or a codec change.
+	WaitingKeyFrame bool `json:"waitingKeyFrame"`
+	// Predictive video frames withheld while waiting for a random access frame.
+	SkippedVideoFrames uint64             `json:"skippedVideoFrames"`
+	DecodeErrors       uint64             `json:"decodeErrors"`
+	QueueDrops         uint64             `json:"queueDrops"`
+	Listener           *APISharedListener `json:"listener,omitempty"`
+	LocalAddr          string             `json:"localAddr"`
+	Multiplex          bool               `json:"multiplex"`
+	SSRC               *uint32            `json:"ssrc"`
+	Transport          string             `json:"transport"`
 }
 
 func (*APIStaticSourceTypeSpecificGB28181) apiStaticSourceTypeSpecific() {}

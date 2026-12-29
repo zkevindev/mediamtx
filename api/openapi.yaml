@@ -472,6 +472,7 @@ components:
         latePackets:
           type: integer
           format: uint64
+          description: Late or duplicate UDP packets and filtered TCP duplicates.
         listener:
           $ref: "#/components/schemas/JT1078Listener"
           description: Shared by all routes on this transport and local address. Do not sum across paths.
@@ -480,7 +481,7 @@ components:
         missingPackets:
           type: integer
           format: uint64
-          description: UDP sequence gaps after reordering, buffered packets recovered, and late or duplicate packets.
+          description: Skipped media sequence numbers on TCP or after UDP reordering.
         outboundBytes:
           type: integer
           format: uint64
@@ -495,6 +496,7 @@ components:
         reorderedPackets:
           type: integer
           format: uint64
+          description: Buffered UDP packets recovered in order.
         sim:
           type: string
         skippedVideoFrames:
@@ -622,6 +624,10 @@ components:
           description: Effective recording configuration, independent of media availability.
         remoteAddr:
           type: string
+        skippedVideoFrames:
+          type: integer
+          format: uint64
+          description: Predictive video frames withheld while waiting for a random access frame.
         ssrc:
           type: string
         stream:
@@ -633,7 +639,7 @@ components:
           type: string
         waitingKeyFrame:
           type: boolean
-          description: True while waiting for the first random access frame of the current video track.
+          description: True while waiting for a random access frame at startup or after video damage or a codec change.
 
     GB28181SendOpen:
       type: object
@@ -3296,12 +3302,19 @@ components:
           format: uint64
         remoteAddr:
           type: string
+        skippedVideoFrames:
+          type: integer
+          format: uint64
+          description: Predictive video frames withheld while waiting for a random access frame.
         ssrc:
           type: integer
           format: uint64
           nullable: true
         transport:
           type: string
+        waitingKeyFrame:
+          type: boolean
+          description: Waiting for a random access frame at startup or after video damage or a codec change.
 
     StaticSourceTypeSpecificRTMP:
       type: object

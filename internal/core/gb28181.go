@@ -207,9 +207,10 @@ func (pm *pathManager) gbItem(s *gbSession) (*defs.APIGB28181Session, error) {
 		Port: addr.Port(), SSRC: s.ssrc, Transport: info.Transport, Multiplex: info.Multiplex, Timeout: s.request.Timeout,
 		Listening: info.Transport != "tcp-active", Online: pm.paths[s.request.Stream].available,
 		PayloadType: info.PayloadType, Passthrough: info.Passthrough,
-		InboundRTPPackets: info.InboundRTPPackets,
-		WaitingKeyFrame:   s.receiver.WaitingKeyFrame(),
-		Record:            pm.pathConfs[s.request.Stream].Record,
+		InboundRTPPackets:  info.InboundRTPPackets,
+		WaitingKeyFrame:    info.WaitingKeyFrame,
+		SkippedVideoFrames: info.SkippedVideoFrames,
+		Record:             pm.pathConfs[s.request.Stream].Record,
 	}, nil
 }
 

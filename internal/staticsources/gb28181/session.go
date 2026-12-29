@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
@@ -18,17 +19,21 @@ import (
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
+type videoState struct {
+	waiting atomic.Bool
+	skipped atomic.Uint64
+}
+
 type session struct {
 	setReady func(defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
 	onError  func(error)
-	receiver *Receiver
+	state    *videoState
 
 	stream               *stream.SubStream
 	video, audio         *description.Media
 	videoType, audioType byte
 	timeDecoder          rtptime.GlobalDecoder
 
-	recovering  bool
 	changing    bool
 	pending     []*unit.Unit
 	pendingSize int
@@ -104,17 +109,61 @@ func (s *session) start(audioType byte, aac *mpeg4audio.AudioSpecificConfig) err
 	return nil
 }
 
-func videoUnit(typ byte, f gb28181.Frame) (*unit.Unit, error) {
+// Retain parameter sets for the stream's format updater when a camera
+// sends them before the keyframe. Count only access units with slices.
+func retainParameters(au h264.AnnexB, hevc bool) (h264.AnnexB, bool) {
+	params := au[:0]
+	picture := false
+	for _, nalu := range au {
+		if hevc {
+			typ := h265.NALUType((nalu[0] >> 1) & 0x3f)
+			switch typ {
+			case h265.NALUType_VPS_NUT, h265.NALUType_SPS_NUT, h265.NALUType_PPS_NUT:
+				params = append(params, nalu)
+			default:
+				picture = picture || typ < 32
+			}
+		} else {
+			typ := h264.NALUType(nalu[0] & 0x1f)
+			switch typ {
+			case h264.NALUTypeSPS, h264.NALUTypePPS:
+				params = append(params, nalu)
+			default:
+				picture = picture || (typ >= h264.NALUTypeNonIDR && typ <= h264.NALUTypeIDR)
+			}
+		}
+	}
+	return params, picture
+}
+
+func (s *session) videoUnit(f gb28181.Frame) (*unit.Unit, error) {
 	var au h264.AnnexB
 	if err := au.Unmarshal(f.Data); err != nil {
 		return nil, err
 	}
-	if typ == gb28181.H265 {
+	hevc := s.videoType == gb28181.H265
+	if hevc {
 		for _, nalu := range au {
 			if len(nalu) < 2 {
 				return nil, fmt.Errorf("short H265 NALU")
 			}
 		}
+	}
+	if s.state.waiting.Load() {
+		if (hevc && h265.IsRandomAccess(au)) || (!hevc && h264.IsRandomAccess(au)) {
+			s.state.waiting.Store(false)
+		} else {
+			var picture bool
+			au, picture = retainParameters(au, hevc)
+			if picture {
+				s.state.skipped.Add(1)
+			}
+			if len(au) == 0 {
+				return nil, nil
+			}
+		}
+	}
+	if hevc {
 		return &unit.Unit{PTS: f.PTS, Payload: unit.PayloadH265(au)}, nil
 	}
 	return &unit.Unit{PTS: f.PTS, Payload: unit.PayloadH264(au)}, nil
@@ -141,67 +190,32 @@ func audioUnit(typ byte, f gb28181.Frame) (*unit.Unit, *mpeg4audio.AudioSpecific
 	return &unit.Unit{PTS: f.PTS * int64(cfg.SampleRate) / 90000, Payload: aus}, cfg, nil
 }
 
-func randomAccess(video *unit.Unit) bool {
-	switch au := video.Payload.(type) {
-	case unit.PayloadH264:
-		return h264.IsRandomAccess(au)
-	case unit.PayloadH265:
-		return h265.IsRandomAccess(au)
-	}
-	return false
-}
-
-func (s *session) lostPacket() {
-	if s.videoType != 0 {
-		s.recovering = true
-		s.pending, s.pendingSize = nil, 0
-		if s.receiver != nil {
-			s.receiver.waitingKeyFrame.Store(true)
-		}
-	}
-}
-
-func (s *session) updateKeyFrameState(video *unit.Unit) {
-	wasWaiting := s.receiver.WaitingKeyFrame()
-	waiting := wasWaiting
-	// A buffered keyframe survives changes to the initial audio map.
-	// A video codec change clears that buffer before we get here.
-	if (s.stream == nil || s.changing) && len(s.pending) == 0 {
-		waiting = s.videoType != 0
-	}
-	if waiting && video != nil {
-		waiting = !randomAccess(video)
-	}
-	if waiting != wasWaiting {
-		s.receiver.waitingKeyFrame.Store(waiting)
-	}
+func (s *session) discardVideo() {
+	s.pending, s.pendingSize = nil, 0
+	s.state.waiting.Store(s.videoType != 0)
 }
 
 func (s *session) write(pack gb28181.Pack) error {
 	if s.videoType != pack.VideoType || s.audioType != pack.AudioType {
-		// Keep the listener and RTP decoder alive across codec changes.
-		// Publish a fresh description only after observing the new tracks.
+		// Preserve a buffered keyframe across an audio-only map change.
 		s.changing = true
+		s.audioType = pack.AudioType
 		if s.videoType != pack.VideoType {
-			s.pending, s.pendingSize = nil, 0
+			s.videoType = pack.VideoType
+			s.discardVideo()
 		}
-		s.videoType, s.audioType = pack.VideoType, pack.AudioType
+	}
+	if pack.Discontinuity {
+		s.discardVideo()
 	}
 
 	var video *unit.Unit
 	if len(pack.Video.Data) != 0 {
 		var err error
-		video, err = videoUnit(pack.VideoType, pack.Video)
+		video, err = s.videoUnit(pack.Video)
 		if err != nil {
 			s.onError(err)
-		}
-	}
-
-	if s.recovering && video != nil {
-		if randomAccess(video) {
-			s.recovering = false
-		} else {
-			video = nil
+			s.discardVideo()
 		}
 	}
 
@@ -229,10 +243,6 @@ func (s *session) write(pack gb28181.Pack) error {
 	if s.stream != nil && !s.changing && len(audio) != 0 {
 		// Late audio after the video-only fallback, or an AAC rate/layout change.
 		s.changing = s.audio == nil || (aac != nil && *s.audio.Formats[0].(*format.MPEG4Audio).Config != *aac)
-	}
-
-	if s.receiver != nil {
-		s.updateKeyFrameState(video)
 	}
 
 	if s.stream == nil || s.changing {

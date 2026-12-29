@@ -20,16 +20,15 @@ import (
 // Receiver is only attached to API-created sources. Ready closes after the first
 // successful bind/dial or an error. A failed session must never silently rebind.
 type Receiver struct {
-	First, Last     int
-	Ready           chan struct{}
-	Err             error
-	once            sync.Once
-	source          *Source
-	start           time.Time
-	lastActivity    atomic.Int64
-	waitingKeyFrame atomic.Bool
-	mu              sync.Mutex
-	refresh         func(time.Time) error
+	First, Last  int
+	Ready        chan struct{}
+	Err          error
+	once         sync.Once
+	source       *Source
+	start        time.Time
+	lastActivity atomic.Int64
+	mu           sync.Mutex
+	refresh      func(time.Time) error
 }
 
 func (s *Source) signal(err error) {
@@ -54,11 +53,6 @@ func (s *Source) bound(u *gb28181.URL, info *defs.APIStaticSourceTypeSpecificGB2
 // Status returns the current socket after a successful open.
 func (r *Receiver) Status() *defs.APIStaticSourceTypeSpecificGB28181 {
 	return r.source.snapshot()
-}
-
-// WaitingKeyFrame reports whether the current video tracks still need a random access point.
-func (r *Receiver) WaitingKeyFrame() bool {
-	return r.waitingKeyFrame.Load()
 }
 
 // Expired checks the socket and receiver activity without locking the shared listener.

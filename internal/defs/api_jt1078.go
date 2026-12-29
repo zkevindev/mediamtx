@@ -64,10 +64,12 @@ type APIJT1078Source struct {
 	Channel        uint8  `json:"channel"`
 	InboundPackets uint64 `json:"inboundPackets"`
 	InboundBytes   uint64 `json:"inboundBytes"`
-	// UDP sequence gaps after reordering, buffered packets recovered, and late or duplicate packets.
-	MissingPackets   uint64 `json:"missingPackets"`
+	// Skipped media sequence numbers on TCP or after UDP reordering.
+	MissingPackets uint64 `json:"missingPackets"`
+	// Buffered UDP packets recovered in order.
 	ReorderedPackets uint64 `json:"reorderedPackets"`
-	LatePackets      uint64 `json:"latePackets"`
+	// Late or duplicate UDP packets and filtered TCP duplicates.
+	LatePackets uint64 `json:"latePackets"`
 	// Video is waiting for a random access frame. Audio may still be online.
 	WaitingKeyFrame bool `json:"waitingKeyFrame"`
 	// Predictive frames withheld while waiting, excluding incomplete or malformed frames.
