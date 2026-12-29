@@ -298,6 +298,7 @@ func cloneDesc(desc *description.Session) *description.Session {
 // Stream is a media stream.
 // It stores tracks, readers and allows to write data to readers, remuxing it when needed.
 type Stream struct {
+	GB28181               bool
 	OrigDesc              *description.Session
 	AlwaysAvailable       bool
 	AlwaysAvailableTracks []conf.AlwaysAvailableTrack
@@ -525,7 +526,7 @@ func (s *Stream) RTSPSStream(server *gortsplib.Server) (*gortsplib.ServerStream,
 }
 
 // AddReader adds a reader.
-// Used by all protocols except RTSP.
+// Most RTSP sessions use the shared ServerStream instead.
 func (s *Stream) AddReader(r *Reader) {
 	r.queueSize = s.WriteQueueSize
 	r.start()
@@ -552,7 +553,7 @@ func (s *Stream) AddReader(r *Reader) {
 }
 
 // RemoveReader removes a reader.
-// Used by all protocols except RTSP.
+// Most RTSP sessions use the shared ServerStream instead.
 func (s *Stream) RemoveReader(r *Reader) {
 	s.mutex.Lock()
 

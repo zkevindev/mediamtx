@@ -53,9 +53,18 @@ type Encoder struct {
 
 	seq        uint16
 	psmSent    bool
+	version    byte
 	audioCount uint64
 	muxBuf     []byte
 	packetized []*rtp.Packet
+}
+
+// ChangeTracks announces a new stream map without resetting the RTP sequence.
+func (e *Encoder) ChangeTracks(video, audio byte) {
+	e.VideoType, e.AudioType = video, audio
+	e.psmSent = false
+	e.audioCount = 0
+	e.version = (e.version + 1) & 31
 }
 
 // EncodeVideo encodes a single video access unit (Annex B) into PS-over-RTP packets.
@@ -169,7 +178,7 @@ func (e *Encoder) appendPSM() {
 	e.muxBuf = append(e.muxBuf,
 		0x00, 0x00, 0x01, 0xbc,
 		byte(psmLen>>8), byte(psmLen),
-		0xe1, 0xff, // current_next_indicator=1, psm_version=1, marker=1
+		0xe0|((e.version+1)&31), 0xff, // current_next_indicator, version, marker
 		0x00, 0x00, // program_stream_info_length=0
 		byte(esMapLen>>8), byte(esMapLen),
 	)

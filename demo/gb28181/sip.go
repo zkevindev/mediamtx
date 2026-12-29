@@ -24,11 +24,25 @@ type channel struct {
 	Status string `xml:"Status" json:"status"`
 }
 
+type alarm struct {
+	Device           string `json:"device"`
+	DeviceID         string `json:"target"`
+	AlarmPriority    string `json:"priority"`
+	AlarmMethod      string `json:"method"`
+	AlarmTime        string `json:"time"`
+	AlarmDescription string `json:"description"`
+	AlarmType        string `xml:"Info>AlarmType" json:"type"`
+}
+
 type device struct {
-	Addr     string             `json:"address"`
-	Expires  time.Time          `json:"expires"`
-	LastSeen time.Time          `json:"lastSeen"`
-	Channels map[string]channel `json:"channels"`
+	Transport       string `json:"transport"`
+	CatalogComplete bool   `json:"catalogComplete"`
+	catalogSN       string
+	pending         map[string]channel
+	Addr            string             `json:"address"`
+	Expires         time.Time          `json:"expires"`
+	LastSeen        time.Time          `json:"lastSeen"`
+	Channels        map[string]channel `json:"channels"`
 }
 
 type challenge struct {
@@ -50,7 +64,7 @@ func (p *platform) authorize(req *sip.Request, tx sip.ServerTransaction, id stri
 	if p.password == "" {
 		return true
 	}
-	key := id + "@" + req.Source()
+	key := id + "@" + req.Transport() + "/" + req.Source()
 	p.mu.Lock()
 	ch := p.challenges[key]
 	delete(p.challenges, key)
@@ -107,6 +121,7 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 			d = &device{Channels: make(map[string]channel)}
 			p.devices[id] = d
 		}
+		d.Transport = req.Transport()
 		d.Addr, d.LastSeen, d.Expires = req.Source(), now, now.Add(time.Duration(seconds)*time.Second)
 	}
 	p.mu.Unlock()
@@ -125,7 +140,7 @@ func (p *platform) expire(now time.Time) {
 	p.mu.Lock()
 	var expired []string
 	for id, d := range p.devices {
-		if now.After(d.Expires) {
+		if now.After(d.Expires) || (p.heartbeatTimeout > 0 && now.Sub(d.LastSeen) > p.heartbeatTimeout) {
 			delete(p.devices, id)
 			expired = append(expired, id)
 			p.stats.Expirations++
@@ -144,9 +159,11 @@ func (p *platform) expire(now time.Time) {
 
 func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	var msg struct {
-		CmdType  string
-		DeviceID string
-		Items    []channel `xml:"DeviceList>Item"`
+		CmdType string
+		alarm
+		SN     string
+		SumNum *int
+		Items  []channel `xml:"DeviceList>Item"`
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(req.Body()))
 	decoder.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
@@ -162,47 +179,105 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	p.mu.Lock()
-	d := p.devices[msg.DeviceID]
-	if d == nil || d.Addr != req.Source() || time.Now().After(d.Expires) {
+	id := msg.DeviceID
+	if msg.CmdType == "Alarm" && req.From() != nil {
+		id = req.From().Address.User
+	}
+	d := p.devices[id]
+	if d == nil || d.Addr != req.Source() || d.Transport != req.Transport() ||
+		(id != msg.DeviceID && d.Channels[msg.DeviceID].ID == "") || time.Now().After(d.Expires) {
 		p.mu.Unlock()
 		reply(req, tx, 403, "Registration required")
 		return
 	}
 	d.LastSeen = time.Now()
-	if msg.CmdType == "Keepalive" {
+	switch msg.CmdType {
+	case "Keepalive":
 		p.stats.Heartbeats++
-	}
-	if msg.CmdType == "Catalog" {
+	case "Catalog":
 		p.stats.Catalogs++
-		for _, item := range msg.Items {
-			if validID.MatchString(item.ID) {
-				d.Channels[item.ID] = item
-			}
+		d.addCatalog(msg.SN, msg.SumNum, msg.Items)
+	case "Alarm":
+		msg.Device = id
+		p.stats.Alarms++
+		if len(p.alarms) == 100 {
+			p.alarms = p.alarms[1:]
 		}
+		p.alarms = append(p.alarms, msg.alarm)
 	}
 	p.mu.Unlock()
 	reply(req, tx, 200, "OK")
 }
 
-func (p *platform) request(method sip.RequestMethod, id, addr, typ, body string) *sip.Request {
+// Keep the last complete snapshot visible while fragments are arriving.
+func (d *device) addCatalog(sn string, total *int, items []channel) {
+	if d.pending == nil || (sn != "" && sn != d.catalogSN) {
+		return
+	}
+	for _, item := range items {
+		if validID.MatchString(item.ID) {
+			d.pending[item.ID] = item
+		}
+	}
+	if total == nil {
+		// Older devices omit SumNum. Merge these without claiming completeness.
+		for id, item := range d.pending {
+			d.Channels[id] = item
+		}
+		d.CatalogComplete = false
+	} else if len(d.pending) == *total {
+		d.Channels = d.pending
+		d.pending = nil
+		d.CatalogComplete = true
+	}
+}
+
+func (p *platform) request(method sip.RequestMethod, id, addr, transport, typ, body string) *sip.Request {
 	req := sip.NewRequest(method, sip.Uri{Scheme: "sip", User: id, Host: p.realm})
 	req.SetDestination(addr)
-	req.SetTransport("UDP")
+	req.SetTransport(transport)
 	req.AppendHeader(sip.NewHeader("Content-Type", typ))
 	req.SetBody([]byte(body))
 	return req
 }
 
-func (p *platform) catalog(ctx context.Context, id, addr string) error {
+func (p *platform) catalog(ctx context.Context, id, addr, transport, sn string) error {
 	body := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+
-		"<Query><CmdType>Catalog</CmdType><SN>%d</SN><DeviceID>%s</DeviceID></Query>\r\n", p.serial.Add(1), id)
-	req := p.request(sip.MESSAGE, id, addr, "Application/MANSCDP+xml", body)
+		"<Query><CmdType>Catalog</CmdType><SN>%s</SN><DeviceID>%s</DeviceID></Query>\r\n", sn, id)
+	req := p.request(sip.MESSAGE, id, addr, transport, "Application/MANSCDP+xml", body)
 	res, err := p.client.Do(ctx, req)
 	if err != nil {
 		return err
 	}
 	if !res.IsSuccess() {
 		return fmt.Errorf("catalog: SIP %d", res.StatusCode)
+	}
+	return nil
+}
+
+// Called under p.mu for both manual and automatic requests.
+func (c *call) reserveKeyFrame(now time.Time) bool {
+	if now.Sub(c.lastKeyFrameRequest) < 2*time.Second {
+		return false
+	}
+	c.lastKeyFrameRequest = now
+	c.keyFrameRequested = true
+	return true
+}
+
+func (p *platform) requestKeyFrame(ctx context.Context, c *call) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	body := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+
+		"<Control><CmdType>DeviceControl</CmdType><SN>%d</SN><DeviceID>%s</DeviceID>"+
+		"<IFrameCmd>Send</IFrameCmd></Control>\r\n", p.serial.Add(1), c.Channel)
+	req := p.request(sip.MESSAGE, c.Channel, c.addr, c.sipTransport, "Application/MANSCDP+xml", body)
+	res, err := p.client.Do(ctx, req)
+	if err != nil {
+		return err
+	}
+	if !res.IsSuccess() {
+		return fmt.Errorf("keyframe: SIP %d", res.StatusCode)
 	}
 	return nil
 }

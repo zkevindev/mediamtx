@@ -114,7 +114,9 @@ type pathManager struct {
 	gbTicker    *time.Ticker
 	gbSendersMu sync.Mutex
 	gbSenders   map[string]*gbSender
-	gbSendPool  map[string]*sharedUDPSender
+
+	gbSendPoolMu sync.Mutex
+	gbSendPool   map[string]*sharedUDPSender
 
 	// in
 	chGB                  chan func()

@@ -21,6 +21,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/protocols/audiotranscode"
 	"github.com/bluenviron/mediamtx/internal/servers/httplive"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
@@ -56,7 +57,6 @@ type muxer struct {
 func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
 	var avc *format.H264
 	var hevc *format.H265
-	var aac *format.MPEG4Audio
 	if media := desc.FindFormat(&avc); media != nil {
 		d := &h264.DTSExtractor{}
 		d.Initialize()
@@ -71,14 +71,13 @@ func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
 	if m.extract != nil {
 		m.video = &track{init: &fmp4.InitTrack{ID: 1, TimeScale: 90000}}
 	}
-	if media := desc.FindFormat(&aac); media != nil {
+	if aac := audiotranscode.FindAAC(desc, r, m.writeAudio); aac != nil {
 		if aac.Config == nil || aac.ClockRate() <= 0 {
 			return fmt.Errorf("invalid AAC configuration")
 		}
 		m.audio = &track{init: &fmp4.InitTrack{
 			ID: 2, TimeScale: uint32(aac.ClockRate()), Codec: &codecs.MPEG4Audio{Config: *aac.Config},
 		}}
-		r.OnData(media, aac, m.writeAudio)
 	}
 	if m.audio == nil && m.video == nil {
 		return fmt.Errorf("HTTP-fMP4 requires H264, H265 or AAC")

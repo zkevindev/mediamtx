@@ -383,7 +383,7 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group, st
 
 	bw := bufio.NewWriterSize(sconn, srtMaxPayloadSize(c.udpMaxPayloadSize))
 
-	r := &stream.Reader{Parent: c}
+	r := &stream.Reader{GB28181: res.Stream.GB28181, Parent: c}
 
 	err = mpegts.FromStream(res.Stream.OrigDesc, r, bw, sconn, time.Duration(c.writeTimeout))
 	if err != nil {

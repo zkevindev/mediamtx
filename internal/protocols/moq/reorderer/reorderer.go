@@ -53,10 +53,11 @@ func (r *Reorderer) Push(
 	objs subgroup.Objects,
 	onReady func(subgroup.Header, subgroup.Objects) error,
 ) error {
+	// Concurrent QUIC streams must deliver callbacks in the same order as push.
 	r.mu.Lock()
-	ready := r.push(pendingSubGroup{header: h, objects: objs})
-	r.mu.Unlock()
+	defer r.mu.Unlock()
 
+	ready := r.push(pendingSubGroup{header: h, objects: objs})
 	for _, sg := range ready {
 		err := onReady(sg.header, sg.objects)
 		if err != nil {

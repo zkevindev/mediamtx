@@ -15,6 +15,7 @@ type statistics struct {
 	Unregistrations uint64 `json:"unregistrations"`
 	Expirations     uint64 `json:"expirations"`
 	Heartbeats      uint64 `json:"heartbeats"`
+	Alarms          uint64 `json:"alarms"`
 	Catalogs        uint64 `json:"catalogs"`
 	PlaySuccess     uint64 `json:"playSuccess"`
 	PlayFailure     uint64 `json:"playFailure"`
@@ -52,9 +53,10 @@ gb28181_sip_registrations_total %d
 gb28181_sip_unregistrations_total %d
 gb28181_sip_expirations_total %d
 gb28181_sip_heartbeats_total %d
+gb28181_sip_alarms_total %d
 gb28181_sip_catalog_messages_total %d
 gb28181_sip_play_total{result="success"} %d
 gb28181_sip_play_total{result="failure"} %d
-`, v.Devices, v.Sessions, v.Registrations, v.Unregistrations, v.Expirations, v.Heartbeats, v.Catalogs, v.PlaySuccess, v.PlayFailure)
+`, v.Devices, v.Sessions, v.Registrations, v.Unregistrations, v.Expirations, v.Heartbeats, v.Alarms, v.Catalogs, v.PlaySuccess, v.PlayFailure)
 	})
 }

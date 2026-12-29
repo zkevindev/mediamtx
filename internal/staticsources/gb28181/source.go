@@ -268,7 +268,10 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	defer decodeErrors.Stop()
 
 	onDecodeError := func(err error) { s.decodeErrors.Add(1); decodeErrors.Add(err) }
-	ss := &session{setReady: s.Parent.SetReady, onError: onDecodeError}
+	ss := &session{setReady: s.Parent.SetReady, onError: onDecodeError, receiver: s.Receiver}
+	if s.Receiver != nil {
+		defer s.Receiver.waitingKeyFrame.Store(false)
+	}
 	defer s.peer.Store(nil)
 	defer func() {
 		if ss.stream != nil && ctx.Err() == nil && !u.Active {

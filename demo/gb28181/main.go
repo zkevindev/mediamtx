@@ -26,6 +26,8 @@ var validID = regexp.MustCompile(`^[0-9]{20}$`)
 type config struct {
 	id, realm, ip, mediaIP, mediaAddr, api, httpAddr, password string
 	sipPort                                                    int
+	mediaTimeout                                               uint
+	heartbeatTimeout                                           time.Duration
 }
 
 type platform struct {
@@ -36,6 +38,7 @@ type platform struct {
 
 	mu         sync.Mutex
 	stats      statistics
+	alarms     []alarm
 	devices    map[string]*device
 	challenges map[string]challenge
 	calls      map[string]*call
@@ -46,12 +49,17 @@ func main() {
 	flag.StringVar(&c.id, "id", "34020000002000000001", "platform SIP ID")
 	flag.StringVar(&c.realm, "realm", "3402000000", "SIP domain")
 	flag.StringVar(&c.ip, "ip", "127.0.0.1", "local SIP IPv4 address reachable by devices")
-	flag.IntVar(&c.sipPort, "sip-port", 5060, "SIP UDP port")
+	flag.IntVar(&c.sipPort, "sip-port", 5060, "SIP UDP and TCP port")
+	flag.DurationVar(&c.heartbeatTimeout, "heartbeat-timeout", 3*time.Minute, "maximum SIP inactivity before expiry (0 disables)")
+	flag.UintVar(&c.mediaTimeout, "media-timeout", 30, "seconds without matching RTP before closing a call (0 disables)")
 	flag.StringVar(&c.mediaIP, "media-ip", "", "MediaMTX IPv4 address in SDP (defaults to -ip)")
 	flag.StringVar(&c.mediaAddr, "media-bind", "0.0.0.0:30000", "shared MediaMTX listener address")
 	flag.StringVar(&c.api, "mtx", "http://127.0.0.1:9997", "MediaMTX Control API base URL")
 	flag.StringVar(&c.httpAddr, "http", "127.0.0.1:18080", "local control HTTP address")
 	flag.Parse()
+	if uint64(c.mediaTimeout) > 1<<32-1 || c.heartbeatTimeout < 0 {
+		log.Fatal("invalid timeout")
+	}
 	c.password = os.Getenv("GB28181_PASSWORD")
 	if c.mediaIP == "" {
 		c.mediaIP = c.ip
@@ -81,6 +89,11 @@ func run(ctx context.Context, c config) error {
 	}
 	defer pc.Close()
 	c.sipPort = pc.LocalAddr().(*net.UDPAddr).Port
+	tcp, err := net.Listen("tcp4", pc.LocalAddr().String())
+	if err != nil {
+		return err
+	}
+	defer tcp.Close()
 	c.api = strings.TrimRight(c.api, "/")
 	agent, err := sipgo.NewUA(sipgo.WithUserAgent(c.id), sipgo.WithUserAgentHostname(c.realm))
 	if err != nil {
@@ -112,12 +125,15 @@ func run(ctx context.Context, c config) error {
 	}
 	defer ln.Close()
 	control := &http.Server{Handler: p.routes(), ReadHeaderTimeout: 5 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
+	go func() { errs <- server.ServeTCP(tcp) }()
 	go func() { errs <- server.ServeUDP(pc) }()
 	go func() { errs <- control.Serve(ln) }()
-	log.Printf("SIP %s/udp, platform %s, HTTP http://%s, media %s", pc.LocalAddr(), c.id, ln.Addr(), c.mediaAddr)
+	log.Printf("SIP %s/udp+tcp, platform %s, HTTP http://%s, media %s", pc.LocalAddr(), c.id, ln.Addr(), c.mediaAddr)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	mediaTicker := time.NewTicker(500 * time.Millisecond)
+	defer mediaTicker.Stop()
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
@@ -132,6 +148,8 @@ func run(ctx context.Context, c config) error {
 			return err
 		case now := <-ticker.C:
 			p.expire(now)
+		case <-mediaTicker.C:
+			p.reconcileMedia(ctx)
 		}
 	}
 }

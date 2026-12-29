@@ -18,12 +18,15 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpvp9"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/g711"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/opus"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/audiotranscode"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -376,6 +379,9 @@ func setupVideoTrack(
 				}
 
 				if !firstReceived {
+					if r.GB28181 && !h265.IsRandomAccess(u.Payload.(unit.PayloadH265)) {
+						return nil
+					}
 					firstReceived = true
 				} else if u.PTS < lastPTS {
 					return fmt.Errorf("WebRTC doesn't support H265 streams with B-frames")
@@ -437,6 +443,9 @@ func setupVideoTrack(
 				}
 
 				if !firstReceived {
+					if r.GB28181 && !h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
+						return nil
+					}
 					firstReceived = true
 				} else if u.PTS < lastPTS {
 					return fmt.Errorf("WebRTC doesn't support H264 streams with B-frames")
@@ -857,6 +866,30 @@ func setupAudioTrack(
 		return track, nil
 	}
 
+	var aac *format.MPEG4Audio
+	if media = desc.FindFormat(&aac); r.GB28181 && media != nil && aac.Config != nil &&
+		aac.Config.Type == mpeg4audio.ObjectTypeAACLC && aac.Config.SampleRate > 0 &&
+		(aac.Config.ChannelConfig == 1 || aac.Config.ChannelConfig == 2) {
+		fmtp := "minptime=10;useinbandfec=1"
+		if aac.Config.ChannelConfig == 2 {
+			fmtp += ";stereo=1;sprop-stereo=1"
+		}
+		track := &OutboundTrack{Caps: webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: fmtp,
+		}}
+		start, err := randUint32()
+		if err != nil {
+			return nil, err
+		}
+		seq := uint16(start)
+		write := func(pts int64, ntp time.Time, data []byte) error {
+			pkt := &rtp.Packet{Version: 2, SequenceNumber: seq, Timestamp: uint32(pts), Payload: data}
+			seq++
+			return track.WriteRTPWithNTP(pkt, ntp)
+		}
+		r.OnData(media, aac, audiotranscode.ToOpus(r, aac.Config, write))
+		return track, nil
+	}
 	return nil, nil
 }
 

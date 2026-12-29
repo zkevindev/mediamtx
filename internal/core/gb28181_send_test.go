@@ -3,19 +3,29 @@ package core
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/protocolstats"
+	"github.com/bluenviron/mediamtx/internal/test"
+	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
 func gbValidKeyPack() []byte {
@@ -248,6 +258,9 @@ func TestGB28181SendConcurrentFiltersAndValidation(t *testing.T) {
 		`{"stream":"cam","ssrc":"1","transport":"tcp-passive","remoteAddr":"127.0.0.1:30000"}`,
 		`{"stream":"cam","ssrc":"1","transport":"udp"}`,
 		`{"stream":"cam","ssrc":"1","localIP":"invalid","remoteAddr":"127.0.0.1:30000"}`,
+		`{"stream":"cam","ssrc":"1","localIP":"127.0.0.1","remoteAddr":"[::1]:30000"}`,
+		`{"stream":"cam","ssrc":"1","localIP":"::1","remoteAddr":"127.0.0.1:30000"}`,
+		`{"stream":"cam","ssrc":"1","remoteAddr":"[::ffff:0.0.0.0]:30000"}`,
 		`{"stream":"cam","ssrc":"1","unknown":true}`,
 	} {
 		checkStatus(http.MethodPost, "send/open", body, http.StatusBadRequest)
@@ -433,7 +446,7 @@ func TestGB28181SendPortRangeAndPassiveTimeout(t *testing.T) {
 	defer conn.Close()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
 	var hdr [2]byte
-	_, err = conn.Read(hdr[:])
+	_, err = io.ReadFull(conn, hdr[:])
 	require.NoError(t, err)
 	pktLen := binary.BigEndian.Uint16(hdr[:])
 	require.Positive(t, pktLen)
@@ -483,7 +496,7 @@ func TestGB28181SendUDPMultiplexAndCleanup(t *testing.T) {
 	})
 	require.Error(t, err)
 
-	// Open two upstream receivers (with custom payload type 98 on a shared UDP receiver).
+	// Open two upstream receivers on a shared UDP port.
 	up1, err := pm.GB28181Open(t.Context(), defs.APIGB28181Open{
 		Stream: "gb/up1", IP: "127.0.0.1", Multiplex: true, SSRC: "0200000031",
 	})
@@ -599,7 +612,7 @@ paths: {}
 	conn := <-accepted
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
 	var hdr [2]byte
-	_, err = conn.Read(hdr[:])
+	_, err = io.ReadFull(conn, hdr[:])
 	require.NoError(t, err)
 	buf := make([]byte, binary.BigEndian.Uint16(hdr[:]))
 	n := 0
@@ -670,4 +683,270 @@ paths:
 		item, getErr := pm.APIPathsGet("gb/up-od")
 		return getErr == nil && item.Online && len(item.Tracks2) >= 1
 	}, 4*time.Second, 25*time.Millisecond)
+}
+
+func newGBSendSource(t *testing.T, medias ...*description.Media) (*pathManager, *defs.PathAddPublisherRes) {
+	t.Helper()
+	p, ok := newInstance(t, gbTestConf+"paths:\n  cam:\n")
+	require.True(t, ok)
+	t.Cleanup(p.Close)
+	pub, err := p.pathManager.AddPublisher(defs.PathAddPublisherReq{
+		Author:        &dummyPublisher{},
+		AccessRequest: defs.PathAccessRequest{Name: "cam", Publish: true, SkipAuth: true},
+		Desc:          &description.Session{Medias: medias},
+	})
+	require.NoError(t, err)
+	return p.pathManager, pub
+}
+
+func TestGB28181SendConcurrentFixedPort(t *testing.T) {
+	pm, pub := newGBSendSource(t, test.UniqueMediaH264())
+	dst, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer dst.Close()
+
+	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := uint16(probe.LocalAddr().(*net.UDPAddr).Port)
+	require.NoError(t, probe.Close())
+
+	req := defs.APIGB28181SendOpen{
+		Stream: "cam", LocalIP: "127.0.0.1", LocalPort: port, Multiplex: true, RemoteAddr: dst.LocalAddr().String(),
+	}
+	// Race the first bind. Different SSRCs must share the socket.
+	var sessions [32]*defs.APIGB28181SendSession
+	var errs [len(sessions)]error
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range sessions {
+		wg.Go(func() {
+			r := req
+			r.SSRC = strconv.Itoa(i + 1)
+			<-start
+			sessions[i], errs[i] = pm.GB28181SendOpen(t.Context(), r)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, openErr := range errs {
+		require.NoError(t, openErr)
+		require.Equal(t, port, sessions[i].LocalPort)
+	}
+
+	// A mapped IPv4 address must not bypass duplicate route detection.
+	dup := req
+	dup.RemoteAddr = "[::ffff:127.0.0.1]:" + strconv.Itoa(dst.LocalAddr().(*net.UDPAddr).Port)
+	dup.SSRC = "0000000001"
+	_, err = pm.GB28181SendOpen(t.Context(), dup)
+	require.ErrorIs(t, err, defs.ErrGB28181Conflict)
+
+	// Keep one route alive while all other senders shut down.
+	for i := 1; i < len(sessions); i++ {
+		wg.Go(func() {
+			errs[i] = pm.GB28181SendClose(t.Context(), defs.APIGB28181SendClose{ID: sessions[i].ID})
+		})
+	}
+	wg.Wait()
+	for _, closeErr := range errs {
+		require.NoError(t, closeErr)
+	}
+	media := pub.SubStream.Stream.OrigDesc.Medias[0]
+	require.Eventually(t, func() bool {
+		pub.SubStream.WriteUnit(media, media.Formats[0], &unit.Unit{Payload: unit.PayloadH264{{0x65, 0x88, 0x84}}})
+		s, getErr := pm.GB28181SendGet(t.Context(), sessions[0].ID)
+		return getErr == nil && s.OutboundRTPPackets > 0
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, dst.SetReadDeadline(time.Now().Add(time.Second)))
+	buf := make([]byte, 1500)
+	n, src, err := dst.ReadFrom(buf)
+	require.NoError(t, err)
+	require.Equal(t, sessions[0].LocalAddr, src.String())
+	var pkt rtp.Packet
+	require.NoError(t, pkt.Unmarshal(buf[:n]))
+	require.Equal(t, uint32(1), pkt.SSRC)
+
+	require.NoError(t, pm.GB28181SendClose(t.Context(), defs.APIGB28181SendClose{Stream: "cam"}))
+	rebound, err := net.ListenPacket("udp4", sessions[0].LocalAddr)
+	require.NoError(t, err)
+	require.NoError(t, rebound.Close())
+}
+
+func TestGB28181SendIdleTCPDisconnect(t *testing.T) {
+	for _, mode := range []string{"tcp-active", "tcp-passive"} {
+		t.Run(mode, func(t *testing.T) {
+			pm, _ := newGBSendSource(t, test.UniqueMediaH264())
+			req := defs.APIGB28181SendOpen{Stream: "cam", Transport: mode, LocalIP: "127.0.0.1", SSRC: "1"}
+			var listener *net.TCPListener
+			if mode == "tcp-active" {
+				l, err := net.Listen("tcp4", "127.0.0.1:0")
+				require.NoError(t, err)
+				defer l.Close()
+				listener = l.(*net.TCPListener)
+				req.RemoteAddr = l.Addr().String()
+			}
+			s, err := pm.GB28181SendOpen(t.Context(), req)
+			require.NoError(t, err)
+			var conn net.Conn
+			if listener != nil {
+				require.NoError(t, listener.SetDeadline(time.Now().Add(time.Second)))
+				conn, err = listener.Accept()
+			} else {
+				conn, err = net.DialTimeout("tcp4", s.LocalAddr, time.Second)
+			}
+			require.NoError(t, err)
+			defer conn.Close()
+			require.Eventually(t, func() bool {
+				v, getErr := pm.GB28181SendGet(t.Context(), s.ID)
+				return getErr == nil && v.State == defs.APIGB28181SendStateStreaming && v.OutboundRTPPackets == 0
+			}, time.Second, 10*time.Millisecond)
+			require.NoError(t, conn.Close())
+			require.Eventually(t, func() bool {
+				_, getErr := pm.GB28181SendGet(t.Context(), s.ID)
+				return errors.Is(getErr, defs.ErrGB28181SessionNotFound)
+			}, 2*time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestGB28181SendCodecs(t *testing.T) {
+	for _, video := range []string{"H264", "H265"} {
+		for _, audio := range []string{"AAC", "PCMA", "PCMU"} {
+			t.Run(video+"/"+audio, func(t *testing.T) {
+				testGB28181SendCodecs(t, video, audio)
+			})
+		}
+	}
+}
+
+func testGB28181SendCodecs(t *testing.T, video, audio string) {
+	t.Helper()
+
+	v := test.UniqueMediaH264()
+	videoType := byte(gb28181.H264)
+	var inter unit.Payload = unit.PayloadH264{{0x41, 1, 2}}
+	var key unit.Payload = unit.PayloadH264{{0x65, 1, 2}}
+	expected := h264.AnnexB{test.FormatH264.SPS, test.FormatH264.PPS, {0x65, 1, 2}}
+	if video == "H265" {
+		f := test.FormatH265
+		v = &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{f}}
+		videoType = gb28181.H265
+		inter = unit.PayloadH265{{0x02, 1, 2}}
+		key = unit.PayloadH265{{0x26, 1, 2}}
+		expected = h264.AnnexB{f.VPS, f.SPS, f.PPS, {0x26, 1, 2}}
+	}
+
+	a := test.UniqueMediaMPEG4Audio()
+	audioType := byte(gb28181.AAC)
+	aus := unit.PayloadMPEG4Audio{{1, 2, 3}, {4, 5, 6}}
+	var payload unit.Payload = aus
+	if audio != "AAC" {
+		f := &format.G711{PayloadTyp: 8, SampleRate: 8000, ChannelCount: 1}
+		audioType = gb28181.PCMA
+		if audio == "PCMU" {
+			f.PayloadTyp, f.MULaw = 0, true
+			audioType = gb28181.PCMU
+		}
+		a = &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{f}}
+		payload = unit.PayloadG711{0x55, 0xd5, 0x7f, 0xff}
+	}
+
+	pm, pub := newGBSendSource(t, v, a)
+	dst, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer dst.Close()
+	s, err := pm.GB28181SendOpen(t.Context(), defs.APIGB28181SendOpen{
+		Stream: "cam", RemoteAddr: dst.LocalAddr().String(), SSRC: "4294967295", PayloadType: 127,
+	})
+	require.NoError(t, err)
+	defer pm.GB28181SendClose(t.Context(), defs.APIGB28181SendClose{ID: s.ID}) //nolint:errcheck
+	pub.SubStream.Stream.WaitForReaders()
+
+	// Ignore audio and non-random-access video until the first IDR.
+	pub.SubStream.WriteUnit(a, a.Formats[0], &unit.Unit{Payload: payload})
+	pub.SubStream.WriteUnit(v, v.Formats[0], &unit.Unit{Payload: inter})
+	pub.SubStream.WriteUnit(v, v.Formats[0], &unit.Unit{PTS: 90000, Payload: key})
+	pub.SubStream.WriteUnit(a, a.Formats[0], &unit.Unit{PTS: int64(a.Formats[0].ClockRate()), Payload: payload})
+
+	var dec gb28181.Decoder
+	require.NoError(t, dst.SetReadDeadline(time.Now().Add(2*time.Second)))
+	readPack := func() gb28181.Pack {
+		t.Helper()
+		buf := make([]byte, 1500)
+		n, _, readErr := dst.ReadFrom(buf)
+		require.NoError(t, readErr)
+		var pkt rtp.Packet
+		require.NoError(t, pkt.Unmarshal(buf[:n]))
+		require.Equal(t, uint32(4294967295), pkt.SSRC)
+		require.Equal(t, uint8(127), pkt.PayloadType)
+		packs, decErr := dec.Decode(&pkt)
+		require.NoError(t, decErr)
+		require.Len(t, packs, 1)
+		return packs[0]
+	}
+	first := readPack()
+	require.Equal(t, videoType, first.VideoType)
+	require.Equal(t, audioType, first.AudioType)
+	require.Equal(t, int64(90000), first.Video.PTS)
+	var annexB h264.AnnexB
+	require.NoError(t, annexB.Unmarshal(first.Video.Data))
+	require.Equal(t, expected, annexB)
+	if audio != "AAC" {
+		pack := readPack()
+		require.Equal(t, []gb28181.Frame{{PTS: 90000, Data: payload.(unit.PayloadG711)}}, pack.Audio)
+		return
+	}
+	for i, au := range aus {
+		pack := readPack()
+		require.Len(t, pack.Audio, 1)
+		require.Equal(t, int64(44100+i*1024)*90000/44100, pack.Audio[0].PTS)
+		var adts mpeg4audio.ADTSPackets
+		require.NoError(t, adts.Unmarshal(pack.Audio[0].Data))
+		require.Len(t, adts, 1)
+		require.Equal(t, 44100, adts[0].SampleRate)
+		require.Equal(t, au, adts[0].AU)
+	}
+}
+
+func TestGB28181SendFailureCleanup(t *testing.T) {
+	pm, _ := newGBSendSource(t, test.UniqueMediaH264())
+	req := defs.APIGB28181SendOpen{Stream: "cam", LocalIP: "127.0.0.1", Transport: "tcp-passive", SSRC: "7"}
+	req.OnlyAudio = true
+	_, err := pm.GB28181SendOpen(t.Context(), req)
+	require.ErrorContains(t, err, "no GB28181-compatible tracks")
+	req.OnlyAudio = false
+	s, err := pm.GB28181SendOpen(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, uint32(30), s.Timeout)
+	require.Equal(t, "0000000007", s.SSRC)
+	require.ErrorIs(t, pm.GB28181SendClose(t.Context(), defs.APIGB28181SendClose{ID: s.ID, SSRC: "8"}),
+		defs.ErrGB28181Conflict)
+	req.LocalPort = s.LocalPort
+	_, err = pm.GB28181SendOpen(t.Context(), req)
+	require.ErrorIs(t, err, defs.ErrGB28181Conflict)
+	path, err := pm.APIPathsGet("cam")
+	require.NoError(t, err)
+	require.Len(t, path.Readers, 1)
+	require.NoError(t, pm.GB28181SendClose(t.Context(), defs.APIGB28181SendClose{Stream: "cam", SSRC: "7"}))
+
+	// Dial the now-closed listener and check that neither a reader nor a session remains.
+	req.Transport = "tcp"
+	req.RemoteAddr = s.LocalAddr
+	req.LocalPort = 0
+	_, err = pm.GB28181SendOpen(t.Context(), req)
+	require.ErrorIs(t, err, defs.ErrGB28181Conflict)
+	path, err = pm.APIPathsGet("cam")
+	require.NoError(t, err)
+	require.Empty(t, path.Readers)
+	list, err := pm.GB28181SendList(t.Context(), "cam")
+	require.NoError(t, err)
+	require.Empty(t, list)
+}
+
+func TestGB28181SendLongRunningPTS(t *testing.T) {
+	t.Parallel()
+	const seconds int64 = 1 << 34
+	for _, rate := range []int64{8000, 44100, 48000} {
+		require.Equal(t, seconds*90000+45000, scalePTS90k(seconds*rate+rate/2, rate))
+		require.Equal(t, int64(-45000), scalePTS90k(-rate/2, rate))
+	}
 }

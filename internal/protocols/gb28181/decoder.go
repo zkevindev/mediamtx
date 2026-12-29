@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts"
 	"github.com/pion/rtp"
 )
@@ -38,6 +39,29 @@ type Pack struct {
 type streamMap struct {
 	videoID, videoType byte
 	audioID, audioType byte
+}
+
+// Probe only Annex B video with a valid SPS while no program map is available.
+func videoWithoutMap(pes []byte) byte {
+	if len(pes) < 3 || pes[0]&0xc0 != 0x80 || 3+int(pes[2]) >= len(pes) {
+		return 0
+	}
+	var au h264.AnnexB
+	if au.Unmarshal(pes[3+int(pes[2]):]) != nil {
+		return 0
+	}
+	for _, nalu := range au {
+		if len(nalu) < 3 {
+			continue
+		}
+		if nalu[0]&0x9f == 7 && new(h264.SPS).Unmarshal(nalu) == nil {
+			return H264
+		}
+		if nalu[0]&0xfe == 0x42 && new(h265.SPS).Unmarshal(nalu) == nil {
+			return H265
+		}
+	}
+	return 0
 }
 
 func parseMap(b []byte) (streamMap, error) {
@@ -80,6 +104,7 @@ type Decoder struct {
 	pending   []byte
 	synced    bool
 	streams   streamMap
+	haveMap   bool
 	pack      Pack
 	audioSize int
 	clock     mpegts.TimeDecoder
@@ -153,9 +178,31 @@ func (d *Decoder) parsePES(id byte, b []byte, ts uint32) error {
 	return nil
 }
 
-// consume handles one complete PS header or length-delimited packet.
+// Some muxers use a zero PES length for large video frames. Annex B
+// start codes have the forbidden bit clear, unlike PS packet start codes.
+// Only scan new bytes and the possible split start code from the last read.
+func videoPacketSize(b []byte, previous int, marker bool) (int, error) {
+	if len(b) < 9 || len(b) < 9+int(b[8]) {
+		return 0, nil
+	}
+	start := 9 + int(b[8])
+	for i := max(previous-3, start); i+3 < len(b); i++ {
+		if b[i] == 0 && b[i+1] == 0 && b[i+2] == 1 && b[i+3] >= 0xb9 {
+			return i, nil
+		}
+	}
+	if len(b)-start > h264.MaxAccessUnitSize+3 {
+		return 0, fmt.Errorf("video PES is too large")
+	}
+	if marker {
+		return len(b), nil
+	}
+	return 0, nil
+}
+
+// consume handles one complete PS header or packet.
 // A zero length means that the next RTP payload is needed.
-func (d *Decoder) consume(b []byte, ts uint32, packs *[]Pack) (int, error) {
+func (d *Decoder) consume(b []byte, previous int, pkt *rtp.Packet, packs *[]Pack) (int, error) {
 	if !d.synced {
 		pos := bytes.Index(b, packStart)
 		if pos < 0 {
@@ -195,8 +242,20 @@ func (d *Decoder) consume(b []byte, ts uint32, packs *[]Pack) (int, error) {
 		return 0, nil
 	}
 	size := 6 + int(binary.BigEndian.Uint16(b[4:]))
+	if size == 6 && id >= 0xe0 && id <= 0xef {
+		var err error
+		size, err = videoPacketSize(b, previous, pkt.Marker)
+		if size == 0 {
+			return 0, err
+		}
+	}
 	if len(b) < size {
 		return 0, nil
+	}
+	if !d.haveMap && id >= 0xe0 && id <= 0xef && len(d.pack.Video.Data) == 0 {
+		if typ := videoWithoutMap(b[6:size]); typ != 0 {
+			d.streams = streamMap{videoID: id, videoType: typ}
+		}
 	}
 	switch {
 	case id == 0xbc:
@@ -205,9 +264,10 @@ func (d *Decoder) consume(b []byte, ts uint32, packs *[]Pack) (int, error) {
 			return 0, err
 		}
 		d.streams = m
+		d.haveMap = true
 
 	case id != 0 && (id == d.streams.videoID || id == d.streams.audioID):
-		if err := d.parsePES(id, b[6:size], ts); err != nil {
+		if err := d.parsePES(id, b[6:size], pkt.Timestamp); err != nil {
 			return 0, err
 		}
 	}
@@ -227,13 +287,15 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]Pack, error) {
 	d.started, d.lastSeq = true, pkt.SequenceNumber
 
 	b := pkt.Payload
-	buffered := len(d.pending) != 0
+	previous := len(d.pending)
+	buffered := previous != 0
 	if buffered {
 		b = append(d.pending, b...)
 		d.pending = nil
 	}
 	for len(b) != 0 {
-		n, err := d.consume(b, pkt.Timestamp, &packs)
+		n, err := d.consume(b, previous, pkt, &packs)
+		previous = 0
 		if err != nil {
 			lastErr = err
 			d.loseSync()
@@ -241,7 +303,7 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]Pack, error) {
 			continue
 		}
 		if n == 0 {
-			// Only an incomplete header or one 16-bit length PES is retained.
+			// Retain only the incomplete header or bounded PES.
 			if buffered {
 				d.pending = b
 			} else {

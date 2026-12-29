@@ -59,6 +59,8 @@ type session struct {
 	path                        defs.Path
 	stream                      *stream.Stream
 	rtspStream                  *gortsplib.ServerStream
+	privateStream               bool
+	reader                      *stream.Reader
 	onUnreadHook                func()
 	inboundRTPPacketsLost       *counterdumper.Dumper
 	inboundRTPPacketsInError    *errordumper.Dumper
@@ -144,6 +146,13 @@ func (s *session) onClose(err error) {
 
 	if s.rsession.State() == gortsplib.ServerSessionStatePlay {
 		s.onUnreadHook()
+	}
+
+	if s.privateStream {
+		if s.reader != nil {
+			s.stream.RemoveReader(s.reader)
+		}
+		s.rtspStream.Close()
 	}
 
 	if s.mpegtsDemuxer != nil {
@@ -311,9 +320,15 @@ func (s *session) onSetup(c *conn, ctx *gortsplib.ServerHandlerOnSetupCtx,
 		}
 
 		var rtspStream *gortsplib.ServerStream
-		if !s.encryption {
+		switch {
+		case ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast &&
+			waitForKeyframe(res.Stream, res.Path.SafeConf().Source):
+			rtspStream = &gortsplib.ServerStream{Server: s.rserver, Desc: res.Stream.OutDescCopy()}
+			err = rtspStream.Initialize()
+			s.privateStream = err == nil
+		case !s.encryption:
 			rtspStream, err = res.Stream.RTSPStream(s.rserver)
-		} else {
+		default:
 			rtspStream, err = res.Stream.RTSPSStream(s.rserver)
 		}
 
@@ -362,6 +377,10 @@ func (s *session) onPlay(_ *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, e
 			s.path.Name(),
 			s.rsession.Transport().Protocol,
 			defs.MediasInfo(s.rsession.Medias()))
+
+		if s.privateStream {
+			s.startReader()
+		}
 
 		s.onUnreadHook = hooks.OnRead(hooks.OnReadParams{
 			Logger:          s,
@@ -480,6 +499,10 @@ func (s *session) onPause(_ *gortsplib.ServerHandlerOnPauseCtx) (*base.Response,
 
 	switch s.rsession.State() {
 	case gortsplib.ServerSessionStatePlay:
+		if s.reader != nil {
+			s.stream.RemoveReader(s.reader)
+			s.reader = nil
+		}
 		s.onUnreadHook()
 
 	case gortsplib.ServerSessionStateRecord:

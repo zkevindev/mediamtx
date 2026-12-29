@@ -20,6 +20,19 @@ import (
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
+func loopbackName(t *testing.T) string {
+	t.Helper()
+	ifaces, err := net.Interfaces()
+	require.NoError(t, err)
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			return iface.Name
+		}
+	}
+	t.Fatal("no loopback interface")
+	return ""
+}
+
 type nilWriter struct{}
 
 func (nilWriter) Write(p []byte) (int, error) {
@@ -164,7 +177,7 @@ func TestPeerConnectionCandidates(t *testing.T) {
 				ICETCPMux:             tcpMux,
 				SupportsIPv6:          true,
 				IPsFromInterfaces:     true,
-				IPsFromInterfacesList: []string{"lo"},
+				IPsFromInterfacesList: []string{loopbackName(t)},
 				Log:                   test.NilLogger,
 			}
 
@@ -229,7 +242,7 @@ func TestPeerConnectionCandidatesIPv6Disabled(t *testing.T) {
 	pc := &PeerConnection{
 		SupportsIPv6:          false,
 		IPsFromInterfaces:     true,
-		IPsFromInterfacesList: []string{"lo"},
+		IPsFromInterfacesList: []string{loopbackName(t)},
 		Log:                   test.NilLogger,
 	}
 
@@ -291,7 +304,7 @@ func TestPeerConnectionConnectivity(t *testing.T) {
 				clientPC := &PeerConnection{
 					LocalRandomUDP:        (mode == "passive udp" || mode == "active udp"),
 					IPsFromInterfaces:     true,
-					IPsFromInterfacesList: []string{"lo"},
+					IPsFromInterfacesList: []string{loopbackName(t)},
 					ICEServers:            iceServers,
 					Log:                   test.NilLogger,
 				}
@@ -338,7 +351,7 @@ func TestPeerConnectionConnectivity(t *testing.T) {
 
 				if ip == "from interfaces" {
 					serverPC.IPsFromInterfaces = true
-					serverPC.IPsFromInterfacesList = []string{"lo"}
+					serverPC.IPsFromInterfacesList = []string{loopbackName(t)}
 				} else {
 					serverPC.AdditionalHosts = []string{"127.0.0.1"}
 				}
@@ -1112,7 +1125,7 @@ func TestPeerConnectionAdditionalHostsUnresolvable(t *testing.T) {
 	clientPC := &PeerConnection{
 		LocalRandomUDP:        true,
 		IPsFromInterfaces:     true,
-		IPsFromInterfacesList: []string{"lo"},
+		IPsFromInterfacesList: []string{loopbackName(t)},
 		Log:                   test.NilLogger,
 	}
 	err := clientPC.Start()

@@ -32,8 +32,11 @@ def free_port(kind=socket.SOCK_STREAM):
         return sock.getsockname()[1]
 
 
-def http(url, method="GET"):
+def http(url, method="GET", body=None):
     req = urllib.request.Request(url, method=method)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+        req.data = json.dumps(body).encode()
     with urllib.request.urlopen(req, timeout=12) as res:
         return json.loads(res.read() or b"null")
 
@@ -221,6 +224,38 @@ def check_stats(mtx, dash, metrics, live, flv, mp4, path):
         assert sum(o["outboundBytes"] for o in after["outputs"]) >= sum(o["outboundBytes"] for o in stats["outputs"])
 
 
+def cascade(mtx, sessions, tcp):
+    base = mtx + "/v3/gb28181"
+    senders = []
+    for i, session in enumerate(sessions):
+        ssrc = str(300000001 + i)
+        receiver = http(base + "/open", "POST", {
+            "stream": f"upper/{i}", "ip": HOST, "ssrc": ssrc,
+            "transport": "tcp-passive" if tcp else "udp", "multiplex": True,
+        })["data"]
+        senders.append(http(base + "/send/open", "POST", {
+            "stream": session["path"], "localIP": HOST, "ssrc": ssrc,
+            "remoteAddr": receiver["localAddr"], "multiplex": not tcp,
+            "transport": "tcp-active" if tcp else "udp",
+        }))
+    if not tcp:
+        assert senders[0]["localPort"] == senders[1]["localPort"]
+    for _ in range(100):
+        if all(http(base + f"/get/upper/{i}")["data"]["online"] for i in range(2)):
+            return senders
+        time.sleep(0.05)
+    raise RuntimeError("cascade receivers did not come online")
+
+
+def check_senders(mtx, expected):
+    for _ in range(100):
+        active = http(mtx + "/v3/gb28181/send/list")["items"]
+        if {s["id"] for s in active} == {s["id"] for s in expected}:
+            return
+        time.sleep(0.02)
+    raise RuntimeError(f"unexpected cascade sessions: {active}")
+
+
 def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, live):
     mode = "tcp" if tcp else "udp"
     sessions = []
@@ -237,6 +272,7 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
     assert sessions[0]["port"] == sessions[1]["port"]
     assert sessions[0]["ssrc"] != sessions[1]["ssrc"]
     receivers = http(mtx + "/v3/gb28181/list")["data"]
+    assert [s["online"] for s in http(ctrl + "/sessions")] == [False, False]
     assert len(receivers) == 2 and all(r["listening"] and not r["online"] for r in receivers)
     assert {r["ssrc"] for r in receivers} == {s["ssrc"] for s in sessions}
     assert http(mtx + "/v3/config/paths/list")["itemCount"] == 0
@@ -246,19 +282,30 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
         stop = threading.Event()
         sending = pool.submit(publish, media, tcp, streams, audio, stop)
         try:
-            time.sleep(0.3)
+            for _ in range(100):
+                if [s["online"] for s in http(ctrl + "/sessions")] == [True, True]:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("both sessions must receive media")
             assert http(ctrl + "/stats")["sessions"] == 2
             check_stats(mtx, dash, metrics, live, flv, mp4, sessions[0]["path"])
             for session in sessions:
                 item = http(mtx + "/v3/gb28181/get/" + session["path"])["data"]
                 assert item["online"] and item["port"] == session["port"]
             first = decode(f"http://{HOST}:{flv}/{sessions[0]['path']}.flv")
+            senders = cascade(mtx, sessions, tcp)
+            assert decode(f"http://{HOST}:{flv}/upper/0.flv") == first
             bye = pool.submit(http, urls[0], "DELETE")
             cam.answer("BYE")
             bye.result()
-            assert len(http(mtx + "/v3/gb28181/list")["data"]) == 1
+            check_senders(mtx, senders[1:])
+            http(mtx + "/v3/gb28181/close", "POST", {"stream": "upper/0"})
+            remaining = http(mtx + "/v3/gb28181/list")["data"]
+            assert {r["stream"] for r in remaining} == {sessions[1]["path"], "upper/1"}
             second = decode(f"http://{HOST}:{mp4}/{sessions[1]['path']}.mp4")
             assert first != second, "expected different pictures on the two paths"
+            assert decode(f"http://{HOST}:{mp4}/upper/1.mp4") == second
         finally:
             stop.set()
             sending.result()
@@ -269,7 +316,10 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
         time.sleep(0.02)
     else:
         raise RuntimeError("device BYE did not release the session")
-    print(f"PASS {mode}: two SSRCs on port {sessions[0]['port']}, PS to FLV and fragmented MP4")
+    check_senders(mtx, [])
+    http(mtx + "/v3/gb28181/close", "POST", {"stream": "upper/1"})
+    assert http(mtx + "/v3/gb28181/list")["data"] == []
+    print(f"PASS {mode}: two SSRCs on port {sessions[0]['port']}, cascade to FLV and fragmented MP4")
 
 
 def main(tmp):
@@ -325,6 +375,11 @@ paths: {{}}
         cam.message(f"<Response><CmdType>Catalog</CmdType><DeviceID>{DEVICE}</DeviceID>"
                     f"<DeviceList>{items}</DeviceList></Response>")
         assert len(http(base + "/devices")[DEVICE]["channels"]) == 2
+        cam.message(f"<Notify><CmdType>Alarm</CmdType><DeviceID>{CHANNELS[0]}</DeviceID>"
+                    "<AlarmMethod>5</AlarmMethod><Info><AlarmType>2</AlarmType></Info></Notify>")
+        events = http(base + "/alarms")
+        assert len(events) == 1 and events[0]["device"] == DEVICE and events[0]["target"] == CHANNELS[0]
+        assert events[0]["method"] == "5" and events[0]["type"] == "2"
         for tcp in (False, True):
             exercise(cam, pool, base, flv, mp4, tcp, videos, audio, mtx, dash, metrics, live)
         play = pool.submit(http, f"{base}/devices/{DEVICE}/play/{CHANNELS[0]}", "POST")

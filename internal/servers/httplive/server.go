@@ -209,7 +209,7 @@ func (s *Server) onRequest(ctx *gin.Context) {
 		return
 	}
 
-	r := &stream.Reader{Parent: c}
+	r := &stream.Reader{GB28181: res.Stream.GB28181, Parent: c}
 	writer := &protocolstats.Response{ResponseWriter: ctx.Writer}
 	m := s.Format.NewMuxer(writer)
 	if err = m.Initialize(res.Stream.OrigDesc, r); err != nil {

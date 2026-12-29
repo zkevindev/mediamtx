@@ -103,7 +103,8 @@ func (p *Pool) subscribe(ctx context.Context, s *Source, u *gb28181.URL) (*liste
 	if _, ok := l.routes[*u.SSRC]; ok {
 		return nil, nil, fmt.Errorf("SSRC %d already in use on %s", *u.SSRC, l.addr)
 	}
-	r := &route{source: s, url: u, packets: make(chan packet, 256)}
+	// Allow a burst of 512 RTP packets per SSRC plus a TCP session boundary.
+	r := &route{source: s, url: u, packets: make(chan packet, 512+1)}
 	l.routes[*u.SSRC] = r
 	return l, r, nil
 }

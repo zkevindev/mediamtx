@@ -2,15 +2,21 @@ package moq_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/catalog"
 	"github.com/bluenviron/mediamtx/internal/protocols/moq/property"
+	"github.com/bluenviron/mediamtx/internal/protocols/moq/subgroup"
+	"github.com/bluenviron/mediamtx/internal/stream"
+	"github.com/bluenviron/mediamtx/internal/test"
+	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
 func TestToStream(t *testing.T) {
@@ -168,4 +174,41 @@ func TestBindSubGroupWriterRequiresPositiveTimescale(t *testing.T) {
 	writer, err = bindWriters["audio"](property.Properties{new(property.Timescale(0))})
 	require.ErrorContains(t, err, "timescale must be positive")
 	require.Nil(t, writer)
+}
+
+func TestToStreamG711Playback(t *testing.T) {
+	for _, mulaw := range []bool{false, true} {
+		cat, _, err := moq.FromStream(&description.Session{Medias: []*description.Media{{
+			Type:    description.MediaTypeAudio,
+			Formats: []format.Format{&format.G711{SampleRate: 8000, ChannelCount: 1, MULaw: mulaw}},
+		}}})
+		require.NoError(t, err)
+		var sub *stream.SubStream
+		medias, setup, err := moq.ToStream(cat, &sub)
+		require.NoError(t, err)
+		p := &test.StaticSourceParent{}
+		p.Initialize()
+		sub = p.SetReady(defs.PathSourceStaticSetReadyReq{Desc: &description.Session{Medias: medias}}).SubStream
+		t.Cleanup(p.Close)
+		require.Equal(t, &format.LPCM{
+			PayloadTyp: 96, SampleRate: 8000, ChannelCount: 1, BitDepth: 16,
+		}, medias[0].Formats[0])
+		write, err := setup[cat.Tracks[0].Name](property.Properties{new(property.Timescale(8000))})
+		require.NoError(t, err)
+		err = write(subgroup.Objects{{
+			Properties: property.Properties{new(property.Timestamp(0))}, Payload: []byte{1},
+		}})
+		require.ErrorContains(t, err, "invalid PCM payload")
+		err = write(subgroup.Objects{{
+			Properties: property.Properties{new(property.Timestamp(320))}, Payload: []byte{1, 2, 3, 4},
+		}})
+		require.NoError(t, err)
+		select {
+		case u := <-p.Unit:
+			require.Equal(t, int64(320), u.PTS)
+			require.Equal(t, unit.PayloadLPCM{2, 1, 4, 3}, u.Payload)
+		case <-time.After(time.Second):
+			t.Fatal("missing PCM samples")
+		}
+	}
 }

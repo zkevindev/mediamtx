@@ -6,6 +6,7 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -499,9 +500,30 @@ func (pa *path) doReloadConf(newConf *conf.Path) {
 }
 
 func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
+	// GB devices can replace their stream map in an existing RTP session.
+	// Readers with negotiated formats must reconnect. Cascade senders can
+	// publish a new PSM over their existing transport.
+	changing := pa.stream != nil && pa.stream.GB28181 && !pa.conf.AlwaysAvailable
+	var senders []*gbSender
+	if changing {
+		for r := range pa.readers {
+			if sender, ok := r.(*gbSender); ok {
+				senders = append(senders, sender)
+				delete(pa.readers, r)
+			}
+		}
+		pa.setNotAvailable()
+		for _, sender := range senders {
+			pa.readers[sender] = struct{}{}
+		}
+	}
+
 	if !pa.conf.AlwaysAvailable {
 		err := pa.setAvailable(pa.source, "", req.Desc, req.ReplaceNTP)
 		if err != nil {
+			for _, sender := range senders {
+				sender.Close()
+			}
 			req.Res <- defs.PathSourceStaticSetReadyRes{Err: err}
 			return
 		}
@@ -526,7 +548,11 @@ func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
 		pa.setOnline(pa.source.APISourceDescribe(), "")
 	}
 
-	if pa.conf.HasOnDemandStaticSource() {
+	for _, sender := range senders {
+		sender.replaceStream(pa.stream)
+	}
+
+	if pa.conf.HasOnDemandStaticSource() && !changing {
 		pa.onDemandStaticSourceReadyTimer.Stop()
 		pa.onDemandStaticSourceReadyTimer = emptyTimer()
 		pa.onDemandStaticSourceScheduleClose()
@@ -539,7 +565,9 @@ func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
 
 func (pa *path) doSourceStaticSetNotReady(req defs.PathSourceStaticSetNotReadyReq) {
 	if !pa.conf.AlwaysAvailable {
-		pa.setNotAvailable()
+		if pa.stream != nil {
+			pa.setNotAvailable()
+		}
 	} else {
 		pa.setOffline()
 
@@ -976,6 +1004,8 @@ func (pa *path) setAvailable(
 	replaceNTP bool,
 ) error {
 	strm := &stream.Stream{
+		GB28181: strings.HasPrefix(pa.conf.Source, "udp+gb28181://") ||
+			strings.HasPrefix(pa.conf.Source, "tcp+gb28181://"),
 		OrigDesc:              desc,
 		AlwaysAvailable:       pa.conf.AlwaysAvailable,
 		AlwaysAvailableTracks: pa.conf.AlwaysAvailableTracks,

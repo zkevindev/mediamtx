@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/netip"
 	"os"
+	"time"
 )
 
 func (p *platform) media(ctx context.Context, method, path string, body any, result any) (int, error) {
@@ -47,7 +49,7 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 		return 0, err
 	}
 	body := map[string]any{"stream": c.Path, "ip": bind.Addr().String(), "port": bind.Port(),
-		"ssrc": c.SSRC, "multiplex": true, "transport": c.Transport}
+		"timeout": p.mediaTimeout, "ssrc": c.SSRC, "multiplex": true, "transport": c.Transport}
 	var result struct {
 		Data struct {
 			ID, SSRC, Stream     string
@@ -77,4 +79,71 @@ func (p *platform) closeMedia(ctx context.Context, c *call) error {
 		return nil
 	}
 	return err
+}
+
+type mediaState struct {
+	ID              string
+	Online          bool
+	WaitingKeyFrame bool
+}
+
+func (p *platform) mediaStatus(ctx context.Context) (map[string]mediaState, error) {
+	var res struct {
+		Data []mediaState
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := p.media(ctx, http.MethodGet, "gb28181/list", nil, &res); err != nil {
+		return nil, err
+	}
+	status := make(map[string]mediaState, len(res.Data))
+	for _, item := range res.Data {
+		status[item.ID] = item
+	}
+	return status, nil
+}
+
+// Snapshot calls before fetching the list. A concurrent INVITE or a
+// replacement receiver for the same path must never be stopped by this poll.
+func (p *platform) reconcileMedia(ctx context.Context) {
+	p.mu.Lock()
+	active := make(map[string]*call)
+	for _, c := range p.calls {
+		if c.dialog != nil {
+			active[c.sessionID] = c
+		}
+	}
+	p.mu.Unlock()
+	if len(active) == 0 {
+		return
+	}
+	status, err := p.mediaStatus(ctx)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	for id, c := range active {
+		state, ok := status[id]
+		if !ok {
+			if err := p.stop(c, true); err != nil {
+				log.Print(err)
+			}
+			continue
+		}
+		p.mu.Lock()
+		if !state.WaitingKeyFrame {
+			c.keyFrameRequested = false
+		}
+		request := state.WaitingKeyFrame && p.calls[c.Path] == c && c.dialog != nil &&
+			!c.keyFrameRequested && c.reserveKeyFrame(time.Now())
+		p.mu.Unlock()
+		if request {
+			// A device that ignores MESSAGE must not delay other channels.
+			go func() {
+				if err := p.requestKeyFrame(ctx, c); err != nil {
+					log.Printf("%s: keyframe request failed: %v", c.Path, err)
+				}
+			}()
+		}
+	}
 }

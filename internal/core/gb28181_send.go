@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -220,12 +221,14 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 		}
 	} else {
 		remote, parseErr := netip.ParseAddrPort(req.RemoteAddr)
+		ip := remote.Addr().Unmap()
 		if parseErr != nil || remote.Port() == 0 || remote.Addr().Zone() != "" ||
-			remote.Addr().IsUnspecified() || remote.Addr().IsMulticast() {
+			ip.IsUnspecified() || ip.IsMulticast() {
 			return 0, fmt.Errorf("%s requires remoteAddr with a unicast IP and nonzero port", req.Transport)
 		}
-		remoteAddr = remote
-		req.RemoteAddr = remote.String()
+		// IPv4 and IPv4-mapped addresses identify the same UDP route.
+		remoteAddr = netip.AddrPortFrom(ip, remote.Port())
+		req.RemoteAddr = remoteAddr.String()
 	}
 
 	if req.Multiplex && req.Transport != "udp" {
@@ -239,9 +242,13 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 			req.LocalIP = "0.0.0.0"
 		}
 	} else {
-		ip := net.ParseIP(req.LocalIP)
-		if ip == nil || ip.IsMulticast() {
+		ip, parseErr := netip.ParseAddr(req.LocalIP)
+		if parseErr != nil || ip.Zone() != "" || ip.IsMulticast() {
 			return 0, fmt.Errorf("invalid localIP")
+		}
+		ip = ip.Unmap()
+		if remoteAddr.IsValid() && ip.Is4() != remoteAddr.Addr().Is4() && ip != netip.IPv6Unspecified() {
+			return 0, fmt.Errorf("localIP and remoteAddr must use the same IP version")
 		}
 		req.LocalIP = ip.String()
 	}
@@ -262,9 +269,9 @@ type gbSender struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	path      defs.Path
-	stream    *stream.Stream
-	selection *gbSenderTrackSelection
+	path    defs.Path
+	stream  *stream.Stream
+	encoder gb28181.Encoder
 
 	udpConn     *net.UDPConn
 	udpShared   *sharedUDPSender
@@ -345,7 +352,6 @@ func (s *gbSender) closeTransport() {
 	s.closeTransportOnce.Do(func() {
 		if s.udpShared != nil {
 			s.pm.releaseSharedUDPSender(s.udpShared, sharedUDPRouteKey{remote: s.req.RemoteAddr, ssrc: s.ssrc})
-			s.udpShared = nil
 		} else if s.udpConn != nil {
 			_ = s.udpConn.Close()
 		}
@@ -370,32 +376,34 @@ func (s *gbSender) setError(err error) {
 
 func (s *gbSender) run() {
 	defer close(s.done)
+	defer s.cancel()
 	defer func() {
-		s.pm.removeGBSender(s.id)
 		s.closeTransport()
 		if s.path != nil {
 			s.path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
 		}
+		s.pm.removeGBSender(s.id)
 	}()
 
-	stopTransport := context.AfterFunc(s.ctx, func() {
-		s.mu.RLock()
-		l := s.tcpListener
-		tc := s.tcpConn
-		uc := s.udpConn
-		shared := s.udpShared != nil
-		s.mu.RUnlock()
-		if l != nil {
-			_ = l.Close()
-		}
-		if tc != nil {
-			_ = tc.Close()
-		}
-		if uc != nil && !shared {
-			_ = uc.Close()
-		}
-	})
-	defer stopTransport()
+	// Only the pool can close a shared socket, after the last route is gone.
+	if s.udpShared == nil {
+		stopTransport := context.AfterFunc(s.ctx, func() {
+			s.mu.RLock()
+			l := s.tcpListener
+			tc := s.tcpConn
+			s.mu.RUnlock()
+			if l != nil {
+				_ = l.Close()
+			}
+			if tc != nil {
+				_ = tc.Close()
+			}
+			if s.udpConn != nil {
+				_ = s.udpConn.Close()
+			}
+		})
+		defer stopTransport()
+	}
 
 	if s.req.Transport == "tcp-passive" {
 		if err := s.acceptPassive(); err != nil {
@@ -405,6 +413,14 @@ func (s *gbSender) run() {
 			}
 			return
 		}
+	}
+
+	if s.tcpConn != nil {
+		// Detect EOF even while waiting for a keyframe or a stalled source.
+		go func() {
+			_, _ = io.Copy(io.Discard, s.tcpConn)
+			s.cancel()
+		}()
 	}
 
 	if err := s.streamLoop(); err != nil && !errors.Is(err, context.Canceled) {
@@ -440,14 +456,65 @@ func (s *gbSender) acceptPassive() error {
 	return nil
 }
 
-func (s *gbSender) streamLoop() error {
-	enc := &gb28181.Encoder{
-		SSRC:           s.ssrc,
-		PayloadType:    s.req.PayloadType,
-		MaxPayloadSize: s.maxPayload,
-		VideoType:      s.selection.videoType,
-		AudioType:      s.selection.audioType,
+// replaceStream runs on the path goroutine, including while a passive sender
+// is waiting for its peer. Detach before reusing the encoder so RTP sequence
+// numbers remain continuous and the first new keyframe cannot be missed.
+func (s *gbSender) replaceStream(st *stream.Stream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sel, err := selectGBSenderTracks(st.OrigDesc, s.req.OnlyVideo, s.req.OnlyAudio)
+	if err != nil {
+		s.cancel()
+		return
 	}
+	if s.reader != nil {
+		s.stream.RemoveReader(s.reader)
+		s.encoder.ChangeTracks(sel.videoType, sel.audioType)
+		s.reader = s.newReader(sel)
+		st.AddReader(s.reader)
+	}
+	s.stream = st
+}
+
+func (s *gbSender) streamLoop() error {
+	s.mu.Lock()
+	sel, err := selectGBSenderTracks(s.stream.OrigDesc, s.req.OnlyVideo, s.req.OnlyAudio)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.encoder = gb28181.Encoder{
+		SSRC: s.ssrc, PayloadType: s.req.PayloadType, MaxPayloadSize: s.maxPayload,
+		VideoType: sel.videoType, AudioType: sel.audioType,
+	}
+	s.reader = s.newReader(sel)
+	s.stream.AddReader(s.reader)
+	r := s.reader
+	s.mu.Unlock()
+
+	s.Log(logger.Info, "streaming path '%s' via %s (%s -> %s, ssrc=%s)",
+		s.req.Stream, s.req.Transport, s.localAddr, s.remoteAddr, s.req.SSRC)
+	for {
+		select {
+		case <-s.ctx.Done():
+			err = context.Canceled
+		case err = <-r.Error():
+		}
+		s.mu.Lock()
+		if r == s.reader {
+			s.stream.RemoveReader(r)
+			s.reader = nil
+			s.mu.Unlock()
+			return err
+		}
+		// The previous queue was stopped by replaceStream.
+		r = s.reader
+		s.mu.Unlock()
+	}
+}
+
+func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
+	enc := &s.encoder
 
 	var (
 		extractDTS func([][]byte, int64) (int64, error)
@@ -478,12 +545,12 @@ func (s *gbSender) streamLoop() error {
 
 	r := &stream.Reader{Parent: s}
 
-	if s.selection.videoH264 != nil {
+	if sel.videoH264 != nil {
 		d := &h264.DTSExtractor{}
 		d.Initialize()
 		extractDTS = d.Extract
-		sps, pps := s.selection.videoH264.SPS, s.selection.videoH264.PPS
-		r.OnData(s.selection.videoMedia, s.selection.videoH264, func(u *unit.Unit) error {
+		sps, pps := sel.videoH264.SPS, sel.videoH264.PPS
+		r.OnData(sel.videoMedia, sel.videoH264, func(u *unit.Unit) error {
 			if u.NilPayload() {
 				return nil
 			}
@@ -510,12 +577,12 @@ func (s *gbSender) streamLoop() error {
 			}
 			return sendPackets(pkts)
 		})
-	} else if s.selection.videoH265 != nil {
+	} else if sel.videoH265 != nil {
 		d := &h265.DTSExtractor{}
 		d.Initialize()
 		extractDTS = d.Extract
-		vps, sps, pps := s.selection.videoH265.VPS, s.selection.videoH265.SPS, s.selection.videoH265.PPS
-		r.OnData(s.selection.videoMedia, s.selection.videoH265, func(u *unit.Unit) error {
+		vps, sps, pps := sel.videoH265.VPS, sel.videoH265.SPS, sel.videoH265.PPS
+		r.OnData(sel.videoMedia, sel.videoH265, func(u *unit.Unit) error {
 			if u.NilPayload() {
 				return nil
 			}
@@ -544,10 +611,10 @@ func (s *gbSender) streamLoop() error {
 		})
 	}
 
-	if s.selection.audioG711 != nil {
-		clockRate := int64(s.selection.audioG711.ClockRate())
-		r.OnData(s.selection.audioMedia, s.selection.audioG711, func(u *unit.Unit) error {
-			if u.NilPayload() || (s.selection.videoType != 0 && !started) {
+	if sel.audioG711 != nil {
+		clockRate := int64(sel.audioG711.ClockRate())
+		r.OnData(sel.audioMedia, sel.audioG711, func(u *unit.Unit) error {
+			if u.NilPayload() || (sel.videoType != 0 && !started) {
 				return nil
 			}
 			payload := []byte(u.Payload.(unit.PayloadG711))
@@ -561,11 +628,11 @@ func (s *gbSender) streamLoop() error {
 			}
 			return sendPackets(pkts)
 		})
-	} else if s.selection.audioAAC != nil {
-		cfg := s.selection.audioAAC.Config
-		clockRate := int64(s.selection.audioAAC.ClockRate())
-		r.OnData(s.selection.audioMedia, s.selection.audioAAC, func(u *unit.Unit) error {
-			if u.NilPayload() || (s.selection.videoType != 0 && !started) {
+	} else if sel.audioAAC != nil {
+		cfg := sel.audioAAC.Config
+		clockRate := int64(sel.audioAAC.ClockRate())
+		r.OnData(sel.audioMedia, sel.audioAAC, func(u *unit.Unit) error {
+			if u.NilPayload() || (sel.videoType != 0 && !started) {
 				return nil
 			}
 			for i, au := range u.Payload.(unit.PayloadMPEG4Audio) {
@@ -592,26 +659,7 @@ func (s *gbSender) streamLoop() error {
 		})
 	}
 
-	s.stream.AddReader(r)
-	s.mu.Lock()
-	s.reader = r
-	s.mu.Unlock()
-	defer func() {
-		s.stream.RemoveReader(r)
-		s.mu.Lock()
-		s.reader = nil
-		s.mu.Unlock()
-	}()
-
-	s.Log(logger.Info, "streaming path '%s' via %s (%s -> %s, ssrc=%s)",
-		s.req.Stream, s.req.Transport, s.localAddr, s.remoteAddr, s.req.SSRC)
-
-	select {
-	case <-s.ctx.Done():
-		return context.Canceled
-	case err := <-r.Error():
-		return err
-	}
+	return r
 }
 
 func (s *gbSender) writePacket(raw []byte) error {
@@ -681,17 +729,18 @@ func (pm *pathManager) acquireSharedUDPSender(
 ) (*sharedUDPSender, error) {
 	poolKey := net.JoinHostPort(localIP, strconv.Itoa(int(localPort)))
 
-	pm.gbSendersMu.Lock()
+	// Serialize lookup, bind and publication so concurrent requests for a
+	// fixed port cannot race each other to bind the same address.
+	pm.gbSendPoolMu.Lock()
+	defer pm.gbSendPoolMu.Unlock()
+
 	if existing := pm.gbSendPool[poolKey]; existing != nil {
 		if _, dup := existing.routes[route]; dup {
-			pm.gbSendersMu.Unlock()
 			return nil, fmt.Errorf("%w: duplicate remoteAddr and SSRC on shared UDP sender", defs.ErrGB28181Conflict)
 		}
 		existing.routes[route] = struct{}{}
-		pm.gbSendersMu.Unlock()
 		return existing, nil
 	}
-	pm.gbSendersMu.Unlock()
 
 	conn, err := bindSenderPort(
 		ctx, first, last, localIP, localPort,
@@ -711,33 +760,23 @@ func (pm *pathManager) acquireSharedUDPSender(
 		_ = conn.SetWriteBuffer(int(pm.udpWriteBufferSize))
 	}
 
-	pm.gbSendersMu.Lock()
-	if existing := pm.gbSendPool[poolKey]; existing != nil {
-		pm.gbSendersMu.Unlock()
-		_ = conn.Close()
-		return pm.acquireSharedUDPSender(ctx, first, last, localIP, localPort, route)
-	}
 	sh := &sharedUDPSender{
 		poolKey: poolKey,
 		conn:    conn,
 		routes:  map[sharedUDPRouteKey]struct{}{route: {}},
 	}
 	pm.gbSendPool[poolKey] = sh
-	pm.gbSendersMu.Unlock()
 	return sh, nil
 }
 
 func (pm *pathManager) releaseSharedUDPSender(sh *sharedUDPSender, route sharedUDPRouteKey) {
-	pm.gbSendersMu.Lock()
+	pm.gbSendPoolMu.Lock()
+	defer pm.gbSendPoolMu.Unlock()
+
 	delete(sh.routes, route)
-	var toClose *net.UDPConn
 	if len(sh.routes) == 0 && pm.gbSendPool[sh.poolKey] == sh {
 		delete(pm.gbSendPool, sh.poolKey)
-		toClose = sh.conn
-	}
-	pm.gbSendersMu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close()
+		_ = sh.conn.Close()
 	}
 }
 
@@ -899,7 +938,7 @@ func (pm *pathManager) GB28181SendOpen(
 		return nil, err
 	}
 
-	sel, err := selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
+	_, err = selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
 	if err != nil {
 		cancel()
 		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
@@ -907,8 +946,11 @@ func (pm *pathManager) GB28181SendOpen(
 	}
 
 	s.path = res.Path
-	s.stream = res.Stream
-	s.selection = sel
+	s.mu.Lock()
+	if s.stream == nil {
+		s.stream = res.Stream
+	}
+	s.mu.Unlock()
 
 	var first, last int
 	if pm.gbConfig != nil {

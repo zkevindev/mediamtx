@@ -26,16 +26,26 @@ type callInfo struct {
 
 type call struct {
 	callInfo
-	mu        sync.Mutex // serialize setup and teardown for this channel only
-	addr      string
-	sessionID string
-	dialog    *sipgo.DialogClientSession
-	dialogID  string
+	mu                  sync.Mutex // serialize setup and teardown for this channel only
+	addr                string
+	sipTransport        string
+	sessionID           string
+	dialog              *sipgo.DialogClientSession
+	dialogID            string
+	lastKeyFrameRequest time.Time // protected by p.mu
+	keyFrameRequested   bool      // one automatic request per waiting period
 }
 
 func (p *platform) routes() http.Handler {
 	mux := http.NewServeMux()
 	p.statsRoutes(mux)
+	mux.HandleFunc("GET /alarms", func(w http.ResponseWriter, _ *http.Request) {
+		p.mu.Lock()
+		out := append([]alarm{}, p.alarms...)
+		p.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
+	})
 	mux.HandleFunc("GET /devices", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		data, _ := json.Marshal(p.devices)
@@ -45,20 +55,40 @@ func (p *platform) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /sessions", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
-		out := make([]callInfo, 0, len(p.calls))
+		type sessionInfo struct {
+			callInfo
+			Online *bool `json:"online"`
+			id     string
+		}
+		out := make([]sessionInfo, 0, len(p.calls))
 		for _, c := range p.calls {
-			out = append(out, c.callInfo)
+			info := sessionInfo{callInfo: c.callInfo}
+			if c.dialog != nil {
+				info.id = c.sessionID
+			}
+			out = append(out, info)
 		}
 		p.mu.Unlock()
+		if len(out) != 0 {
+			if status, err := p.mediaStatus(r.Context()); err == nil {
+				for i := range out {
+					online := status[out[i].id].Online
+					out[i].Online = &online
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(out)
 	})
 	mux.HandleFunc("POST /devices/{device}/catalog", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("device")
 		p.mu.Lock()
-		var addr string
+		var addr, transport string
+		sn := fmt.Sprint(p.serial.Add(1))
 		if d := p.devices[id]; d != nil && time.Now().Before(d.Expires) {
-			addr = d.Addr
+			addr, transport = d.Addr, d.Transport
+			d.catalogSN, d.pending = sn, make(map[string]channel)
+			d.CatalogComplete = false
 		}
 		p.mu.Unlock()
 		if addr == "" {
@@ -67,13 +97,33 @@ func (p *platform) routes() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		if err := p.catalog(ctx, id, addr); err != nil {
+		if err := p.catalog(ctx, id, addr, transport, sn); err != nil {
 			http.Error(w, err.Error(), 502)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("POST /devices/{device}/play/{channel}", p.play)
+	mux.HandleFunc("POST /devices/{device}/play/{channel}/keyframe", func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		c := p.calls["gb/"+r.PathValue("device")+"/"+r.PathValue("channel")]
+		if c == nil || c.dialog == nil {
+			p.mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		ok := c.reserveKeyFrame(time.Now())
+		p.mu.Unlock()
+		if !ok {
+			http.Error(w, "keyframe requested recently", http.StatusTooManyRequests)
+			return
+		}
+		if err := p.requestKeyFrame(r.Context(), c); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
 	mux.HandleFunc("DELETE /devices/{device}/play/{channel}", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		c := p.calls["gb/"+r.PathValue("device")+"/"+r.PathValue("channel")]
@@ -109,6 +159,11 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device not registered", 404)
 		return
 	}
+	if d.CatalogComplete && d.Channels[channelID].ID == "" {
+		p.mu.Unlock()
+		http.Error(w, "channel not in catalog", 404)
+		return
+	}
 	if p.calls[path] != nil {
 		p.mu.Unlock()
 		http.Error(w, "channel already in use", 409)
@@ -131,7 +186,7 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no SSRC available", 503)
 		return
 	}
-	c := &call{callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc}, addr: d.Addr}
+	c := &call{callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc}, addr: d.Addr, sipTransport: d.Transport}
 	c.mu.Lock()
 	p.calls[path] = c
 	p.mu.Unlock()
@@ -169,7 +224,7 @@ func (p *platform) start(ctx context.Context, c *call) error {
 	sdp := fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=Play\r\nc=IN IP4 %s\r\nt=0 0\r\n"+
 		"m=video %d %s 96\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\n%sy=%s\r\n",
 		p.id, p.mediaIP, p.mediaIP, port, proto, extra, c.SSRC)
-	req := p.request(sip.INVITE, c.Channel, c.addr, "application/sdp", sdp)
+	req := p.request(sip.INVITE, c.Channel, c.addr, c.sipTransport, "application/sdp", sdp)
 	req.AppendHeader(sip.NewHeader("Subject", fmt.Sprintf("%s:%s,%s:0", c.Channel, c.SSRC, p.id)))
 	dlg, err := p.ua.WriteInvite(ctx, req)
 	if err != nil {

@@ -187,6 +187,7 @@ func (pm *pathManager) gbItem(s *gbSession) (*defs.APIGB28181Session, error) {
 		ID: s.id, Stream: s.request.Stream, Created: s.created, LocalAddr: info.LocalAddr, RemoteAddr: info.RemoteAddr,
 		Port: addr.Port(), SSRC: s.ssrc, Transport: info.Transport, Multiplex: info.Multiplex, Timeout: s.request.Timeout,
 		Listening: info.Transport != "tcp-active", Online: pm.paths[s.request.Stream].available,
+		WaitingKeyFrame: s.receiver.WaitingKeyFrame(),
 	}, nil
 }
 

@@ -2,6 +2,7 @@ package reorderer
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -203,4 +204,42 @@ func TestReorderermaxPendingBytes(t *testing.T) {
 	out, err = push(r, sg4)
 	require.NoError(t, err)
 	require.Equal(t, []pendingSubGroup{sg2, sg4}, out)
+}
+
+func TestReordererConcurrentDelivery(t *testing.T) {
+	r := newTestReorderer(5, 100000)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 2)
+	next := make(chan struct{})
+
+	go func() {
+		done <- r.Push(makeSG(0).header, nil, func(subgroup.Header, subgroup.Objects) error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+
+	go func() {
+		done <- r.Push(makeSG(1).header, nil, func(subgroup.Header, subgroup.Objects) error {
+			close(next)
+			return nil
+		})
+	}()
+
+	select {
+	case <-next:
+		t.Error("second callback ran before the first one returned")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	select {
+	case <-next:
+	default:
+		t.Fatal("second callback was skipped")
+	}
 }

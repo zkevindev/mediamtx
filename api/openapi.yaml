@@ -405,6 +405,9 @@ components:
           format: uint64
         transport:
           type: string
+        waitingKeyFrame:
+          type: boolean
+          description: True while waiting for the first random access frame of the current video track.
 
     GB28181SendOpen:
       type: object

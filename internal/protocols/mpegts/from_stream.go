@@ -18,6 +18,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/audiotranscode"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -252,16 +253,20 @@ func FromStream(
 						return bw.Flush()
 					})
 
-			case *format.MPEG4Audio:
+			case *format.MPEG4Audio, *format.G711:
+				aac := audiotranscode.AACFormat(r, forma)
+				if aac == nil {
+					continue
+				}
 				track := &mcmpegts.Track{Codec: &tscodecs.MPEG4Audio{
-					Config: *forma.Config,
+					Config: *aac.Config,
 				}}
 
 				addTrack(
 					media,
 					forma,
 					track,
-					func(u *unit.Unit) error {
+					audiotranscode.ToAAC(r, forma, func(u *unit.Unit) error {
 						if u.NilPayload() {
 							return nil
 						}
@@ -275,7 +280,7 @@ func FromStream(
 							return err
 						}
 						return bw.Flush()
-					})
+					}))
 
 			case *format.MPEG4AudioLATM:
 				track := &mcmpegts.Track{Codec: &tscodecs.MPEG4AudioLATM{}}

@@ -50,7 +50,7 @@ func TestEncoderRoundTrip(t *testing.T) {
 	pkts, err = enc.EncodeVideo(93600, 93600, pframe, false)
 	require.NoError(t, err)
 	require.Len(t, pkts, 1)
-	require.NotContains(t, pkts[0].Payload, []byte{0, 0, 1, 0xbc})
+	require.False(t, bytes.Contains(pkts[0].Payload, []byte{0, 0, 1, 0xbc}))
 	packs, err := dec.Decode(pkts[0])
 	require.NoError(t, err)
 	require.Len(t, packs, 1)
@@ -128,4 +128,88 @@ func TestEncoderAudioOnlyPeriodicPSM(t *testing.T) {
 	require.Len(t, packs, 1)
 	require.Equal(t, byte(PCMA), packs[0].AudioType)
 	require.Equal(t, []byte{9, 8, 7, 6}, packs[0].Audio[0].Data)
+}
+
+func TestEncoderTimestampAndSequenceWrap(t *testing.T) {
+	t.Parallel()
+
+	enc := Encoder{VideoType: H264, MaxPayloadSize: 32, seq: 65535}
+	var dec Decoder
+	frame := []byte{0, 0, 0, 1, 0x65, 1, 2}
+	seq := uint16(65535)
+	for _, pts := range []int64{1<<33 - 3600, 1 << 33, 1<<33 + 3600} {
+		pkts, err := enc.EncodeVideo(pts, pts-1800, frame, true)
+		require.NoError(t, err)
+		require.Greater(t, len(pkts), 1)
+		for i, pkt := range pkts {
+			require.Equal(t, seq, pkt.SequenceNumber)
+			seq++
+			require.Equal(t, uint32(pts), pkt.Timestamp)
+			require.LessOrEqual(t, len(pkt.Payload), enc.MaxPayloadSize)
+			packs, decErr := dec.Decode(pkt)
+			require.NoError(t, decErr)
+			if i != len(pkts)-1 {
+				require.Empty(t, packs)
+				continue
+			}
+			require.Len(t, packs, 1)
+			require.Equal(t, Frame{PTS: pts, Data: frame}, packs[0].Video)
+		}
+	}
+}
+
+func TestEncoderRecoveryAfterLostFragment(t *testing.T) {
+	t.Parallel()
+
+	enc := Encoder{VideoType: H265, MaxPayloadSize: 128}
+	var dec Decoder
+	frame := append([]byte{0, 0, 1, 0x26, 1}, bytes.Repeat([]byte{0xab}, 300)...)
+	pkts, err := enc.EncodeVideo(0, 0, frame, true)
+	require.NoError(t, err)
+	require.Len(t, pkts, 3)
+	packs, err := dec.Decode(pkts[0])
+	require.NoError(t, err)
+	require.Empty(t, packs)
+	// Drop the middle fragment. The damaged frame must not be emitted.
+	packs, err = dec.Decode(pkts[2])
+	require.Error(t, err)
+	require.Empty(t, packs)
+
+	next := []byte{0, 0, 1, 0x26, 1, 2}
+	pkts, err = enc.EncodeVideo(90000, 90000, next, true)
+	require.NoError(t, err)
+	require.Len(t, pkts, 1)
+	packs, err = dec.Decode(pkts[0])
+	require.NoError(t, err)
+	require.Len(t, packs, 1)
+	require.Equal(t, Frame{PTS: 90000, Data: next}, packs[0].Video)
+}
+
+func TestEncoderChangeTracks(t *testing.T) {
+	e := Encoder{SSRC: 42, VideoType: H264, AudioType: PCMA}
+	var d Decoder
+	var seq uint16
+	for i := range 34 {
+		v, a := byte(H264), byte(PCMA)
+		if i%2 != 0 {
+			v, a = H265, PCMU
+		}
+		if i != 0 {
+			e.ChangeTracks(v, a)
+		}
+		pkts, err := e.EncodeVideo(int64(i)*3600, int64(i)*3600, []byte{0, 0, 1, 0x26, 1}, true)
+		require.NoError(t, err)
+		require.Len(t, pkts, 1)
+		pkt := pkts[0]
+		require.Equal(t, seq, pkt.SequenceNumber)
+		seq++
+		pos := bytes.Index(pkt.Payload, []byte{0, 0, 1, 0xbc})
+		require.GreaterOrEqual(t, pos, 0)
+		require.EqualValues(t, (i+1)&31, pkt.Payload[pos+6]&31)
+		packs, err := d.Decode(pkt)
+		require.NoError(t, err)
+		require.Len(t, packs, 1)
+		require.Equal(t, v, packs[0].VideoType)
+		require.Equal(t, a, packs[0].AudioType)
+	}
 }

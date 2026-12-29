@@ -16,6 +16,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/protocols/audiotranscode"
 	"github.com/bluenviron/mediamtx/internal/protocols/flv"
 	"github.com/bluenviron/mediamtx/internal/servers/httplive"
 	"github.com/bluenviron/mediamtx/internal/stream"
@@ -75,7 +76,8 @@ func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
 		m.extract = d.Extract
 		r.OnData(media, hevc, m.writeVideo)
 	}
-	if media := desc.FindFormat(&m.audio); media != nil {
+	m.audio = audiotranscode.FindAAC(desc, r, m.writeAudio)
+	if m.audio != nil {
 		if m.audio.Config == nil || m.audio.ClockRate() <= 0 {
 			return fmt.Errorf("invalid AAC configuration")
 		}
@@ -84,7 +86,6 @@ func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
 		if err != nil {
 			return err
 		}
-		r.OnData(media, m.audio, m.writeAudio)
 	}
 	if m.extract == nil && m.audio == nil {
 		return fmt.Errorf("HTTP-FLV requires H264, H265 or AAC")

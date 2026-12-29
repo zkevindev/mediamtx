@@ -80,7 +80,7 @@ func TestSessionAAC(t *testing.T) {
 
 func TestSessionInitialAudioMapChange(t *testing.T) {
 	p := &testParent{t: t, units: make(chan *unit.Unit, 2)}
-	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+	s := &session{receiver: &Receiver{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
 	require.NoError(t, s.write(gb28181.Pack{
 		VideoType: gb28181.H264, AudioType: gb28181.PCMA,
 		Video: gb28181.Frame{Data: []byte{0, 0, 1, 0x65, 1}},
@@ -95,6 +95,7 @@ func TestSessionInitialAudioMapChange(t *testing.T) {
 		VideoType: gb28181.H264, AudioType: gb28181.AAC,
 		Audio: []gb28181.Frame{{Data: adts}},
 	}))
+	require.False(t, s.receiver.WaitingKeyFrame())
 	require.Equal(t, unit.PayloadH264{{0x65, 1}}, p.next().Payload)
 	require.Equal(t, unit.PayloadMPEG4Audio{{2, 3}}, p.next().Payload)
 }
@@ -111,4 +112,68 @@ func TestSessionG711(t *testing.T) {
 		require.Equal(t, int64(8000), audio.PTS)
 		require.Equal(t, typ == gb28181.PCMU, s.audio.Formats[0].(*format.G711).MULaw)
 	}
+}
+
+func TestSessionAnnouncedAudioWithoutPES(t *testing.T) {
+	for _, typ := range []byte{gb28181.PCMA, gb28181.PCMU, gb28181.AAC} {
+		p := &testParent{t: t, units: make(chan *unit.Unit, 33)}
+		s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+		for i := range 33 {
+			require.NoError(t, s.write(gb28181.Pack{
+				VideoType: gb28181.H264, AudioType: typ,
+				Video: gb28181.Frame{PTS: int64(i * 3600), Data: []byte{0, 0, 1, 0x65, 1}},
+			}))
+		}
+		require.NotNil(t, s.video)
+		require.Nil(t, s.audio)
+		for i := range 33 {
+			require.Equal(t, int64(i*3600), p.next().PTS)
+		}
+	}
+}
+
+func TestSessionLateAudio(t *testing.T) {
+	p := &testParent{t: t, units: make(chan *unit.Unit, 64)}
+	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+	pack := gb28181.Pack{
+		VideoType: gb28181.H264, AudioType: gb28181.PCMA,
+		Video: gb28181.Frame{Data: []byte{0, 0, 1, 0x65, 1}},
+	}
+	for i := range 33 {
+		pack.Video.PTS = int64(i) * 3600
+		require.NoError(t, s.write(pack))
+	}
+	previous := s.stream
+	require.Nil(t, s.audio)
+	pack.Audio = []gb28181.Frame{{Data: []byte{0xd5}}}
+	require.NoError(t, s.write(pack))
+	require.NotSame(t, previous, s.stream)
+	require.NotNil(t, s.audio)
+	previous = s.stream
+	require.NoError(t, s.write(pack))
+	require.Same(t, previous, s.stream)
+}
+
+func TestSessionWaitingKeyFrame(t *testing.T) {
+	p := &testParent{t: t, units: make(chan *unit.Unit, 16)}
+	r := &Receiver{}
+	s := &session{setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }, receiver: r}
+	send := func(codec, nalu byte, waiting bool) {
+		t.Helper()
+		require.NoError(t, s.write(gb28181.Pack{
+			VideoType: codec, Video: gb28181.Frame{Data: []byte{0, 0, 1, nalu, 1, 2}},
+		}))
+		require.Equal(t, waiting, r.WaitingKeyFrame())
+	}
+	send(gb28181.H264, 0x41, true)
+	send(gb28181.H264, 0x65, false)
+	send(gb28181.H264, 0x41, false)
+	send(gb28181.H265, 0x02, true)
+	send(gb28181.H265, 0x40, true) // VPS alone is insufficient.
+	send(gb28181.H265, 0x26, false)
+	send(gb28181.H264, 0x65, false)
+	require.NoError(t, s.write(gb28181.Pack{
+		AudioType: gb28181.PCMA, Audio: []gb28181.Frame{{Data: []byte{1}}},
+	}))
+	require.False(t, r.WaitingKeyFrame())
 }

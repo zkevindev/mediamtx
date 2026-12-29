@@ -34,3 +34,22 @@ func TestListenerCounters(t *testing.T) {
 		Packets: 5, Bytes: 56, InvalidPackets: 1, UnknownSSRC: 1, FilteredPackets: 1, QueueDrops: 1, Routes: 1,
 	}, after.Listener)
 }
+
+func TestSharedListenerKeyFrameBurst(t *testing.T) {
+	p := &Pool{}
+	ssrc := uint32(1)
+	l, r, err := p.subscribe(t.Context(), &Source{}, &gb28181.URL{
+		Address: "127.0.0.1:0", SSRC: &ssrc, PayloadType: 96,
+	})
+	require.NoError(t, err)
+	defer p.unsubscribe(l, r)
+
+	// A 512 KiB key frame can arrive in a single burst before the reader runs.
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
+	buf := make([]byte, 12+gb28181.DefaultMaxPayloadSize)
+	buf[0], buf[1], buf[11] = 0x80, 96, 1
+	for offset := 0; offset < 512*1024; offset += gb28181.DefaultMaxPayloadSize {
+		require.True(t, l.dispatch(buf, addr, addr.IP, nil))
+	}
+	require.Zero(t, r.source.drops.Load())
+}

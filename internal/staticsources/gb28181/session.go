@@ -6,6 +6,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
@@ -17,16 +18,19 @@ import (
 type session struct {
 	setReady func(defs.PathSourceStaticSetReadyReq) defs.PathSourceStaticSetReadyRes
 	onError  func(error)
+	receiver *Receiver
 
 	stream               *stream.SubStream
 	video, audio         *description.Media
 	videoType, audioType byte
 
+	changing    bool
 	pending     []*unit.Unit
 	pendingSize int
 }
 
-func (s *session) start(aac *mpeg4audio.AudioSpecificConfig) error {
+func (s *session) start(audioType byte, aac *mpeg4audio.AudioSpecificConfig) error {
+	s.video, s.audio = nil, nil
 	desc := &description.Session{}
 	var vf, af format.Format
 	switch s.videoType {
@@ -39,7 +43,7 @@ func (s *session) start(aac *mpeg4audio.AudioSpecificConfig) error {
 		s.video = &description.Media{Type: description.MediaTypeVideo, Formats: []format.Format{vf}}
 		desc.Medias = append(desc.Medias, s.video)
 	}
-	switch s.audioType {
+	switch audioType {
 	case gb28181.PCMA:
 		af = &format.G711{PayloadTyp: 8, SampleRate: 8000, ChannelCount: 1}
 	case gb28181.PCMU:
@@ -60,10 +64,11 @@ func (s *session) start(aac *mpeg4audio.AudioSpecificConfig) error {
 		return res.Err
 	}
 	s.stream = res.SubStream
+	s.changing = false
 	for _, u := range s.pending {
 		s.stream.WriteUnit(s.video, vf, u)
 	}
-	s.pending = nil
+	s.pending, s.pendingSize = nil, 0
 	return nil
 }
 
@@ -104,11 +109,32 @@ func audioUnit(typ byte, f gb28181.Frame) (*unit.Unit, *mpeg4audio.AudioSpecific
 	return &unit.Unit{PTS: f.PTS * int64(cfg.SampleRate) / 90000, Payload: aus}, cfg, nil
 }
 
+func (s *session) updateKeyFrameState(video *unit.Unit) {
+	wasWaiting := s.receiver.WaitingKeyFrame()
+	waiting := wasWaiting
+	// A buffered keyframe survives changes to the initial audio map.
+	// A video codec change clears that buffer before we get here.
+	if (s.stream == nil || s.changing) && len(s.pending) == 0 {
+		waiting = s.videoType != 0
+	}
+	if waiting && video != nil {
+		switch au := video.Payload.(type) {
+		case unit.PayloadH264:
+			waiting = !h264.IsRandomAccess(au)
+		case unit.PayloadH265:
+			waiting = !h265.IsRandomAccess(au)
+		}
+	}
+	if waiting != wasWaiting {
+		s.receiver.waitingKeyFrame.Store(waiting)
+	}
+}
+
 func (s *session) write(pack gb28181.Pack) error {
 	if s.videoType != pack.VideoType || s.audioType != pack.AudioType {
-		if s.stream != nil {
-			return fmt.Errorf("GB28181 stream codecs changed")
-		}
+		// Keep the listener and RTP decoder alive across codec changes.
+		// Publish a fresh description only after observing the new tracks.
+		s.changing = true
 		if s.videoType != pack.VideoType {
 			s.pending, s.pendingSize = nil, 0
 		}
@@ -133,11 +159,9 @@ func (s *session) write(pack gb28181.Pack) error {
 			continue
 		}
 		if cfg != nil {
-			if s.audio != nil {
-				aac = s.audio.Formats[0].(*format.MPEG4Audio).Config
-			}
 			if aac != nil && *aac != *cfg {
-				return fmt.Errorf("AAC configuration changed")
+				// Do not write samples with different configurations into one track.
+				audio = audio[:0]
 			}
 			aac = cfg
 		}
@@ -147,7 +171,16 @@ func (s *session) write(pack gb28181.Pack) error {
 		return nil
 	}
 
-	if s.stream == nil {
+	if s.stream != nil && !s.changing && len(audio) != 0 {
+		// Late audio after the video-only fallback, or an AAC rate/layout change.
+		s.changing = s.audio == nil || (aac != nil && *s.audio.Formats[0].(*format.MPEG4Audio).Config != *aac)
+	}
+
+	if s.receiver != nil {
+		s.updateKeyFrameState(video)
+	}
+
+	if s.stream == nil || s.changing {
 		// Some cameras initially announce G.711 and switch to AAC on the first
 		// audio PES. Keep the keyframe until audio arrives or the buffer fills.
 		if s.audioType != 0 && len(audio) == 0 && len(s.pending) < 32 &&
@@ -156,7 +189,13 @@ func (s *session) write(pack gb28181.Pack) error {
 			s.pendingSize += len(pack.Video.Data)
 			return nil
 		}
-		if err := s.start(aac); err != nil {
+		// A camera can advertise G.711 in every PSM without sending audio PES.
+		// Keep the advertised type for map comparisons, but expose only observed tracks.
+		audioType := s.audioType
+		if len(audio) == 0 {
+			audioType = 0
+		}
+		if err := s.start(audioType, aac); err != nil {
 			return err
 		}
 	}

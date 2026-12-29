@@ -18,6 +18,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/protocols/audiotranscode"
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -228,7 +229,7 @@ func setupAudioTracks(
 			// the MPEG-TS variant supports a single MPEG-4 Audio track
 			if muxer.Variant == gohlslib.MuxerVariantMPEGTS {
 				switch forma.(type) {
-				case *format.MPEG4Audio, *format.MPEG4AudioLATM:
+				case *format.MPEG4Audio, *format.MPEG4AudioLATM, *format.G711:
 				default:
 					continue
 				}
@@ -308,19 +309,23 @@ func setupAudioTracks(
 						})
 				}
 
-			case *format.MPEG4Audio:
+			case *format.MPEG4Audio, *format.G711:
+				aac := audiotranscode.AACFormat(r, forma)
+				if aac == nil {
+					continue
+				}
 				track := &gohlslib.Track{
 					Codec: &codecs.MPEG4Audio{
-						Config: *forma.Config,
+						Config: *aac.Config,
 					},
-					ClockRate: forma.ClockRate(),
+					ClockRate: aac.ClockRate(),
 				}
 
 				addTrack(
 					media,
 					forma,
 					track,
-					func(u *unit.Unit) error {
+					audiotranscode.ToAAC(r, forma, func(u *unit.Unit) error {
 						if u.NilPayload() {
 							return nil
 						}
@@ -335,7 +340,7 @@ func setupAudioTracks(
 						}
 
 						return nil
-					})
+					}))
 
 			case *format.MPEG4AudioLATM:
 				if !forma.CPresent {

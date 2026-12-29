@@ -214,6 +214,40 @@ func ToStream(
 				return nil
 			})
 
+		case track.Codec == "pcm-s16":
+			if track.Samplerate <= 0 || track.Samplerate > math.MaxInt32 {
+				return nil, nil, fmt.Errorf("invalid PCM sample rate: %d", track.Samplerate)
+			}
+			channels, err := strconv.ParseUint(track.ChannelConfig, 10, 8)
+			if err != nil || channels == 0 {
+				return nil, nil, fmt.Errorf("invalid PCM channel count: %q", track.ChannelConfig)
+			}
+
+			forma := &format.LPCM{
+				PayloadTyp:   96,
+				BitDepth:     16,
+				SampleRate:   track.Samplerate,
+				ChannelCount: int(channels),
+			}
+			media := &description.Media{
+				Type:    description.MediaTypeAudio,
+				Formats: []format.Format{forma},
+			}
+			medias = append(medias, media)
+
+			trackFuncs[track.Name] = wrap(forma, func(payload []byte, pts int64) error {
+				if len(payload) == 0 || len(payload)%(2*forma.ChannelCount) != 0 {
+					return fmt.Errorf("invalid PCM payload size: %d", len(payload))
+				}
+				// MoQ uses little-endian samples, while RTP L16 uses big-endian.
+				samples := make(unit.PayloadLPCM, len(payload))
+				for i := 0; i < len(payload); i += 2 {
+					samples[i], samples[i+1] = payload[i+1], payload[i]
+				}
+				(*subStream).WriteUnit(media, forma, &unit.Unit{PTS: pts, Payload: samples})
+				return nil
+			})
+
 		case strings.HasPrefix(track.Codec, "mp4a"):
 			if track.Samplerate <= 0 || track.Samplerate > maxAACSampleRate {
 				return nil, nil, fmt.Errorf("invalid AAC sample rate: %d", track.Samplerate)

@@ -17,9 +17,11 @@ type OnDataFunc func(*unit.Unit) error
 
 // Reader is a stream reader.
 type Reader struct {
+	GB28181           bool
 	SkipOutboundBytes bool
 	Parent            logger.Writer
 
+	onClose                 []func()
 	onDatas                 map[*description.Media]map[format.Format]OnDataFunc
 	queueSize               int
 	buffer                  *ringbuffer.RingBuffer
@@ -28,6 +30,9 @@ type Reader struct {
 	// out
 	err chan error
 }
+
+// OnClose registers cleanup for resources acquired by reader callbacks.
+func (r *Reader) OnClose(cb func()) { r.onClose = append(r.onClose, cb) }
 
 // OnData registers a callback that is called when data from given format is available.
 func (r *Reader) OnData(origMedia *description.Media, origFormat format.Format, cb OnDataFunc) {
@@ -111,6 +116,11 @@ func (r *Reader) run() {
 }
 
 func (r *Reader) runInner() error {
+	defer func() {
+		for _, cb := range r.onClose {
+			cb()
+		}
+	}()
 	for {
 		cb, ok := r.buffer.Pull()
 		if !ok {
