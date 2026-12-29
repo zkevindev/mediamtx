@@ -23,12 +23,13 @@ func SetupAAC(r *stream.Reader, f format.Format) *format.MPEG4Audio {
 		return v
 	case *format.G711:
 		if r.GB28181 && v.SampleRate == 8000 && v.ChannelCount == 1 {
-			r.TranscodeAudio(v, func() stream.AudioTranscoder {
-				return &toAAC{muLaw: v.MULaw}
-			})
-			return &format.MPEG4Audio{Config: &mpeg4audio.AudioSpecificConfig{
+			aac := &format.MPEG4Audio{Config: &mpeg4audio.AudioSpecificConfig{
 				Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 8000, ChannelConfig: 1,
 			}}
+			r.TranscodeAudio(v, aac, func() stream.AudioTranscoder {
+				return &toAAC{muLaw: v.MULaw}
+			})
+			return aac
 		}
 	}
 	return nil
@@ -58,7 +59,7 @@ func SetupOpus(r *stream.Reader, aac *format.MPEG4Audio) bool {
 		return false
 	}
 
-	r.TranscodeAudio(aac, func() stream.AudioTranscoder {
+	r.TranscodeAudio(aac, &format.Opus{ChannelCount: int(cfg.ChannelConfig)}, func() stream.AudioTranscoder {
 		return &toOpus{config: *cfg}
 	})
 	return true

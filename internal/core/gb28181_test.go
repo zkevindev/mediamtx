@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/mediamtx/internal/conf"
@@ -119,6 +120,52 @@ func gbPack() []byte {
 		0x1b, 0xe0, 0, 0, 0x91, 0xc0, 0, 0, 0, 0, 0, 0,
 		0, 0, 1, 0xe0, 0, 9, 0x80, 0, 0, 0, 0, 1, 0x65, 1, 2,
 		0, 0, 1, 0xc0, 0, 6, 0x80, 0, 0, 1, 2, 3,
+	}
+}
+
+func TestGB28181TCPPacketCounters(t *testing.T) {
+	for _, multiplex := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multiplex=%t", multiplex), func(t *testing.T) {
+			p, ok := newInstance(t, gbTestConf+"paths: {}\n")
+			require.True(t, ok)
+			defer p.Close()
+
+			recv, err := p.pathManager.GB28181Open(t.Context(), defs.APIGB28181Open{
+				Stream: "cam", IP: "127.0.0.1", Transport: "tcp-passive", SSRC: "1", Multiplex: multiplex,
+			})
+			require.NoError(t, err)
+			conn, err := net.DialTimeout("tcp", recv.LocalAddr, time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+
+			// A null frame, wraparound, an old duplicate and a single missing packet (2).
+			data := []byte{0, 0}
+			seqs := []uint16{65535, 0, 65535, 1, 3}
+			for _, seq := range seqs {
+				pkt, marshalErr := (&rtp.Packet{
+					Version: 2, Marker: true, PayloadType: 96, SSRC: 1, SequenceNumber: seq, Payload: gbPack(),
+				}).Marshal()
+				require.NoError(t, marshalErr)
+				data = binary.BigEndian.AppendUint16(data, uint16(len(pkt)))
+				data = append(data, pkt...)
+			}
+			_, err = conn.Write(data)
+			require.NoError(t, err)
+
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				item, getErr := p.pathManager.APIPathsGet("cam")
+				require.NoError(c, getErr)
+				g := item.Source.GB28181
+				require.NotNil(c, g)
+				require.Equal(c, uint64(len(seqs)), g.InboundRTPPackets)
+				require.Equal(c, uint64(1), g.InboundRTPPacketsLost)
+				if multiplex {
+					require.NotNil(c, g.Listener)
+					require.Equal(c, uint64(len(seqs)), g.Listener.Packets)
+					require.Zero(c, g.Listener.InvalidPackets)
+				}
+			}, 2*time.Second, 10*time.Millisecond)
+		})
 	}
 }
 

@@ -120,6 +120,8 @@ type APIGB28181SendClose struct {
 
 // APIGB28181SendSession describes an active GB28181 PS/RTP sender session.
 type APIGB28181SendSession struct {
+	// Selected tracks for the unified statistics snapshot.
+	Codecs                  []string            `json:"-"`
 	ID                      string              `json:"id"`
 	Stream                  string              `json:"stream"`
 	Created                 time.Time           `json:"created"`

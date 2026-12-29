@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -11,7 +12,62 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 )
+
+func TestHTTPLiveTranscodedStats(t *testing.T) {
+	p, ok := newInstance(t, gbTestConf+`httpFLV: true
+httpFLVAddress: 127.0.0.1:18081
+httpFMP4: true
+httpFMP4Address: 127.0.0.1:18084
+paths: {}
+`)
+	require.True(t, ok)
+	defer p.Close()
+
+	recv, err := p.pathManager.GB28181Open(t.Context(), defs.APIGB28181Open{
+		Stream: "audio", IP: "127.0.0.1", SSRC: "1",
+	})
+	require.NoError(t, err)
+	conn, err := net.Dial("udp", recv.LocalAddr)
+	require.NoError(t, err)
+	defer conn.Close()
+	enc := gb28181.Encoder{AudioType: gb28181.PCMA, SSRC: 1, PayloadType: 96, MaxPayloadSize: 1400}
+	packets, err := enc.EncodeAudio(0, make([]byte, 160))
+	require.NoError(t, err)
+	for _, pkt := range packets {
+		b, pktErr := pkt.Marshal()
+		require.NoError(t, pktErr)
+		_, pktErr = conn.Write(b)
+		require.NoError(t, pktErr)
+	}
+	require.Eventually(t, func() bool {
+		path, getErr := p.pathManager.APIPathsGet("audio")
+		return getErr == nil && path.Online && len(path.Tracks2) == 1 && path.Tracks2[0].Codec == "G711"
+	}, 3*time.Second, 10*time.Millisecond)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	flv, err := client.Get("http://127.0.0.1:18081/audio.flv")
+	require.NoError(t, err)
+	defer flv.Body.Close()
+	var header [26]byte
+	_, err = io.ReadFull(flv.Body, header[:])
+	require.NoError(t, err)
+	require.Equal(t, byte(8), header[13])     // audio tag
+	require.Equal(t, byte(10), header[24]>>4) // AAC
+	mp4, err := client.Get("http://127.0.0.1:18084/audio.mp4")
+	require.NoError(t, err)
+	defer mp4.Body.Close()
+	require.Contains(t, mp4.Header.Get("Content-Type"), "mp4a.40.2")
+
+	require.Eventually(t, func() bool {
+		return len(p.stats.Snapshot().Connections) == 2
+	}, time.Second, 10*time.Millisecond)
+	for _, c := range p.stats.Snapshot().Connections {
+		require.Equal(t, []string{"MPEG-4 Audio"}, c.Codecs, c.Type)
+	}
+}
 
 func TestHTTPFMP4(t *testing.T) {
 	p, ok := newInstance(t, `

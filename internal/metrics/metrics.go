@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/conf"
@@ -263,8 +264,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	webrtcSessionFilter := ctx.Query("webrtc_session")
 	moqSessionFilter := ctx.Query("moq_session")
 
-	anyFilterActive := pathFilter != "" ||
-		forwardFilter != "" ||
+	hasItemFilter := forwardFilter != "" ||
 		hlsMuxerFilter != "" ||
 		hlsSessionFilter != "" ||
 		rtspConnFilter != "" ||
@@ -277,8 +277,19 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 		webrtcSessionFilter != "" ||
 		moqSessionFilter != ""
 
+	// A path spans multiple metric families. An item filter selects a specific family.
+	selected := func(group metricsType, itemFilter string) bool {
+		return (typ == "" || typ == group) && (!hasItemFilter || itemFilter != "")
+	}
+	matchesPath := func(path string) bool {
+		return pathFilter == "" || pathFilter == path
+	}
+	matchesSession := func(path string, id uuid.UUID, filter string) bool {
+		return matchesPath(path) && (filter == "" || filter == id.String())
+	}
+
 	var out strings.Builder
-	if (typ == "" || typ == metricsTypeProtocols) && (!anyFilterActive || pathFilter != "") {
+	if selected(metricsTypeProtocols, "") {
 		writeHTTPStats(&out, m.Stats.Snapshot(), pathFilter)
 		if typ == metricsTypeProtocols && pathManager != nil {
 			if data, err := pathManager.APIPathsList(); err == nil {
@@ -286,7 +297,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			}
 		}
 	}
-	if pathManager != nil && (typ == "" || typ == metricsTypePaths) && (!anyFilterActive || pathFilter != "") {
+	if pathManager != nil && selected(metricsTypePaths, "") {
 		data, err := pathManager.APIPathsList()
 		if err == nil && len(data.Items) != 0 {
 			if typ == "" {
@@ -294,7 +305,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			}
 			out.WriteString("# Paths\n")
 			for _, i := range data.Items {
-				if pathFilter == "" || pathFilter == i.Name {
+				if matchesPath(i.Name) {
 					var state string
 					if i.Ready {
 						state = "ready"
@@ -341,7 +352,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 			out.WriteString("# Paths (deprecated)\n")
 			for _, i := range data.Items {
-				if pathFilter == "" || pathFilter == i.Name {
+				if matchesPath(i.Name) {
 					var state string
 					if i.Ready {
 						state = "ready"
@@ -375,8 +386,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 		}
 	}
 
-	if pathManager != nil && (typ == "" || typ == metricsTypeForwardDests) &&
-		(!anyFilterActive || pathFilter != "" || forwardFilter != "") {
+	if pathManager != nil && selected(metricsTypeForwardDests, forwardFilter) {
 		data, err := pathManager.APIPathsList()
 		if err == nil {
 			type forwardWithPath struct {
@@ -386,7 +396,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 			var items []forwardWithPath
 			for _, pa := range data.Items {
-				if pathFilter != "" && pathFilter != pa.Name {
+				if !matchesPath(pa.Name) {
 					continue
 				}
 
@@ -439,14 +449,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(hlsServer) {
-		if (typ == "" || typ == metricsTypeHLSSessions) && (!anyFilterActive || hlsSessionFilter != "") {
+		if selected(metricsTypeHLSSessions, hlsSessionFilter) {
 			var data *defs.APIHLSSessionList
 			data, err := hlsServer.APISessionsList()
 			if err == nil && len(data.Items) != 0 {
 				out.WriteString("# HLS sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				for _, i := range data.Items {
-					if hlsSessionFilter == "" || hlsSessionFilter == i.ID.String() {
+					if matchesSession(i.Path, i.ID, hlsSessionFilter) {
 						labels := formatLabels(map[string]string{
 							"id":   i.ID.String(),
 							"path": i.Path,
@@ -463,7 +473,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 					}
 				}
 				out.WriteString("\n")
-			} else if hlsSessionFilter == "" {
+			} else if pathFilter == "" && hlsSessionFilter == "" {
 				out.WriteString("# HLS sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				metric(&out, "hls_sessions", "", 0)
@@ -472,13 +482,13 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			}
 		}
 
-		if (typ == "" || typ == metricsTypeHLSMuxers) && (!anyFilterActive || hlsMuxerFilter != "") {
+		if selected(metricsTypeHLSMuxers, hlsMuxerFilter) {
 			var data *defs.APIHLSMuxerList
 			data, err := hlsServer.APIMuxersList()
 			if err == nil && len(data.Items) != 0 {
 				out.WriteString("# HLS muxers\n")
 				for _, i := range data.Items {
-					if hlsMuxerFilter == "" || hlsMuxerFilter == i.Path {
+					if matchesPath(i.Path) && (hlsMuxerFilter == "" || hlsMuxerFilter == i.Path) {
 						labels := formatLabels(map[string]string{
 							"name": i.Path,
 						})
@@ -492,7 +502,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 				out.WriteString("# HLS muxers (deprecated)\n")
 				for _, i := range data.Items {
-					if hlsMuxerFilter == "" || hlsMuxerFilter == i.Path {
+					if matchesPath(i.Path) && (hlsMuxerFilter == "" || hlsMuxerFilter == i.Path) {
 						labels := formatLabels(map[string]string{
 							"name": i.Path,
 						})
@@ -501,7 +511,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 					}
 				}
 				out.WriteString("\n")
-			} else if hlsMuxerFilter == "" {
+			} else if pathFilter == "" && hlsMuxerFilter == "" {
 				out.WriteString("# HLS muxers\n")
 				metric(&out, "hls_muxers", "", 0)
 				metric(&out, "hls_muxers_outbound_bytes", "", 0)
@@ -516,7 +526,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(rtspServer) { //nolint:dupl
-		if (typ == "" || typ == metricsTypeRTSPConns) && (!anyFilterActive || rtspConnFilter != "") {
+		if pathFilter == "" && selected(metricsTypeRTSPConns, rtspConnFilter) {
 			var data *defs.APIRTSPConnsList
 			data, err := rtspServer.APIConnsList()
 			if err == nil && len(data.Items) != 0 {
@@ -560,14 +570,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			}
 		}
 
-		if (typ == "" || typ == metricsTypeRTSPSessions) && (!anyFilterActive || rtspSessionFilter != "") {
+		if selected(metricsTypeRTSPSessions, rtspSessionFilter) {
 			var data *defs.APIRTSPSessionList
 			data, err := rtspServer.APISessionsList()
 			if err == nil && len(data.Items) != 0 {
 				out.WriteString("# RTSP sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				for _, i := range data.Items {
-					if rtspSessionFilter == "" || rtspSessionFilter == i.ID.String() {
+					if matchesSession(i.Path, i.ID, rtspSessionFilter) {
 						labels := formatLabels(map[string]string{
 							"id":    i.ID.String(),
 							"state": string(i.State),
@@ -596,7 +606,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 				out.WriteString("# RTSP sessions (deprecated)\n")
 				for _, i := range data.Items {
-					if rtspSessionFilter == "" || rtspSessionFilter == i.ID.String() {
+					if matchesSession(i.Path, i.ID, rtspSessionFilter) {
 						labels := formatLabels(map[string]string{
 							"id":         i.ID.String(),
 							"state":      string(i.State),
@@ -617,7 +627,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 					}
 				}
 				out.WriteString("\n")
-			} else if rtspSessionFilter == "" {
+			} else if pathFilter == "" && rtspSessionFilter == "" {
 				out.WriteString("# RTSP sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				metric(&out, "rtsp_sessions", "", 0)
@@ -652,7 +662,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(rtspsServer) { //nolint:dupl
-		if (typ == "" || typ == metricsTypeRTSPSConns) && (!anyFilterActive || rtspsConnFilter != "") {
+		if pathFilter == "" && selected(metricsTypeRTSPSConns, rtspsConnFilter) {
 			var data *defs.APIRTSPConnsList
 			data, err := rtspsServer.APIConnsList()
 			if err == nil && len(data.Items) != 0 {
@@ -696,14 +706,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 			}
 		}
 
-		if (typ == "" || typ == metricsTypeRTSPSSessions) && (!anyFilterActive || rtspsSessionFilter != "") {
+		if selected(metricsTypeRTSPSSessions, rtspsSessionFilter) {
 			var data *defs.APIRTSPSessionList
 			data, err := rtspsServer.APISessionsList()
 			if err == nil && len(data.Items) != 0 {
 				out.WriteString("# RTSPS sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				for _, i := range data.Items {
-					if rtspsSessionFilter == "" || rtspsSessionFilter == i.ID.String() {
+					if matchesSession(i.Path, i.ID, rtspsSessionFilter) {
 						labels := formatLabels(map[string]string{
 							"id":    i.ID.String(),
 							"state": string(i.State),
@@ -732,7 +742,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 				out.WriteString("# RTSPS sessions (deprecated)\n")
 				for _, i := range data.Items {
-					if rtspsSessionFilter == "" || rtspsSessionFilter == i.ID.String() {
+					if matchesSession(i.Path, i.ID, rtspsSessionFilter) {
 						labels := formatLabels(map[string]string{
 							"id":         i.ID.String(),
 							"state":      string(i.State),
@@ -753,7 +763,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 					}
 				}
 				out.WriteString("\n")
-			} else if rtspsSessionFilter == "" {
+			} else if pathFilter == "" && rtspsSessionFilter == "" {
 				out.WriteString("# RTSPS sessions\n" + idLabelDeprecation)
 				out.WriteString("# The remoteAddr label is deprecated.\n")
 				metric(&out, "rtsps_sessions", "", 0)
@@ -788,15 +798,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(rtmpServer) && //nolint:dupl
-		(typ == "" || typ == metricsTypeRTMPConns) &&
-		(!anyFilterActive || rtmpConnFilter != "") {
+		selected(metricsTypeRTMPConns, rtmpConnFilter) {
 		var data *defs.APIRTMPConnList
 		data, err := rtmpServer.APIConnsList()
 		if err == nil && len(data.Items) != 0 {
 			out.WriteString("# RTMP connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			for _, i := range data.Items {
-				if rtmpConnFilter == "" || rtmpConnFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, rtmpConnFilter) {
 					labels := formatLabels(map[string]string{
 						"id":    i.ID.String(),
 						"state": string(i.State),
@@ -821,7 +830,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 			out.WriteString("# RTMP connections (deprecated)\n")
 			for _, i := range data.Items {
-				if rtmpConnFilter == "" || rtmpConnFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, rtmpConnFilter) {
 					labels := formatLabels(map[string]string{
 						"id":         i.ID.String(),
 						"state":      string(i.State),
@@ -834,7 +843,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 				}
 			}
 			out.WriteString("\n")
-		} else if rtmpConnFilter == "" {
+		} else if pathFilter == "" && rtmpConnFilter == "" {
 			out.WriteString("# RTMP connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			metric(&out, "rtmp_conns", "", 0)
@@ -851,15 +860,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(rtmpsServer) && //nolint:dupl
-		(typ == "" || typ == metricsTypeRTMPSConns) &&
-		(!anyFilterActive || rtmpsConnFilter != "") {
+		selected(metricsTypeRTMPSConns, rtmpsConnFilter) {
 		var data *defs.APIRTMPConnList
 		data, err := rtmpsServer.APIConnsList()
 		if err == nil && len(data.Items) != 0 {
 			out.WriteString("# RTMPS connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			for _, i := range data.Items {
-				if rtmpsConnFilter == "" || rtmpsConnFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, rtmpsConnFilter) {
 					labels := formatLabels(map[string]string{
 						"id":    i.ID.String(),
 						"state": string(i.State),
@@ -884,7 +892,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 			out.WriteString("# RTMPS connections (deprecated)\n")
 			for _, i := range data.Items {
-				if rtmpsConnFilter == "" || rtmpsConnFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, rtmpsConnFilter) {
 					labels := formatLabels(map[string]string{
 						"id":         i.ID.String(),
 						"state":      string(i.State),
@@ -897,7 +905,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 				}
 			}
 			out.WriteString("\n")
-		} else if rtmpsConnFilter == "" {
+		} else if pathFilter == "" && rtmpsConnFilter == "" {
 			out.WriteString("# RTMPS connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			metric(&out, "rtmps_conns", "", 0)
@@ -914,15 +922,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(srtServer) &&
-		(typ == "" || typ == metricsTypeSRTConns) &&
-		(!anyFilterActive || srtConnFilter != "") {
+		selected(metricsTypeSRTConns, srtConnFilter) {
 		var data *defs.APISRTConnList
 		data, err := srtServer.APIConnsList()
 		if err == nil && len(data.Items) != 0 {
 			out.WriteString("# SRT connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			for _, i := range data.Items {
-				if srtConnFilter == "" || srtConnFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, srtConnFilter) {
 					labels := formatLabels(map[string]string{
 						"id":    i.ID.String(),
 						"state": string(i.State),
@@ -990,7 +997,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 				}
 			}
 			out.WriteString("\n")
-		} else if srtConnFilter == "" {
+		} else if pathFilter == "" && srtConnFilter == "" {
 			out.WriteString("# SRT connections\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			metric(&out, "srt_conns", "", 0)
@@ -1053,15 +1060,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(webRTCServer) &&
-		(typ == "" || typ == metricsTypeWebRTCSessions) &&
-		(!anyFilterActive || webrtcSessionFilter != "") {
+		selected(metricsTypeWebRTCSessions, webrtcSessionFilter) {
 		var data *defs.APIWebRTCSessionList
 		data, err := webRTCServer.APISessionsList()
 		if err == nil && len(data.Items) != 0 {
 			out.WriteString("# WebRTC sessions\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			for _, i := range data.Items {
-				if webrtcSessionFilter == "" || webrtcSessionFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, webrtcSessionFilter) {
 					labels := formatLabels(map[string]string{
 						"id":    i.ID.String(),
 						"state": string(i.State),
@@ -1090,7 +1096,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 
 			out.WriteString("# WebRTC sessions (deprecated)\n")
 			for _, i := range data.Items {
-				if webrtcSessionFilter == "" || webrtcSessionFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, webrtcSessionFilter) {
 					labels := formatLabels(map[string]string{
 						"id":         i.ID.String(),
 						"state":      string(i.State),
@@ -1109,7 +1115,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 				}
 			}
 			out.WriteString("\n")
-		} else if webrtcSessionFilter == "" {
+		} else if pathFilter == "" && webrtcSessionFilter == "" {
 			out.WriteString("# WebRTC sessions\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			metric(&out, "webrtc_sessions", "", 0)
@@ -1138,15 +1144,14 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 	}
 
 	if !interfaceIsEmpty(moqServer) &&
-		(typ == "" || typ == metricsTypeMoQSessions) &&
-		(!anyFilterActive || moqSessionFilter != "") {
+		selected(metricsTypeMoQSessions, moqSessionFilter) {
 		var data *defs.APIMoQSessionList
 		data, err := moqServer.APISessionsList()
 		if err == nil && len(data.Items) != 0 {
 			out.WriteString("# MoQ sessions\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			for _, i := range data.Items {
-				if moqSessionFilter == "" || moqSessionFilter == i.ID.String() {
+				if matchesSession(i.Path, i.ID, moqSessionFilter) {
 					labels := formatLabels(map[string]string{
 						"id":    i.ID.String(),
 						"state": string(i.State),
@@ -1162,7 +1167,7 @@ func (m *Metrics) onMetrics(ctx *gin.Context) {
 				}
 			}
 			out.WriteString("\n")
-		} else if moqSessionFilter == "" {
+		} else if pathFilter == "" && moqSessionFilter == "" {
 			out.WriteString("# MoQ sessions\n" + idLabelDeprecation)
 			out.WriteString("# The remoteAddr label is deprecated.\n")
 			metric(&out, "moq_sessions", "", 0)

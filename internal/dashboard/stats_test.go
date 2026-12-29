@@ -31,11 +31,28 @@ func TestMeasure(t *testing.T) {
 }
 
 type testPathManager struct {
-	err error
+	items []defs.APIPath
+	err   error
 }
 
 func (m *testPathManager) APIPathsList() (*defs.APIPathList, error) {
-	return &defs.APIPathList{}, m.err
+	return &defs.APIPathList{Items: m.items}, m.err
+}
+
+func TestSamplerExcludesCascadeReaders(t *testing.T) {
+	pm := &testPathManager{items: []defs.APIPath{{
+		Name: "cam", ReaderCount: 2,
+		Readers: []defs.APIPathReader{
+			{Type: defs.APIPathReaderTypeGB28181Sender},
+			{Type: defs.APIPathReaderTypeHTTPFLVConn},
+		},
+	}}}
+	s := &Server{PathManager: pm}
+	data, err := s.stats.snapshot(t.Context(), s)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), data.History[0].Readers)
+	require.Equal(t, uint64(1), data.Paths[0].ReaderCount)
+	require.Equal(t, []defs.APIPathReader{{Type: defs.APIPathReaderTypeHTTPFLVConn}}, data.Paths[0].Readers)
 }
 
 func TestSampler(t *testing.T) {

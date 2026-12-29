@@ -26,7 +26,13 @@ To cascade an existing live path to an upstream GB/T 28181 platform as PS/RTP, c
 
 ## Live statistics
 
-`GET /v3/stats` returns active media `connections`, HTTP playback `outputs` and configuration `operations`. Connection states are `publish`, `read` and `forward`. Each connection reports its type, path, creation time, traffic and available peer, codec and framing details. HTTP-FLV and HTTP-fMP4 report the selected tracks. Other protocols list path codecs. The response excludes URL queries and credentials.
+`GET /v3/stats` returns active media `connections`, HTTP playback `outputs` and configuration `operations`. Each connection reports its type, path, creation time, traffic and available peer, codec and framing details. The response excludes URL queries and credentials.
+
+- `publish` covers incoming publishers and online static sources. Static sources use the path name as their ID and the start of the current online period as `created`. They report transport counters when available. HLS, RTP, MPEG-TS and Raspberry Pi camera sources use the path's inbound media bytes. Static sources have `kickable: false`.
+- `read` covers playback sessions. HTTP-FLV and HTTP-fMP4 report the selected output codecs, including AAC (`MPEG-4 Audio`) after G.711 conversion.
+- `forward` covers active forwarding destinations and streaming GB28181 senders. GB28181 senders report their selected tracks. SRT, WebRTC and GB28181 forwards report reader queue drops in `outboundFramesDiscarded`.
+
+Connections without a separate output track selection in the statistics report the path codecs.
 
 ```sh
 curl http://127.0.0.1:9997/v3/stats

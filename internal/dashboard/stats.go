@@ -63,6 +63,16 @@ func (m *sampler) snapshot(ctx context.Context, s *Server) (*snapshot, error) {
 		Heap: samples[0].Value.Uint64(), Goroutines: runtime.NumGoroutine(),
 		Paths: list.Items, Stats: s.Protocols.Snapshot(list.Items),
 	}
+	// A cascade is a path reader internally, but appears as a forward on the dashboard.
+	for i := range data.Paths {
+		p := &data.Paths[i]
+		if len(p.Readers) != 0 {
+			p.Readers = slices.DeleteFunc(p.Readers, func(r defs.APIPathReader) bool {
+				return r.Type == defs.APIPathReaderTypeGB28181Sender
+			})
+			p.ReaderCount = uint64(len(p.Readers))
+		}
+	}
 	if s.GB28181 != nil {
 		data.GB28181, err = s.GB28181.GB28181List(ctx, "")
 		// A receiver can disconnect before its next expiry tick. Keep the

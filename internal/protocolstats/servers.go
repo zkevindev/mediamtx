@@ -67,6 +67,51 @@ func (s Servers) Kick(kind, id string) bool {
 	return false
 }
 
+// Static inputs have no server-side publishing session. Use the path's media
+// bytes when the source doesn't expose separate transport counters.
+func (s Servers) staticSource(p *defs.APIPath) *Connection {
+	if !p.Online || p.OnlineTime == nil || p.Source == nil {
+		return nil
+	}
+
+	c := Connection{
+		ID: p.Name, Type: string(p.Source.Type), Path: p.Name, State: "publish",
+		Created: *p.OnlineTime, InboundBytes: p.InboundBytes,
+	}
+	switch p.Source.Type {
+	case defs.APIPathSourceTypeGB28181Source:
+		if g := p.Source.GB28181; g != nil {
+			c.RemoteAddr, c.InboundBytes, c.GB28181 = g.RemoteAddr, g.InboundBytes, g
+		}
+	case defs.APIPathSourceTypeHLSSource, defs.APIPathSourceTypeRTPSource,
+		defs.APIPathSourceTypeMPEGTSSource, defs.APIPathSourceTypeRPICameraSource:
+	case defs.APIPathSourceTypeRTSPSource, defs.APIPathSourceTypeRTMPSource,
+		defs.APIPathSourceTypeSRTSource, defs.APIPathSourceTypeWebRTCSource, defs.APIPathSourceTypeMoQSource:
+		if s.Paths == nil {
+			return &c
+		}
+		src, err := s.Paths.APIStaticSourcesGet(p.Name)
+		if err != nil || src == nil || src.Type != p.Source.Type {
+			return &c
+		}
+		switch v := src.TypeSpecific.(type) {
+		case *defs.APIStaticSourceTypeSpecificRTSP:
+			c.RemoteAddr, c.InboundBytes, c.OutboundBytes = v.RemoteAddr, v.InboundBytes, v.OutboundBytes
+		case *defs.APIStaticSourceTypeSpecificRTMP:
+			c.RemoteAddr, c.InboundBytes, c.OutboundBytes = v.RemoteAddr, v.InboundBytes, v.OutboundBytes
+		case *defs.APIStaticSourceTypeSpecificSRT:
+			c.RemoteAddr, c.InboundBytes, c.OutboundBytes = v.RemoteAddr, v.BytesReceived, v.BytesSent
+		case *defs.APIStaticSourceTypeSpecificWebRTC:
+			c.RemoteAddr, c.InboundBytes, c.OutboundBytes = v.RemoteAddr, v.InboundBytes, v.OutboundBytes
+		case *defs.APIStaticSourceTypeSpecificMoQ:
+			c.RemoteAddr, c.InboundBytes = v.RemoteAddr, v.InboundBytes
+		}
+	default:
+		return nil
+	}
+	return &c
+}
+
 // Snapshot joins protocol-level byte counters with the path's media description.
 func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 	out := s.Registry.Snapshot()
@@ -192,12 +237,8 @@ func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 		for _, track := range p.Tracks2 {
 			codecs[p.Name] = append(codecs[p.Name], string(track.Codec))
 		}
-		if p.Online && p.Source != nil && p.Source.GB28181 != nil && p.OnlineTime != nil {
-			g := p.Source.GB28181
-			out.Connections = append(out.Connections, Connection{
-				ID: p.Name, Type: string(p.Source.Type), Path: p.Name, State: "publish",
-				Created: *p.OnlineTime, RemoteAddr: g.RemoteAddr, InboundBytes: g.InboundBytes, GB28181: g,
-			})
+		if c := s.staticSource(p); c != nil {
+			out.Connections = append(out.Connections, *c)
 		}
 		if p.ForwardDestCount != 0 && s.Paths != nil {
 			if list, err := s.Paths.APIForwardDestsList(p.Name); err == nil {
@@ -216,8 +257,10 @@ func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 						c.RemoteAddr = v.RemoteAddr
 					case *defs.APIForwardDestTypeSpecificSRT:
 						c.RemoteAddr = v.RemoteAddr
+						c.OutboundFramesDiscarded = v.OutboundFramesDiscarded
 					case *defs.APIForwardDestTypeSpecificWebRTC:
 						c.RemoteAddr = v.RemoteAddr
+						c.OutboundFramesDiscarded = v.OutboundFramesDiscarded
 					case *defs.APIForwardDestTypeSpecificRTMP:
 						c.HEVCMode = v.HEVCMode
 						c.RemoteAddr = v.RemoteAddr
@@ -230,6 +273,9 @@ func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 	if s.GB28181 != nil {
 		if list, err := s.GB28181.GB28181SendList(context.Background(), ""); err == nil {
 			for _, item := range list {
+				if item.State != defs.APIGB28181SendStateStreaming {
+					continue
+				}
 				out.Connections = append(out.Connections, Connection{
 					ID:                      item.ID,
 					Type:                    string(defs.APIPathReaderTypeGB28181Sender),
@@ -237,6 +283,7 @@ func (s Servers) Snapshot(paths []defs.APIPath) Snapshot {
 					State:                   "forward",
 					Created:                 item.Created,
 					RemoteAddr:              item.RemoteAddr,
+					Codecs:                  item.Codecs,
 					OutboundBytes:           item.OutboundBytes,
 					OutboundFramesDiscarded: item.OutboundFramesDiscarded,
 					Kickable:                true,

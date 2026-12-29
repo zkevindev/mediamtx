@@ -24,6 +24,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/protocolstats"
+	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/test"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -170,6 +171,11 @@ func TestGB28181SendCascadeModes(t *testing.T) {
 				require.Equal(t, defs.APIGB28181SendStateWaiting, sendSess.State)
 				require.Positive(t, sendSess.LocalPort)
 
+				var waiting protocolstats.Snapshot
+				httpRequest(t, client, http.MethodGet, apiBase+"stats", nil, &waiting)
+				require.Len(t, waiting.Connections, 1)
+				require.Equal(t, "gb28181Source", waiting.Connections[0].Type)
+
 				// Upstream connects actively to the passive sender's bound port.
 				var upRes struct{ Data defs.APIGB28181Session }
 				httpRequest(t, client, http.MethodPost, apiBase+"gb28181/open", defs.APIGB28181Open{
@@ -225,6 +231,43 @@ func TestGB28181SendCascadeModes(t *testing.T) {
 			}, 2*time.Second, 25*time.Millisecond)
 		})
 	}
+}
+
+func TestGB28181SendDiscardedAcrossStreamChange(t *testing.T) {
+	makeStream := func() *stream.Stream {
+		st := &stream.Stream{
+			OrigDesc:       &description.Session{Medias: []*description.Media{test.UniqueMediaH264()}},
+			WriteQueueSize: 2, UDPMaxPayloadSize: 1462, Parent: test.NilLogger,
+		}
+		require.NoError(t, st.Initialize())
+		t.Cleanup(st.Close)
+		return st
+	}
+	st := makeStream()
+	sub := &stream.SubStream{Stream: st}
+	require.NoError(t, sub.Initialize())
+
+	// Block the first reader until its queue overflows, then replace it as on a PSM change.
+	r := &stream.Reader{Parent: test.NilLogger}
+	block := make(chan struct{})
+	m := st.OrigDesc.Medias[0]
+	r.OnData(m, m.Formats[0], func(*unit.Unit) error {
+		<-block
+		return nil
+	})
+	st.AddReader(r)
+	sender := &gbSender{reader: r, stream: st}
+	for i := range 16 {
+		sub.WriteUnit(m, m.Formats[0], &unit.Unit{PTS: int64(i) * 3600, Payload: unit.PayloadH264{{5, 2}}})
+	}
+	close(block)
+	before := sender.snapshot()
+	next := makeStream()
+	sender.replaceStream(next)
+	defer next.RemoveReader(sender.reader)
+	require.Positive(t, before.OutboundFramesDiscarded)
+	require.Equal(t, before.OutboundFramesDiscarded, sender.snapshot().OutboundFramesDiscarded)
+	require.Equal(t, []string{"H264"}, sender.snapshot().Codecs)
 }
 
 func TestGB28181SendConcurrentFiltersAndValidation(t *testing.T) {
@@ -323,6 +366,16 @@ func TestGB28181SendConcurrentFiltersAndValidation(t *testing.T) {
 			len(v.Tracks2) == 1 && string(v.Tracks2[0].Codec) == "H264" &&
 			len(a.Tracks2) == 1 && string(a.Tracks2[0].Codec) == "G711"
 	}, 4*time.Second, 25*time.Millisecond)
+
+	var stats protocolstats.Snapshot
+	httpRequest(t, client, http.MethodGet, "http://127.0.0.1:19975/v3/stats", nil, &stats)
+	sent := make(map[string][]string)
+	for _, c := range stats.Connections {
+		if c.State == "forward" {
+			sent[c.ID] = c.Codecs
+		}
+	}
+	require.Equal(t, map[string][]string{sVideo.ID: {"H264"}, sAudio.ID: {"G711"}}, sent)
 
 	// Paginated list check.
 	var page1 defs.APIGB28181SendSessionList
@@ -683,6 +736,20 @@ paths:
 		item, getErr := pm.APIPathsGet("gb/up-od")
 		return getErr == nil && item.Online && len(item.Tracks2) >= 1
 	}, 4*time.Second, 25*time.Millisecond)
+
+	od, err = pm.APIPathsGet("ondemand")
+	require.NoError(t, err)
+	stats := p.protocolServers().Snapshot([]defs.APIPath{*od})
+	for _, c := range stats.Connections {
+		if c.Type == "rtspSource" && c.Path == "ondemand" {
+			require.Equal(t, "publish", c.State)
+			require.Equal(t, "127.0.0.1:18579", c.RemoteAddr)
+			require.Positive(t, c.InboundBytes)
+			require.False(t, c.Kickable)
+			return
+		}
+	}
+	t.Fatal("missing on-demand RTSP source")
 }
 
 func newGBSendSource(t *testing.T, medias ...*description.Media) (*pathManager, *defs.PathAddPublisherRes) {
@@ -731,6 +798,7 @@ func TestGB28181SendConcurrentFixedPort(t *testing.T) {
 	for i, openErr := range errs {
 		require.NoError(t, openErr)
 		require.Equal(t, port, sessions[i].LocalPort)
+		require.Equal(t, []string{"H264"}, sessions[i].Codecs)
 	}
 
 	// A mapped IPv4 address must not bypass duplicate route detection.

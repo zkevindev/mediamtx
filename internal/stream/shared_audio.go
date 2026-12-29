@@ -13,14 +13,19 @@ type AudioTranscoder interface {
 	Close()
 }
 
+type audioConversion struct {
+	output format.Format
+	create func() AudioTranscoder
+}
+
 // TranscodeAudio requests the GB28181 fallback for this input format. The
 // reader still registers the source format with OnData for tracking purposes.
 // Each supported input has a single fixed output (G.711 to AAC, AAC to Opus).
-func (r *Reader) TranscodeAudio(f format.Format, create func() AudioTranscoder) {
+func (r *Reader) TranscodeAudio(input, output format.Format, create func() AudioTranscoder) {
 	if r.audioTranscoders == nil {
-		r.audioTranscoders = make(map[format.Format]func() AudioTranscoder)
+		r.audioTranscoders = make(map[format.Format]audioConversion)
 	}
-	r.audioTranscoders[f] = create
+	r.audioTranscoders[input] = audioConversion{output: output, create: create}
 }
 
 type audioBatch struct {
@@ -40,7 +45,7 @@ type sharedAudio struct {
 }
 
 func (sf *streamFormat) addReader(r *Reader, onData OnDataFunc) {
-	create := r.audioTranscoders[sf.origFormat]
+	create := r.audioTranscoders[sf.origFormat].create
 	if create == nil {
 		sf.onDatas[r] = onData
 		return

@@ -103,6 +103,7 @@ func TestSharedAudioFallback(t *testing.T) {
 			case f == aac:
 				require.True(t, SetupOpus(r, aac))
 				r.OnData(media, f, cb)
+				require.Equal(t, []format.Format{&format.Opus{ChannelCount: 1}}, r.OutputFormats())
 			case i == 0:
 				require.NotNil(t, FindAAC(s.OrigDesc, r, cb))
 			default:

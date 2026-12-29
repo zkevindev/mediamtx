@@ -41,6 +41,7 @@ import {
 } from "@lucide/vue";
 import {
   address,
+  codecName,
   codecs,
   bitrate,
   loss,
@@ -179,7 +180,11 @@ const clients = computed(() =>
   (dashboard.value?.stats.connections || []).map((c) => ({
     ...c,
     name: c.path,
-    action: { read: "拉流", publish: "推流", forward: "转推" }[c.state],
+    action: { read: "拉流", publish: "输入", forward: "转推" }[c.state],
+    entryLabel:
+      c.type.endsWith("Source") && c.type !== "gb28181Source"
+        ? "静态源"
+        : entryName(c.entry),
   })),
 );
 const sourcePeers = computed(
@@ -230,11 +235,16 @@ const connections = computed(() =>
           protocol(c.type),
           c.remoteAddr,
           c.gb28181?.ssrc,
-          entryName(c.entry),
+          c.entryLabel,
         ].join(" "),
       ),
   ),
 );
+const connectionCounts = computed(() => {
+  const counts = { publish: 0, read: 0, forward: 0 };
+  for (const c of connections.value) counts[c.state]++;
+  return counts;
+});
 function state(stream: Stream) {
   return stream.online ? "在线" : stream.available ? "待机" : "离线";
 }
@@ -523,7 +533,7 @@ async function copy(value: string) {
           <div v-else class="segments">
             <button
               v-for="option in page.id === 'connections'
-                ? ['全部', '推流', '拉流', '转推']
+                ? ['全部', '输入', '拉流', '转推']
                 : ['全部', '在线', '待机', '离线']"
               :key="option"
               :aria-pressed="filter === option"
@@ -697,9 +707,10 @@ async function copy(value: string) {
             <h2>
               当前连接<span>{{ total }}</span>
             </h2>
-            <small
-              >推流 {{ publishers.length }} · 拉流 {{ last.readers }}</small
-            >
+            <small>
+              输入 {{ connectionCounts.publish }} · 拉流
+              {{ connectionCounts.read }} · 转推 {{ connectionCounts.forward }}
+            </small>
           </header>
           <div class="scroll" v-if="connections.length">
             <table>
@@ -718,7 +729,7 @@ async function copy(value: string) {
               <tbody>
                 <tr
                   v-for="c in connections.slice(offset, offset + size)"
-                  :key="c.id"
+                  :key="c.type + '/' + c.id"
                 >
                   <td>
                     <div class="name">
@@ -728,14 +739,15 @@ async function copy(value: string) {
                   <td>
                     <span
                       class="state"
-                      :class="c.action === '推流' ? 'incoming' : 'outgoing'"
+                      :class="c.state === 'publish' ? 'incoming' : 'outgoing'"
                       >{{ c.action }}</span
                     >
                   </td>
                   <td>
-                    {{ protocol(c.type) }} {{ entryName(c.entry)
+                    {{ protocol(c.type) }} {{ c.entryLabel
                     }}<small class="detail"
-                      >{{ c.codecs?.join(" · ") }} {{ c.hevcMode }}</small
+                      >{{ c.codecs?.map(codecName).join(" · ") }}
+                      {{ c.hevcMode }}</small
                     >
                   </td>
                   <td>
@@ -770,7 +782,7 @@ async function copy(value: string) {
                   </td>
                   <td v-else>
                     {{
-                      c.state === "read" &&
+                      c.state !== "publish" &&
                       [
                         "httpFlvConn",
                         "httpFmp4Conn",
@@ -778,13 +790,18 @@ async function copy(value: string) {
                         "rtmpsConn",
                         "srtConn",
                         "webRTCSession",
+                        "srt",
+                        "webRTC",
+                        "gb28181Sender",
                       ].includes(c.type)
                         ? "丢帧 " + c.outboundFramesDiscarded
                         : "—"
                     }}
                   </td>
                   <td>
-                    <code :title="c.id">{{ c.id.slice(0, 8) }}…</code>
+                    <code :title="c.id">{{
+                      c.id.length > 8 ? c.id.slice(0, 8) + "…" : c.id
+                    }}</code>
                   </td>
                   <td>
                     <div class="ops">

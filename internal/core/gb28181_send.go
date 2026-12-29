@@ -26,6 +26,7 @@ import (
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
+	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
 	"github.com/bluenviron/mediamtx/internal/restrictnetwork"
@@ -115,6 +116,8 @@ type sharedUDPSender struct {
 }
 
 type gbSenderTrackSelection struct {
+	codecs []string
+
 	videoMedia *description.Media
 	videoH264  *format.H264
 	videoH265  *format.H265
@@ -136,10 +139,12 @@ func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) 
 			sel.videoMedia = media
 			sel.videoH264 = avc
 			sel.videoType = gb28181.H264
+			sel.codecs = append(sel.codecs, string(formatlabel.H264))
 		} else if media = desc.FindFormat(&hevc); media != nil {
 			sel.videoMedia = media
 			sel.videoH265 = hevc
 			sel.videoType = gb28181.H265
+			sel.codecs = append(sel.codecs, string(formatlabel.H265))
 		}
 	}
 
@@ -151,6 +156,7 @@ func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) 
 				if ok && g711.ChannelCount == 1 && g711.SampleRate == 8000 {
 					sel.audioMedia = media
 					sel.audioG711 = g711
+					sel.codecs = append(sel.codecs, string(formatlabel.G711))
 					if g711.MULaw {
 						sel.audioType = gb28181.PCMU
 					} else {
@@ -169,6 +175,7 @@ func selectGBSenderTracks(desc *description.Session, onlyVideo, onlyAudio bool) 
 				sel.audioMedia = media
 				sel.audioAAC = aac
 				sel.audioType = gb28181.AAC
+				sel.codecs = append(sel.codecs, string(formatlabel.MPEG4Audio))
 			}
 		}
 	}
@@ -271,6 +278,7 @@ type gbSender struct {
 
 	path    defs.Path
 	stream  *stream.Stream
+	tracks  *gbSenderTrackSelection
 	encoder gb28181.Encoder
 
 	udpConn     *net.UDPConn
@@ -288,6 +296,7 @@ type gbSender struct {
 	remoteAddr string
 	lastError  string
 	reader     *stream.Reader
+	discarded  uint64
 
 	outboundBytes   atomic.Uint64
 	outboundPackets atomic.Uint64
@@ -318,15 +327,18 @@ func (s *gbSender) snapshot() defs.APIGB28181SendSession {
 	localPort := s.localPort
 	remoteAddr := s.remoteAddr
 	lastError := s.lastError
-	r := s.reader
+	discarded := s.discarded
+	var codecs []string
+	if s.tracks != nil {
+		codecs = s.tracks.codecs
+	}
+	if s.reader != nil {
+		discarded += s.reader.OutboundFramesDiscarded()
+	}
 	s.mu.RUnlock()
 
-	var discarded uint64
-	if r != nil {
-		discarded = r.OutboundFramesDiscarded()
-	}
-
 	return defs.APIGB28181SendSession{
+		Codecs:                  codecs,
 		ID:                      s.id,
 		Stream:                  s.req.Stream,
 		Created:                 s.created,
@@ -456,6 +468,13 @@ func (s *gbSender) acceptPassive() error {
 	return nil
 }
 
+// Keep queue drops for the lifetime of the sender, including across track changes.
+func (s *gbSender) removeReaderLocked() {
+	s.stream.RemoveReader(s.reader)
+	s.discarded += s.reader.OutboundFramesDiscarded()
+	s.reader = nil
+}
+
 // replaceStream runs on the path goroutine, including while a passive sender
 // is waiting for its peer. Detach before reusing the encoder so RTP sequence
 // numbers remain continuous and the first new keyframe cannot be missed.
@@ -468,21 +487,17 @@ func (s *gbSender) replaceStream(st *stream.Stream) {
 		return
 	}
 	if s.reader != nil {
-		s.stream.RemoveReader(s.reader)
+		s.removeReaderLocked()
 		s.encoder.ChangeTracks(sel.videoType, sel.audioType)
 		s.reader = s.newReader(sel)
 		st.AddReader(s.reader)
 	}
-	s.stream = st
+	s.stream, s.tracks = st, sel
 }
 
 func (s *gbSender) streamLoop() error {
 	s.mu.Lock()
-	sel, err := selectGBSenderTracks(s.stream.OrigDesc, s.req.OnlyVideo, s.req.OnlyAudio)
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
+	sel := s.tracks
 	s.encoder = gb28181.Encoder{
 		SSRC: s.ssrc, PayloadType: s.req.PayloadType, MaxPayloadSize: s.maxPayload,
 		VideoType: sel.videoType, AudioType: sel.audioType,
@@ -495,6 +510,7 @@ func (s *gbSender) streamLoop() error {
 	s.Log(logger.Info, "streaming path '%s' via %s (%s -> %s, ssrc=%s)",
 		s.req.Stream, s.req.Transport, s.localAddr, s.remoteAddr, s.req.SSRC)
 	for {
+		var err error
 		select {
 		case <-s.ctx.Done():
 			err = context.Canceled
@@ -502,8 +518,7 @@ func (s *gbSender) streamLoop() error {
 		}
 		s.mu.Lock()
 		if r == s.reader {
-			s.stream.RemoveReader(r)
-			s.reader = nil
+			s.removeReaderLocked()
 			s.mu.Unlock()
 			return err
 		}
@@ -938,7 +953,7 @@ func (pm *pathManager) GB28181SendOpen(
 		return nil, err
 	}
 
-	_, err = selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
+	sel, err := selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
 	if err != nil {
 		cancel()
 		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
@@ -948,7 +963,7 @@ func (pm *pathManager) GB28181SendOpen(
 	s.path = res.Path
 	s.mu.Lock()
 	if s.stream == nil {
-		s.stream = res.Stream
+		s.stream, s.tracks = res.Stream, sel
 	}
 	s.mu.Unlock()
 

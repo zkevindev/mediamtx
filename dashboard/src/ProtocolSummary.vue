@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import {
   bitrate,
+  codecName,
   entryName,
   protocol,
   traffic,
@@ -53,10 +54,9 @@ const peak = computed(() => Math.max(1, ...groups.value.map((g) => g.rate)));
 const formats = computed(() => {
   const map = new Map<string, number>();
   const add = (k: string) => map.set(k, (map.get(k) || 0) + 1);
-  for (const p of props.data.paths || [])
-    if (p.online)
-      for (const t of p.tracks2)
-        add(t.codec === "MPEG-4 Audio" ? "AAC" : t.codec);
+  for (const p of props.data.paths || []) {
+    if (p.online) for (const t of p.tracks2) add(codecName(t.codec));
+  }
   for (const c of props.data.stats.connections)
     if (c.hevcMode)
       add(c.hevcMode === "legacy" ? "HEVC · CodecID 12" : "HEVC · Enhanced");
@@ -83,7 +83,7 @@ const ports = computed(() => {
         <thead>
           <tr>
             <th>协议</th>
-            <th>推流</th>
+            <th>输入</th>
             <th>拉流</th>
             <th>转推</th>
             <th>实时带宽</th>
