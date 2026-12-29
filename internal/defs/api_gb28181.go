@@ -38,6 +38,8 @@ type APIGB28181Open struct {
 	RemoteAddr string `json:"remoteAddr"`
 	// Share a listener by SSRC. Only for UDP and passive TCP.
 	Multiplex bool `json:"multiplex"`
+	// Enable recording for this receiver. False inherits the path default.
+	Record bool `json:"record"`
 	// Seconds without matching RTP or a keepalive before removal. Zero disables idle expiry.
 	Timeout uint32 `json:"timeout"`
 }
@@ -68,6 +70,10 @@ type APIGB28181Session struct {
 	Transport  string    `json:"transport"`
 	Multiplex  bool      `json:"multiplex"`
 	Timeout    uint32    `json:"timeout"`
+	// Matching RTP packets received, excluding receiver keepalives.
+	InboundRTPPackets uint64 `json:"inboundRTPPackets"`
+	// Effective recording configuration, independent of media availability.
+	Record bool `json:"record"`
 	// True for bound listeners and false for outgoing TCP.
 	Listening bool `json:"listening"`
 	// True when the media stream is online.

@@ -23,12 +23,13 @@ func (c *Conf) GB28181Ports() (int, int, error) {
 }
 
 // GB28181Path uses the current path defaults without adding a persisted configuration.
-func (c *Conf) GB28181Path(name, source string, multiplex bool, l logger.Writer) (*Path, error) {
+func (c *Conf) GB28181Path(name, source string, multiplex, record bool, l logger.Writer) (*Path, error) {
 	p := c.PathDefaults.Clone()
 	p.Source = source
 	p.SourceOnDemand = false
 	p.AlwaysAvailable = false
 	p.GB28181Multiplex = multiplex
+	p.Record = p.Record || record
 	if err := p.validate(c, name, rtspDigestEnabled(c), l); err != nil {
 		return nil, err
 	}

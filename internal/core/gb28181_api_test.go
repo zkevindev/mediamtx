@@ -71,6 +71,9 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.Positive(t, first.Data.Port)
 	require.True(t, first.Data.Listening)
 	require.False(t, first.Data.Online)
+	require.False(t, first.Data.Record)
+	checkStatus("open", `{"stream":"gb/cam","ip":"127.0.0.1","multiplex":true,"ssrc":"0100000001","record":true}`,
+		http.StatusConflict)
 	checkStatus("keepalive", `{"stream":"gb/cam"}`, http.StatusBadRequest)
 	checkStatus("keepalive", `{"stream":"fixed","id":"test"}`, http.StatusNotFound)
 	checkStatus("keepalive", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
@@ -85,9 +88,12 @@ func TestGB28181SessionAPI(t *testing.T) {
 	httpRequest(t, client, http.MethodGet, base+"list", nil, &list)
 	require.Equal(t, []defs.APIGB28181Session{first.Data}, list.Data)
 	req.Stream = "gb/other"
+	req.Record = true
 	req.SSRC = ""
 	httpRequest(t, client, http.MethodPost, base+"open", req, &second)
 	require.Equal(t, first.Data.Port, second.Data.Port)
+	require.True(t, second.Data.Record)
+	require.False(t, p.apiConfigSnapshot().PathDefaults.Record)
 	require.Regexp(t, `^0[0-9]{9}$`, second.Data.SSRC)
 	require.NotEqual(t, first.Data.SSRC, second.Data.SSRC)
 	checkStatus("close", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
@@ -178,6 +184,7 @@ func TestGB28181KeepAlive(t *testing.T) {
 			require.Equal(t, item.ID, list[0].ID)
 			require.True(t, list[0].Online)
 			require.Equal(t, uint64(1), received())
+			require.Equal(t, uint64(1), list[0].InboundRTPPackets)
 			send(1, 2)
 			require.Eventually(t, func() bool { return received() == 2 }, time.Second, 10*time.Millisecond)
 			require.Eventually(t, func() bool {

@@ -41,6 +41,9 @@ func (p *platform) playbackStatus(req *sip.Request, tx sip.ServerTransaction, ta
 			return
 		}
 		d.LastSeen = time.Now()
+		if kind == "121" {
+			c.disableRecovery()
+		}
 		p.mu.Unlock()
 		reply(req, tx, 200, "OK")
 		if kind == "121" {
@@ -166,6 +169,9 @@ func (p *platform) controlPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.mu.Lock()
+	if c.recovery != nil && c.dialog == dlg {
+		c.recovery.control(command)
+	}
 	if command.Action != "pause" {
 		c.stopKeepAlive()
 	} else if stop != nil && c.dialog == dlg {

@@ -139,7 +139,7 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 		}
 		source = network + "+gb28181://" + net.JoinHostPort(req.IP, strconv.Itoa(int(req.Port))) + "?ssrc=" + s.ssrc
 	}
-	pc, err := c.GB28181Path(req.Stream, source, req.Multiplex, pm)
+	pc, err := c.GB28181Path(req.Stream, source, req.Multiplex, req.Record, pm)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +187,9 @@ func (pm *pathManager) gbItem(s *gbSession) (*defs.APIGB28181Session, error) {
 		ID: s.id, Stream: s.request.Stream, Created: s.created, LocalAddr: info.LocalAddr, RemoteAddr: info.RemoteAddr,
 		Port: addr.Port(), SSRC: s.ssrc, Transport: info.Transport, Multiplex: info.Multiplex, Timeout: s.request.Timeout,
 		Listening: info.Transport != "tcp-active", Online: pm.paths[s.request.Stream].available,
-		WaitingKeyFrame: s.receiver.WaitingKeyFrame(),
+		InboundRTPPackets: info.InboundRTPPackets,
+		WaitingKeyFrame:   s.receiver.WaitingKeyFrame(),
+		Record:            pm.pathConfs[s.request.Stream].Record,
 	}, nil
 }
 

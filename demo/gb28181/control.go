@@ -16,19 +16,23 @@ import (
 )
 
 type callInfo struct {
-	Device    string `json:"device"`
-	Channel   string `json:"channel"`
-	Path      string `json:"path"`
-	SSRC      string `json:"ssrc"`
-	Transport string `json:"transport"`
-	Port      int    `json:"port"`
+	Device        string     `json:"device"`
+	Channel       string     `json:"channel"`
+	Path          string     `json:"path"`
+	SSRC          string     `json:"ssrc"`
+	Transport     string     `json:"transport"`
+	Port          int        `json:"port"`
+	DownloadSpeed int        `json:"downloadSpeed,omitempty"`
+	RecoveredAt   *time.Time `json:"recoveredAt,omitempty"`
 }
 
 type call struct {
 	callInfo
 	playback            *recordRange
-	controlSeq          uint32     // MANSRTSP CSeq, protected by c.mu
-	mu                  sync.Mutex // serialize setup and teardown for this channel only
+	recovery            *playbackProgress  // single retry, protected by p.mu
+	cancelRecovery      context.CancelFunc // only during a replacement INVITE
+	controlSeq          uint32             // MANSRTSP CSeq, protected by c.mu
+	mu                  sync.Mutex         // serialize setup and teardown for this channel only
 	addr                string
 	sipTransport        string
 	sessionID           string
@@ -134,6 +138,9 @@ func (p *platform) closeCall(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		c := p.calls[prefix+r.PathValue("device")+"/"+r.PathValue("channel")]
+		if c != nil {
+			c.disableRecovery()
+		}
 		p.mu.Unlock()
 		if c == nil {
 			http.NotFound(w, r)
@@ -147,11 +154,26 @@ func (p *platform) closeCall(prefix string) http.HandlerFunc {
 	}
 }
 
-func (p *platform) play(w http.ResponseWriter, r *http.Request) {
-	p.openCall(w, r, nil)
+// Called with p.mu held, including when replacing an expired receiver.
+func (p *platform) nextSSRC(kind string) string {
+	used := make(map[string]bool, len(p.calls))
+	for _, active := range p.calls {
+		used[active.SSRC] = true
+	}
+	for range 10000 {
+		next := fmt.Sprintf("%s%s%04d", kind, p.realm[3:8], p.serial.Add(1)%10000)
+		if !used[next] {
+			return next
+		}
+	}
+	return ""
 }
 
-func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *recordRange) {
+func (p *platform) play(w http.ResponseWriter, r *http.Request) {
+	p.openCall(w, r, nil, 0)
+}
+
+func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *recordRange, downloadSpeed int) {
 	deviceID, channelID := r.PathValue("device"), r.PathValue("channel")
 	transport := r.URL.Query().Get("transport")
 	if transport == "" {
@@ -161,9 +183,17 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		http.Error(w, "expected 20-digit device and channel IDs and transport=udp or tcp", 400)
 		return
 	}
+	recoverMode := r.URL.Query().Get("recover")
+	if recoverMode != "" && (recoverMode != "once" || playback == nil || downloadSpeed != 0 || p.mediaTimeout == 0) {
+		http.Error(w, "recover=once requires playback with media timeout enabled", http.StatusBadRequest)
+		return
+	}
 	prefix, kind := "gb/", "0"
 	if playback != nil {
 		prefix, kind = "gb-playback/", "1"
+		if downloadSpeed != 0 {
+			prefix = "gb-download/"
+		}
 	}
 	path := prefix + deviceID + "/" + channelID
 	p.mu.Lock()
@@ -183,24 +213,19 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		http.Error(w, "channel already in use", 409)
 		return
 	}
-	used := make(map[string]bool, len(p.calls))
-	for _, active := range p.calls {
-		used[active.SSRC] = true
-	}
-	var ssrc string
-	for range 10000 {
-		next := fmt.Sprintf("%s%s%04d", kind, p.realm[3:8], p.serial.Add(1)%10000)
-		if !used[next] {
-			ssrc = next
-			break
-		}
-	}
+	ssrc := p.nextSSRC(kind)
 	if ssrc == "" {
 		p.mu.Unlock()
 		http.Error(w, "no SSRC available", 503)
 		return
 	}
-	c := &call{playback: playback, callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc}, addr: d.Addr, sipTransport: d.Transport}
+	c := &call{
+		callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc, DownloadSpeed: downloadSpeed},
+		playback: playback, addr: d.Addr, sipTransport: d.Transport,
+	}
+	if recoverMode == "once" {
+		c.recovery = &playbackProgress{rate: 1}
+	}
 	c.mu.Lock()
 	p.calls[path] = c
 	p.mu.Unlock()
@@ -237,7 +262,12 @@ func (p *platform) start(ctx context.Context, c *call) error {
 	}
 	session, period := "Play", "0 0"
 	if span := c.playback; span != nil {
-		session = "Playback\r\nu=" + c.Channel + ":0"
+		session = "Playback"
+		if c.DownloadSpeed != 0 {
+			session = "Download"
+			extra += fmt.Sprintf("a=downloadspeed:%d\r\n", c.DownloadSpeed)
+		}
+		session += "\r\nu=" + c.Channel + ":0"
 		period = fmt.Sprintf("%d %d", span.Start.Unix(), span.End.Unix())
 	}
 	sdp := fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\n"+
@@ -315,6 +345,7 @@ func (p *platform) stopAll(deviceID string) {
 	var calls []*call
 	for _, c := range p.calls {
 		if deviceID == "" || c.Device == deviceID {
+			c.disableRecovery()
 			calls = append(calls, c)
 		}
 	}
