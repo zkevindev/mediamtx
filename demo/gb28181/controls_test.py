@@ -150,6 +150,69 @@ def download(pool, cam, base, api, tmp, transport):
     print("PASS Download SDP, receiver recording, file audio/video decode and release", transport)
 
 
+def recover_playback(pool, cam, base, api, rtsp, transport):
+    ch = CHANNELS[0]
+    playback = f"{base}/devices/{DEVICE}/playback/{ch}"
+    span = dict(start="2026-01-05T13:00:00+08:00", end="2026-01-05T13:01:00+08:00")
+    tcp = transport == "tcp"
+    video = encode("color=blue:size=320x240", "-frames:v", "1", "-c:v", "libx264", "-f", "h264")
+    audio = encode("sine=sample_rate=16000", "-frames:a", "1", "-c:a", "aac", "-f", "adts")
+    job = pool.submit(http, playback + "?recover=once&transport=" + transport, "POST", span)
+    first = cam.answer("INVITE")
+    cam.receive("ACK ")
+    original = job.result()
+    receiver = f"http://{HOST}:{api}/v3/gb28181/get/{original['path']}"
+    initial_id = http(receiver)["data"]["id"]
+
+    def send_until_disconnect(info, replacement):
+        with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as media:
+            media.connect((HOST, info["port"]))
+            stop = threading.Event()
+            sending = pool.submit(publish, media, tcp, [(int(info["ssrc"]), video)], audio, stop)
+            try:
+                for _ in range(40):
+                    state = http(receiver)["data"]
+                    if state["online"] and state["inboundRTPPackets"] > 5:
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError("no media during playback")
+                if replacement:
+                    assert state["id"] != initial_id
+                    decode(f"rtsp://{HOST}:{rtsp}/{info['path']}")
+                else:
+                    job = pool.submit(http, playback + "/control", "POST", dict(action="seek", offset=12))
+                    cam.answer("INFO")
+                    job.result()
+                    time.sleep(1.2)
+            finally:
+                stop.set()
+                sending.result()
+
+    send_until_disconnect(original, False)
+    # The device silently closes TCP or stops sending UDP, without BYE or 121.
+    assert re.search(r"Call-ID: (.+?)\r", first).group(0) in cam.answer("BYE")
+    retry = cam.answer("INVITE")
+    cam.receive("ACK ")
+    t = int(re.search(r"t=(\d+) 1767589260", retry).group(1))
+    assert 1767589212 <= t < 1767589216, t
+    for _ in range(40):
+        current, = http(base + "/sessions")
+        if current.get("recoveredAt") and current["port"]:
+            break
+        time.sleep(0.025)
+    assert current["ssrc"] != original["ssrc"] and current["transport"] == transport
+    assert f"y={current['ssrc']}" in retry and current["path"] == original["path"]
+    end = (f"<Notify><CmdType>MediaStatus</CmdType><SN>1</SN><DeviceID>{ch}</DeviceID>"
+           "<NotifyType>121</NotifyType></Notify>")
+    cam.dialog_request(first, "MESSAGE", end, 481)
+    send_until_disconnect(current, True)
+    # The retry budget must be exhausted even if the new stream was healthy.
+    assert re.search(r"Call-ID: (.+?)\r", retry).group(0) in cam.answer("BYE")
+    assert http(base + "/sessions") == []
+    print("PASS single playback recovery, stale end, new media decode and retry limit", transport)
+
+
 def long_pause(pool, cam, base, api, transport):
     playback = f"{base}/devices/{DEVICE}/playback/{CHANNELS[0]}"
     span = dict(start="2026-01-05T13:00:00+08:00", end="2026-01-05T13:01:00+08:00")
@@ -355,6 +418,7 @@ paths: {{}}
         for transport in ("tcp", "udp"):
             long_pause(pool, cam, base, api, transport)
             download(pool, cam, base, api, tmp, transport)
+            recover_playback(pool, cam, base, api, rtsp, transport)
         alarm_url = f"{base}/devices/{DEVICE}/alarm/{CHANNELS[0]}"
         for action, cmd in [("arm", "SetGuard"), ("disarm", "ResetGuard"), ("reset", "ResetAlarm")]:
             job = pool.submit(http, alarm_url, "POST", {"action": action})

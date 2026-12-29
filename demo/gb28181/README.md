@@ -169,6 +169,14 @@ curl -H 'Content-Type: application/json' -d '{"action":"speed","scale":2}' "$con
 
 向 `/devices/{device}/record/{channel}` 发送 POST 或 DELETE 可请求设备开始或停止手动录像。返回 202 表示 SIP 请求成功，需另行检索确认设备是否写入。MediaMTX 本地录制配置保持不变。
 
+### 异常断流后重建一次回放
+
+默认保持原有的超时清理行为。要演示异常断流恢复，可在发起回放时指定 `?transport=tcp&recover=once` 或 `?transport=udp&recover=once`，并将 `-media-timeout` 设为非零值。仅回放支持这个选项。
+
+Demo 轮询媒体状态时，如果原接收器曾上线收包、随后从一次成功的列表查询中消失，且设备仍在同一地址注册，会尝试换用新 SSRC 和新对话重建一次。暂停中、已接到结束通知或设备 BYE、用户停止、注销、接近片尾、发现同路径替代接收器时均不重试。请通过 Demo 的 DELETE 主动停止。单独删除媒体端接收器可能触发这次重建。
+
+恢复位置按 RTP 包计数增长的采样间隔、已应答的定位和倍速估算，向下取整到秒，可能有偏差。不会把等待超时的时间加入进度。重建使用原路径，播放器可能需要重连。查看 `GET /sessions` 的 `recoveredAt` 获取新的录像起点，后续定位以它为基准，倍速恢复为设备默认值。重建失败或再次断流时释放会话。
+
 ## 下载设备已有录像
 
 下载使用独立的 `gb-download/{device}/{channel}` 收流路径。Demo 先请求 MediaMTX 为该路启用录制，再按 [GB/T 28181-2022 附录 G](https://ossrs.io/lts/zh-cn/assets/files/GBT28181-2022-e617420a7a79d48164835321c4ecc429.pdf#page=133) 发起 `s=Download`，时间范围沿用上面的 `span`。同一通道一次只能启动一个下载。可选 `transport=tcp` 或 `udp`（默认），`speed` 接受 1（默认）、2 或 4，实际速度取决于设备。

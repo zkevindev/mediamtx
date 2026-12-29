@@ -99,9 +99,11 @@ func (p *platform) keepAliveMedia(ctx context.Context, c *call) error {
 }
 
 type mediaState struct {
-	ID              string
-	Online          bool
-	WaitingKeyFrame bool
+	ID                string
+	Stream            string
+	InboundRTPPackets uint64
+	Online            bool
+	WaitingKeyFrame   bool
 }
 
 func (p *platform) mediaStatus(ctx context.Context) (map[string]mediaState, error) {
@@ -150,12 +152,18 @@ func (p *platform) reconcileMedia(ctx context.Context) {
 	for id, c := range active {
 		state, ok := status[id]
 		if !ok {
+			if p.replacePlayback(ctx, c, status) {
+				continue
+			}
 			if err := p.stop(c, true); err != nil {
 				log.Print(err)
 			}
 			continue
 		}
 		p.mu.Lock()
+		if c.recovery != nil && c.cancelKeepAlive == nil && state.Online {
+			c.recovery.observe(time.Now(), state.InboundRTPPackets)
+		}
 		if !state.WaitingKeyFrame {
 			c.keyFrameRequested = false
 		}

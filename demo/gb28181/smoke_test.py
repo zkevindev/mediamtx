@@ -186,7 +186,8 @@ def publish(sock, tcp, streams, audio, stop, paused=None):
 
 
 def decode(url):
-    data = subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", "-xerror",
+    transport = ["-rtsp_transport", "tcp"] if url.startswith("rtsp://") else []
+    data = subprocess.check_output(["ffmpeg", "-v", "error", "-nostdin", "-xerror", *transport,
                                     "-analyzeduration", "300000", "-i", url, "-t", "0.3",
                                     "-map", "0:v", "-map", "0:a", "-f", "framemd5", "-"], timeout=10)
     assert b"\n0," in data and b"\n1," in data

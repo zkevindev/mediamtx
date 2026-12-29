@@ -70,6 +70,8 @@ type APIGB28181Session struct {
 	Transport  string    `json:"transport"`
 	Multiplex  bool      `json:"multiplex"`
 	Timeout    uint32    `json:"timeout"`
+	// Matching RTP packets received, excluding receiver keepalives.
+	InboundRTPPackets uint64 `json:"inboundRTPPackets"`
 	// Effective recording configuration, independent of media availability.
 	Record bool `json:"record"`
 	// True for bound listeners and false for outgoing TCP.

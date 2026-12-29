@@ -16,20 +16,23 @@ import (
 )
 
 type callInfo struct {
-	Device        string `json:"device"`
-	Channel       string `json:"channel"`
-	Path          string `json:"path"`
-	SSRC          string `json:"ssrc"`
-	Transport     string `json:"transport"`
-	Port          int    `json:"port"`
-	DownloadSpeed int    `json:"downloadSpeed,omitempty"`
+	Device        string     `json:"device"`
+	Channel       string     `json:"channel"`
+	Path          string     `json:"path"`
+	SSRC          string     `json:"ssrc"`
+	Transport     string     `json:"transport"`
+	Port          int        `json:"port"`
+	DownloadSpeed int        `json:"downloadSpeed,omitempty"`
+	RecoveredAt   *time.Time `json:"recoveredAt,omitempty"`
 }
 
 type call struct {
 	callInfo
 	playback            *recordRange
-	controlSeq          uint32     // MANSRTSP CSeq, protected by c.mu
-	mu                  sync.Mutex // serialize setup and teardown for this channel only
+	recovery            *playbackProgress  // single retry, protected by p.mu
+	cancelRecovery      context.CancelFunc // only during a replacement INVITE
+	controlSeq          uint32             // MANSRTSP CSeq, protected by c.mu
+	mu                  sync.Mutex         // serialize setup and teardown for this channel only
 	addr                string
 	sipTransport        string
 	sessionID           string
@@ -135,6 +138,9 @@ func (p *platform) closeCall(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		c := p.calls[prefix+r.PathValue("device")+"/"+r.PathValue("channel")]
+		if c != nil {
+			c.disableRecovery()
+		}
 		p.mu.Unlock()
 		if c == nil {
 			http.NotFound(w, r)
@@ -146,6 +152,21 @@ func (p *platform) closeCall(prefix string) http.HandlerFunc {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// Called with p.mu held, including when replacing an expired receiver.
+func (p *platform) nextSSRC(kind string) string {
+	used := make(map[string]bool, len(p.calls))
+	for _, active := range p.calls {
+		used[active.SSRC] = true
+	}
+	for range 10000 {
+		next := fmt.Sprintf("%s%s%04d", kind, p.realm[3:8], p.serial.Add(1)%10000)
+		if !used[next] {
+			return next
+		}
+	}
+	return ""
 }
 
 func (p *platform) play(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +181,11 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	}
 	if !validID.MatchString(deviceID) || !validID.MatchString(channelID) || (transport != "tcp" && transport != "udp") {
 		http.Error(w, "expected 20-digit device and channel IDs and transport=udp or tcp", 400)
+		return
+	}
+	recoverMode := r.URL.Query().Get("recover")
+	if recoverMode != "" && (recoverMode != "once" || playback == nil || downloadSpeed != 0 || p.mediaTimeout == 0) {
+		http.Error(w, "recover=once requires playback with media timeout enabled", http.StatusBadRequest)
 		return
 	}
 	prefix, kind := "gb/", "0"
@@ -187,18 +213,7 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		http.Error(w, "channel already in use", 409)
 		return
 	}
-	used := make(map[string]bool, len(p.calls))
-	for _, active := range p.calls {
-		used[active.SSRC] = true
-	}
-	var ssrc string
-	for range 10000 {
-		next := fmt.Sprintf("%s%s%04d", kind, p.realm[3:8], p.serial.Add(1)%10000)
-		if !used[next] {
-			ssrc = next
-			break
-		}
-	}
+	ssrc := p.nextSSRC(kind)
 	if ssrc == "" {
 		p.mu.Unlock()
 		http.Error(w, "no SSRC available", 503)
@@ -207,6 +222,9 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	c := &call{
 		callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc, DownloadSpeed: downloadSpeed},
 		playback: playback, addr: d.Addr, sipTransport: d.Transport,
+	}
+	if recoverMode == "once" {
+		c.recovery = &playbackProgress{rate: 1}
 	}
 	c.mu.Lock()
 	p.calls[path] = c
@@ -327,6 +345,7 @@ func (p *platform) stopAll(deviceID string) {
 	var calls []*call
 	for _, c := range p.calls {
 		if deviceID == "" || c.Device == deviceID {
+			c.disableRecovery()
 			calls = append(calls, c)
 		}
 	}

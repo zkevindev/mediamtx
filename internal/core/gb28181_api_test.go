@@ -183,6 +183,7 @@ func TestGB28181KeepAlive(t *testing.T) {
 			require.Equal(t, item.ID, list[0].ID)
 			require.True(t, list[0].Online)
 			require.Equal(t, uint64(1), received())
+			require.Equal(t, uint64(1), list[0].InboundRTPPackets)
 			send(1, 2)
 			require.Eventually(t, func() bool { return received() == 2 }, time.Second, 10*time.Millisecond)
 			require.Eventually(t, func() bool {

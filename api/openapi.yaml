@@ -393,6 +393,10 @@ components:
           type: string
         id:
           type: string
+        inboundRTPPackets:
+          type: integer
+          format: uint64
+          description: Matching RTP packets received, excluding receiver keepalives.
         listening:
           type: boolean
           description: True for bound listeners and false for outgoing TCP.
