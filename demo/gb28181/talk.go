@@ -355,7 +355,7 @@ func (p *platform) talkInvite(req *sip.Request, tx sip.ServerTransaction) {
 	for _, candidate := range p.talks {
 		d := p.devices[candidate.device]
 		if d != nil && d.Addr == candidate.addr && d.Transport == candidate.transport && time.Now().Before(d.Expires) &&
-			candidate.matches(req) && candidate.accepted && !candidate.inviting && candidate.ctx.Err() == nil {
+			authenticatedFor(tx, candidate.device) && candidate.matches(req) && candidate.accepted && !candidate.inviting && candidate.ctx.Err() == nil {
 			candidate.inviting = true
 			t = candidate
 			break
@@ -396,7 +396,7 @@ func (p *platform) talkInvite(req *sip.Request, tx sip.ServerTransaction) {
 		reply(req, tx, 500, "Audio transport unavailable")
 		return
 	}
-	dlg, err := p.ua.ReadInvite(req, tx)
+	dlg, err := p.sipFor(t.device).ReadInvite(req, tx)
 	if err != nil {
 		t.cancel()
 		reply(req, tx, 400, "Invalid INVITE")
@@ -448,7 +448,7 @@ func (p *platform) talkDialog(req *sip.Request) *talkSession {
 }
 
 func (p *platform) talkAck(req *sip.Request, tx sip.ServerTransaction) {
-	if t := p.talkDialog(req); t != nil && req.CSeq() != nil && t.dialog.LoadState() == sip.DialogStateEstablished {
+	if t := p.talkDialog(req); t != nil && authenticatedFor(tx, t.device) && req.CSeq() != nil && t.dialog.LoadState() == sip.DialogStateEstablished {
 		_ = t.dialog.ReadAck(req, tx)
 	}
 }

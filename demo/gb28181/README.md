@@ -24,6 +24,77 @@ python3 demo/gb28181/smoke_test.py
 
 脚本将两路流通过共享 UDP 端口或主动 TCP 连接级联到同一实例的两个上级接收路径。FFmpeg 解码 HTTP-FLV 和 HTTP-fMP4，校验级联前后的视频帧摘要一致且音频可解码。测试还会检查停一路不影响另一路、设备主动挂断、拒接回收和注销。成功后打印 `PASS udp` 和 `PASS tcp`，退出时关闭测试进程。
 
+## GB 35114 实验性信令
+
+默认关闭，仅在独立 SIP Demo 中启用。当前覆盖 [GB 35114-2017](https://openstd.samr.gov.cn/bzgk/std/newGbInfo?hcno=B7F5589329EF98B32F0EB8ACEC341C81) 的部分 A 级信令流程，参考 [MiBeeNvr](https://github.com/Mi-Bee-Studio/MiBeeNvr) 和 [gb28181-go 的 security35114 包](https://github.com/mickeyzzc/gb28181-go/tree/v0.15.1/security35114)。[签名与加密控制、SVAC 离线检查](GB35114.md) 可用于研究 B/C 级媒体安全。常规联调使用明文 PS/RTP，也可选择[透传含 SVAC 的 PS/RTP](GB35114.md#透传带安全信息的-psrtp)。媒体服务尚不支持 SVAC 在线验签、解密和解码。未做真机互通和符合性测试。
+
+### 无设备自测
+
+在仓库根目录运行。集成测试另需支持 SM2、SM3 和 SM4-OFB 的 OpenSSL 命令行工具，已用 OpenSSL 3 和 4 验证。测试只连接本机，使用临时身份和临时端口，结束后删除测试材料。
+
+```sh
+go -C demo/gb28181 test -race -tags gb35114 ./...
+python3 -B demo/gb28181/gb35114_test.py
+```
+
+- Go 测试覆盖挑战、会话到期、子通道归属、证书链、吊销列表、PS 分片、SVAC 单元头和 SM4-OFB 测试向量。
+- OpenSSL 生成合成样本的分离签名。离线工具检查 PS 和裸流中的相同数据组，拒绝载荷改动、公钥不匹配和缺少认证标志的编码片。模拟设备另测签名和加密控制的独立回执、乱序、拒绝和超时。
+- [OpenSSL 模拟设备](gb35114_test.py) 独立构造信令，分别通过 UDP 和 TCP 完成双向注册、换钥、心跳、目录和历史回放。检查接通确认、暂停、恢复、挂断和注销，另用 UDP 验证反向对讲。测试拒绝重复、过期和被修改的消息，检查未认证的回放应答不会改变暂停状态。
+- 模拟设备发送 H.264 和 AAC。暂停跨过读超时与媒体空闲超时，恢复后核对原会话的 RTP 包数和视频帧数继续增长，使用 FFmpeg 在暂停前后分别连接 RTSP 解码。
+
+### 证书准备与离线检查
+
+在仓库外准备以下文件。使用不同的 SM2 终端实体证书，按文件名绑定设备 ID。平台私钥保存在本机并限制读取权限，无需设备私钥。
+
+```text
+certs/
+  platform.pem                       # 平台证书
+  platform.key                       # 与平台证书匹配的 PEM 私钥
+  devices/
+    34020000001320000001.pem         # 每个 20 位设备 ID 一个证书
+```
+
+默认按预置证书固定信任，同时检查有效期、签名用途和密钥匹配。若证书 CN 为 20 位数字，还必须与平台 ID 或设备证书文件名中的 ID 相同。描述性 CN 仍按预置证书识别。`-gb35114-check` 只检查本地材料，不打开监听端口，也不需要运行媒体服务。
+
+```sh
+unset GB28181_PASSWORD
+certs=/absolute/path/to/certs
+go -C demo/gb28181 run -tags gb35114 . -experimental-gb35114 "$certs" -gb35114-check
+```
+
+若需要额外校验 CA 链和吊销状态，在检查和正式联调时都加上 `-gb35114-trust`。该目录使用独立的本地信任根。设备仍须在 `devices/` 中预置。只支持一个自签名 SM2 根 CA 和可选的一层中间 CA，CA 证书须允许签发证书及 CRL。
+
+```text
+trust/
+  root.pem                           # 根 CA
+  root.crl.pem                       # 根 CA 签发的完整 X509 CRL
+  issuer.pem                         # 可选中间 CA
+  issuer.crl.pem                     # 使用中间 CA 时必须提供
+```
+
+```sh
+trust=/absolute/path/to/trust
+go -C demo/gb28181 run -tags gb35114 . -experimental-gb35114 "$certs" \
+  -gb35114-trust "$trust" -gb35114-check
+```
+
+缺少必需文件、链或 CRL 签名无效、CRL 已过期、平台或设备证书被吊销、中间 CA 被吊销，都会导致检查和启动失败。只接受直接签发的完整 CRL。注册有效期受证书和 CRL 最早到期时间限制。材料只在启动时加载，更新后需重启 Demo，不自动联网获取 CRL 或查询 OCSP。
+
+### 启动和互通范围
+
+启动下文的媒体服务后，在仓库根目录运行。仅使用固定证书时省略 `-gb35114-trust "$trust"`。将目录、平台 ID 和 SIP 地址替换为实际测试配置。
+
+```sh
+unset GB28181_PASSWORD
+go -C demo/gb28181 run -tags gb35114 . -experimental-gb35114 "$certs" \
+  -gb35114-trust "$trust" -id 34020000002000000001 -ip 192.168.1.10
+```
+
+- 注册用一次性挑战和 `SecurityInfo` 做 SM2 双向认证。挑战绑定设备、来源地址及传输方式，有效期一分钟。注销或注册失效后清除对应会话。认证失败不回退到 Digest，设备上报的证书不能替代本地预置证书。
+- 当前面向直接连接的设备。校验上行 MESSAGE、INVITE、ACK、BYE、OPTIONS，保护下行 MESSAGE、INVITE、成功接通后的 ACK、回放 INFO 和 BYE。对这些事务的最终应答也生成或核验 `Date` 和 `Note`。缺少认证的应答会导致相应控制失败。自动临时应答、CANCEL 和 SIP 库自动发送的非 2xx ACK 尚未覆盖。
+- `Note` 使用带密钥的 SM3，按方法、From、To、Call-ID、Date、会话密钥和消息体计算。应答使用 CSeq 中的方法，另核对端点、对话标识和序列号。发送 UTC 毫秒时间，接收 `YYYY-MM-DDTHH:mm:ss` 或带三位毫秒的 UTC 时间，允许一分钟偏差。每台设备缓存窗口内最多 4096 个已接受的摘要，满时拒绝新消息，直到旧记录过期或重新注册。
+- 需要同时提供构建标签和实验参数。未编入支持、设置了注册密码或证书校验失败时，显式启用实验模式会报错退出。主程序不读取证书或密钥。后续真机联调需核对型号、安全级别、时间格式、报文字段和证书链，分享报文前请脱敏。
+
 ## 接入摄像机或 NVR
 
 终端一在仓库根目录启动 MediaMTX。
@@ -71,7 +142,9 @@ path=gb/$device/$channel
 curl "http://127.0.0.1:9997/v3/paths/get/$path"
 ```
 
-点播接口返回 201 表示 SIP 会话已建立。看到 MediaMTX 路径的 `online` 为 `true` 后，可以任选一种方式播放。
+实时点播和设备回放支持 `?transport=tcp&passthrough=true`，可将完整 PS 交给支持相应编码的 RTSP 客户端或级联接收端。默认关闭。透传下 `online` 仅表示收到匹配的 RTP 包，不支持网页预览和常规录制。录像下载要求录制，不能启用透传。留样可使用独立的[原始 PS 录制和离线检查工具](GB35114.md)。
+
+点播接口返回 201 表示 SIP 会话已建立。默认解复用模式下，看到 MediaMTX 路径的 `online` 为 `true` 后，可以任选一种方式播放。
 
 ```sh
 ffplay -rtsp_transport tcp "rtsp://127.0.0.1:8554/$path"

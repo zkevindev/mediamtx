@@ -33,7 +33,7 @@ func (p *platform) playbackStatus(req *sip.Request, tx sip.ServerTransaction, ta
 		}
 		d := p.devices[c.Device]
 		from := req.From().Address.User
-		if d == nil || !time.Now().Before(d.Expires) || d.Addr != c.addr || d.Transport != c.sipTransport ||
+		if !authenticatedFor(tx, c.Device) || d == nil || !time.Now().Before(d.Expires) || d.Addr != c.addr || d.Transport != c.sipTransport ||
 			req.Source() != c.addr || req.Transport() != c.sipTransport ||
 			(from != c.Device && from != c.Channel) || (targetID != c.Device && targetID != c.Channel) {
 			p.mu.Unlock()

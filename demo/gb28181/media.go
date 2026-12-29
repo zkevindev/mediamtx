@@ -1,49 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/netip"
-	"os"
 	"time"
+
+	"github.com/bluenviron/mediamtx/demo/gb28181/internal/mediaapi"
 )
 
 func (p *platform) media(ctx context.Context, method, path string, body any, result any) (int, error) {
-	var buf bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			return 0, err
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, p.api+"/v3/"+path, &buf)
-	if err != nil {
-		return 0, err
-	}
-	if user := os.Getenv("MTX_API_USER"); user != "" {
-		req.SetBasicAuth(user, os.Getenv("MTX_API_PASS"))
-	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
-		return res.StatusCode, fmt.Errorf("MediaMTX %s: %s %s", path, res.Status, msg)
-	}
-	if result != nil {
-		err = json.NewDecoder(res.Body).Decode(result)
-	} else {
-		// Consume the small acknowledgement so periodic keepalives reuse the connection.
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
-	}
-	return res.StatusCode, err
+	return mediaapi.Call(ctx, p.api, method, path, body, result)
 }
 
 func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
@@ -53,6 +22,9 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 	}
 	body := map[string]any{"stream": c.Path, "ip": bind.Addr().String(), "port": bind.Port(),
 		"timeout": p.mediaTimeout, "ssrc": c.SSRC, "multiplex": true, "transport": c.Transport}
+	if c.Passthrough {
+		body["passthrough"] = true
+	}
 	if c.DownloadSpeed != 0 {
 		body["record"] = true
 	}
@@ -61,6 +33,7 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 			ID, SSRC, Stream             string
 			Port                         int
 			Listening, Multiplex, Record bool
+			Passthrough                  bool
 		}
 	}
 	if _, err = p.media(ctx, http.MethodPost, "gb28181/open", body, &result); err != nil {
@@ -71,6 +44,9 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 		return 0, fmt.Errorf("unexpected MediaMTX session")
 	}
 	c.sessionID = item.ID
+	if item.Passthrough != c.Passthrough {
+		return 0, fmt.Errorf("unexpected MediaMTX passthrough mode")
+	}
 	if c.DownloadSpeed != 0 && !item.Record {
 		return 0, fmt.Errorf("receiver recording is disabled")
 	}
