@@ -1,6 +1,7 @@
 package rtp_test
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"os"
@@ -15,53 +16,22 @@ import (
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/staticsources/rtp"
 	"github.com/bluenviron/mediamtx/internal/test"
+	"github.com/bluenviron/mediamtx/internal/unit"
 )
-
-func multicastCapableInterface(t *testing.T) string {
-	t.Helper()
-
-	intfs, err := net.Interfaces()
-	require.NoError(t, err)
-
-	for _, intf := range intfs {
-		if (intf.Flags & net.FlagMulticast) != 0 {
-			return intf.Name
-		}
-	}
-
-	t.Errorf("unable to find a multicast IP")
-	return ""
-}
 
 func TestSourceUDP(t *testing.T) {
 	for _, ca := range []string{
 		"unicast",
+		"unicast reordered",
 		"multicast",
 		"multicast with interface",
 		"multicast with all interfaces",
 		"unicast with source",
 	} {
 		t.Run(ca, func(t *testing.T) {
-			var src string
-
-			switch ca {
-			case "unicast":
-				src = "udp+rtp://127.0.0.1:9004"
-
-			case "multicast":
-				src = "udp+rtp://238.0.0.1:9004"
-
-			case "multicast with interface":
-				src = "udp+rtp://238.0.0.1:9004?interface=" + multicastCapableInterface(t)
-
-			case "multicast with all interfaces":
-				src = "udp+rtp://238.0.0.1:9004?interface=all"
-
-			case "unicast with source":
-				src = "udp+rtp://127.0.0.1:9004?source=127.0.1.1"
-			}
-
-			p := &test.StaticSourceParent{}
+			conn, dest := test.DialUDPSource(t, ca, "9004")
+			reordered := ca == "unicast reordered"
+			p := &test.StaticSourceParent{SkipEmpty: reordered}
 			p.Initialize()
 			defer p.Close()
 
@@ -81,7 +51,7 @@ func TestSourceUDP(t *testing.T) {
 			go func() {
 				so.Run(defs.StaticSourceRunParams{ //nolint:errcheck
 					Context:        ctx,
-					ResolvedSource: src,
+					ResolvedSource: "udp+rtp://" + dest,
 					Conf: &conf.Path{
 						RTPSDP: "v=0\n" +
 							"o=- 123456789 123456789 IN IP4 192.168.1.100\n" +
@@ -97,67 +67,54 @@ func TestSourceUDP(t *testing.T) {
 				close(done)
 			}()
 
-			time.Sleep(50 * time.Millisecond)
-
-			var dest string
-
-			switch ca {
-			case "unicast":
-				dest = "127.0.0.1:9004"
-
-			case "multicast":
-				dest = "238.0.0.1:9004"
-
-			case "multicast with interface":
-				dest = "238.0.0.1:9004"
-
-			case "multicast with all interfaces":
-				dest = "238.0.0.1:9004"
-
-			case "unicast with source":
-				dest = "127.0.0.1:9004"
+			// ReloadConf is serviced only after the socket is bound.
+			select {
+			case reloadConf <- nil:
+			case <-done:
+				t.Fatal("RTP source exited before binding the socket")
+			case <-time.After(2 * time.Second):
+				t.Fatal("RTP source did not start")
 			}
-
-			udest, err := net.ResolveUDPAddr("udp", dest)
-			require.NoError(t, err)
-
-			var usrc *net.UDPAddr
-			if ca == "unicast with source" {
-				usrc, err = net.ResolveUDPAddr("udp", "127.0.1.1:9020")
-				require.NoError(t, err)
-			}
-
-			conn, err := net.DialUDP("udp", usrc, udest)
-			require.NoError(t, err)
-			defer conn.Close() //nolint:errcheck
 
 			enc := &rtph264.Encoder{
 				PayloadType:       96,
 				PacketizationMode: 1,
 			}
-			err = enc.Init()
+			nalu := []byte{5, 1}
+			if reordered {
+				enc.InitialSequenceNumber = new(uint16(65534))
+				enc.PayloadMaxSize = 1000
+				nalu = append([]byte{0x65}, bytes.Repeat([]byte{1, 2, 3}, 800)...)
+			}
+			err := enc.Init()
 			require.NoError(t, err)
 
-			pkts, err := enc.Encode([][]byte{
-				{5, 1},
-			})
+			pkts, err := enc.Encode([][]byte{nalu})
 			require.NoError(t, err)
+			order := []int{0}
+			if reordered {
+				// Hold the final fragment and its duplicate until 65535 arrives.
+				require.Len(t, pkts, 3)
+				order = []int{0, 2, 2, 1}
+			}
 
-			for _, pkt := range pkts {
+			for _, index := range order {
 				var buf []byte
-				buf, err = pkt.Marshal()
+				buf, err = pkts[index].Marshal()
 				require.NoError(t, err)
 
 				_, err = conn.Write(buf)
 				require.NoError(t, err)
 			}
 
-			<-p.Unit
+			select {
+			case u := <-p.Unit:
+				require.Equal(t, unit.PayloadH264{nalu}, u.Payload)
+			case <-time.After(2 * time.Second):
+				t.Fatal("no complete H.264 access unit")
+			}
 
 			require.Equal(t, defs.StaticSourceInfo{}, so.Info())
-
-			// the source must be listening on ReloadConf
-			reloadConf <- nil
 		})
 	}
 }
@@ -172,7 +129,8 @@ func TestSourceUnixSocket(t *testing.T) {
 			if ca == "relative" {
 				pa = "test_rtp.sock"
 			} else {
-				pa = filepath.Join(t.TempDir(), "test_rtp.sock")
+				// Leave room for the macOS temporary directory in sockaddr_un.
+				pa = filepath.Join(t.TempDir(), "rtp.sock")
 			}
 
 			func() {

@@ -12,6 +12,8 @@ type StaticSourceParent struct {
 	stream *stream.Stream
 	reader *stream.Reader
 	Unit   chan *unit.Unit
+	// Wait for the first complete access unit when testing fragmented RTP.
+	SkipEmpty bool
 }
 
 // Log implements logger.Writer.
@@ -24,7 +26,10 @@ func (p *StaticSourceParent) Initialize() {
 
 // Close closes StaticSourceParent.
 func (p *StaticSourceParent) Close() {
-	p.stream.RemoveReader(p.reader)
+	if p.stream != nil {
+		p.stream.RemoveReader(p.reader)
+		p.stream.Close()
+	}
 }
 
 // SetReady implements parent.
@@ -56,6 +61,9 @@ func (p *StaticSourceParent) SetReady(req defs.PathSourceStaticSetReadyReq) defs
 		req.Desc.Medias[0],
 		req.Desc.Medias[0].Formats[0],
 		func(u *unit.Unit) error {
+			if p.SkipEmpty && u.NilPayload() {
+				return nil
+			}
 			p.Unit <- u
 			close(p.Unit)
 			return nil

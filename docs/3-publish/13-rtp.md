@@ -8,6 +8,8 @@
 
 The server supports ingesting streams of RTP packets transmitted with UDP.
 
+For each `udp+rtp` format, the receiver delivers the first packet immediately and reorders subsequent packets in a 64-packet window. After a gap, buffered packets wait for the missing packet or for the sequence number to advance beyond the window. There is no time-based flush on this input. The 80 ms gap timeout applies to the separate [GB/T 28181](23-gb28181.md) and [JT/T 1078](24-jt1078.md) UDP receivers.
+
 In order to read a UDP/RTP stream, edit `mediamtx.yml` and replace everything inside section `paths` with the following content:
 
 ```yml

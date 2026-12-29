@@ -19,22 +19,6 @@ import (
 	"github.com/bluenviron/mediamtx/internal/test"
 )
 
-func multicastCapableInterface(t *testing.T) string {
-	t.Helper()
-
-	intfs, err := net.Interfaces()
-	require.NoError(t, err)
-
-	for _, intf := range intfs {
-		if (intf.Flags & net.FlagMulticast) != 0 {
-			return intf.Name
-		}
-	}
-
-	t.Errorf("unable to find a multicast IP")
-	return ""
-}
-
 func TestSourceUDP(t *testing.T) {
 	for _, ca := range []string{
 		"unicast",
@@ -44,25 +28,7 @@ func TestSourceUDP(t *testing.T) {
 		"unicast with source",
 	} {
 		t.Run(ca, func(t *testing.T) {
-			var src string
-
-			switch ca {
-			case "unicast":
-				src = "udp+mpegts://127.0.0.1:9001"
-
-			case "multicast":
-				src = "udp+mpegts://238.0.0.1:9001"
-
-			case "multicast with interface":
-				src = "udp+mpegts://238.0.0.1:9001?interface=" + multicastCapableInterface(t)
-
-			case "multicast with all interfaces":
-				src = "udp+mpegts://238.0.0.1:9001?interface=all"
-
-			case "unicast with source":
-				src = "udp+mpegts://127.0.0.1:9001?source=127.0.1.1"
-			}
-
+			conn, dest := test.DialUDPSource(t, ca, "9001")
 			p := &test.StaticSourceParent{}
 			p.Initialize()
 			defer p.Close()
@@ -83,46 +49,21 @@ func TestSourceUDP(t *testing.T) {
 			go func() {
 				so.Run(defs.StaticSourceRunParams{ //nolint:errcheck
 					Context:        ctx,
-					ResolvedSource: src,
+					ResolvedSource: "udp+mpegts://" + dest,
 					Conf:           &conf.Path{},
 					ReloadConf:     reloadConf,
 				})
 				close(done)
 			}()
 
-			time.Sleep(50 * time.Millisecond)
-
-			var dest string
-
-			switch ca {
-			case "unicast":
-				dest = "127.0.0.1:9001"
-
-			case "multicast":
-				dest = "238.0.0.1:9001"
-
-			case "multicast with interface":
-				dest = "238.0.0.1:9001"
-
-			case "multicast with all interfaces":
-				dest = "238.0.0.1:9001"
-
-			case "unicast with source":
-				dest = "127.0.0.1:9001"
+			// ReloadConf is serviced only after the socket is bound.
+			select {
+			case reloadConf <- nil:
+			case <-done:
+				t.Fatal("MPEG-TS source exited before binding the socket")
+			case <-time.After(2 * time.Second):
+				t.Fatal("MPEG-TS source did not start")
 			}
-
-			udest, err := net.ResolveUDPAddr("udp", dest)
-			require.NoError(t, err)
-
-			var usrc *net.UDPAddr
-			if ca == "unicast with source" {
-				usrc, err = net.ResolveUDPAddr("udp", "127.0.1.1:9022")
-				require.NoError(t, err)
-			}
-
-			conn, err := net.DialUDP("udp", usrc, udest)
-			require.NoError(t, err)
-			defer conn.Close() //nolint:errcheck
 
 			track := &mpegtslib.Track{
 				Codec: &tscodecs.H264{},
@@ -130,7 +71,7 @@ func TestSourceUDP(t *testing.T) {
 
 			bw := bufio.NewWriter(conn)
 			w := &mpegtslib.Writer{W: bw, Tracks: []*mpegtslib.Track{track}}
-			err = w.Initialize()
+			err := w.Initialize()
 			require.NoError(t, err)
 
 			err = w.WriteH264(track, 0, 0, [][]byte{{ // IDR
@@ -149,12 +90,13 @@ func TestSourceUDP(t *testing.T) {
 			err = bw.Flush()
 			require.NoError(t, err)
 
-			<-p.Unit
+			select {
+			case <-p.Unit:
+			case <-time.After(2 * time.Second):
+				t.Fatal("no MPEG-TS access unit")
+			}
 
 			require.Equal(t, defs.StaticSourceInfo{}, so.Info())
-
-			// the source must be listening on ReloadConf
-			reloadConf <- nil
 		})
 	}
 }
@@ -169,7 +111,7 @@ func TestSourceUnixSocket(t *testing.T) {
 			if ca == "relative" {
 				pa = "test_mpegts.sock"
 			} else {
-				pa = filepath.Join(t.TempDir(), "test_mpegts.sock")
+				pa = filepath.Join(t.TempDir(), "ts")
 			}
 
 			func() {
