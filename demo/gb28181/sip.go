@@ -159,7 +159,10 @@ func (p *platform) expire(now time.Time) {
 
 func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 	var msg struct {
+		XMLName xml.Name
 		CmdType string
+		Result  string
+		Records []recording `xml:"RecordList>Item"`
 		alarm
 		SN     string
 		SumNum *int
@@ -179,6 +182,27 @@ func (p *platform) message(req *sip.Request, tx sip.ServerTransaction) {
 		return
 	}
 	p.mu.Lock()
+	if msg.CmdType == "RecordInfo" && msg.XMLName.Local == "Response" {
+		q := p.queries[msg.SN]
+		if q == nil || q.channel != msg.DeviceID || req.From() == nil ||
+			(req.From().Address.User != q.device && req.From().Address.User != q.channel) ||
+			q.addr != req.Source() || q.transport != req.Transport() {
+			p.mu.Unlock()
+			reply(req, tx, 403, "Unknown record query")
+			return
+		}
+		d := p.devices[q.device]
+		if d == nil || d.Addr != q.addr || d.Transport != q.transport || !time.Now().Before(d.Expires) {
+			p.mu.Unlock()
+			reply(req, tx, 403, "Registration required")
+			return
+		}
+		d.LastSeen = time.Now()
+		q.add(msg.SumNum, msg.Records, msg.Result)
+		p.mu.Unlock()
+		reply(req, tx, 200, "OK")
+		return
+	}
 	id := msg.DeviceID
 	if msg.CmdType == "Alarm" && req.From() != nil {
 		id = req.From().Address.User

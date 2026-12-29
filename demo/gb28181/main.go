@@ -40,6 +40,7 @@ type platform struct {
 	mu         sync.Mutex
 	stats      statistics
 	alarms     []alarm
+	queries    map[string]*recordQuery
 	devices    map[string]*device
 	challenges map[string]challenge
 	calls      map[string]*call

@@ -95,7 +95,7 @@ curl -X DELETE "$base/devices/$device/play/$channel"
 - `-media-timeout 30` 表示 30 秒收不到与 SSRC 匹配的 RTP 时回收接收器。有点播时平台每 500 毫秒核对接收会话，回收后发送 BYE。设置为 0 可关闭媒体空闲超时。
 - `-heartbeat-timeout 3m` 表示设备 3 分钟没有注册或有效 SIP 消息就按离线处理。设置为 0 时只检查注册有效期。
 - `GET /alarms` 返回最近 100 条报警。设备可上报自身或其已知通道的报警，源地址和 SIP 传输方式必须匹配注册记录。
-- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含录像回放、平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
+- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
 
 ## 联调统计
 
@@ -126,3 +126,19 @@ curl -X POST "$base/devices/$device/ptz/$channel" -H 'Content-Type: application/
 ```
 
 202 仅表示 SIP 请求得到成功响应，无法确认电机是否执行。
+
+## 设备录像与历史回放
+
+查询和回放都用 RFC3339 整秒时间，偏移量应与设备时区一致。检索请求保留当地墙钟时间，回放 SDP 使用对应的 Unix 秒。平台按设备、通道、SN 和注册端点关联检索分包，去重后按开始时间返回 JSON 数组。单次最多 4096 条，10 秒内未收齐返回 504。
+
+```sh
+span='{"start":"2026-01-05T13:00:00+08:00","end":"2026-01-05T13:02:40+08:00"}'
+curl -H 'Content-Type: application/json' -d "$span" "$base/devices/$device/records/$channel"
+curl -H 'Content-Type: application/json' -d "$span" "$base/devices/$device/playback/$channel?transport=tcp"
+ffplay -rtsp_transport tcp "rtsp://127.0.0.1:8554/gb-playback/$device/$channel"
+curl -X DELETE "$base/devices/$device/playback/$channel"
+```
+
+回放使用独立路径和以 1 开头的 SSRC。同一通道允许一路回放和一路实时点播，实际并发数取决于设备。结束后用 DELETE 释放，也可由设备发送 BYE 或等待收流超时。暂不支持倍速、暂停和文件下载。
+
+向 `/devices/{device}/record/{channel}` 发送 POST 或 DELETE 可请求设备开始或停止手动录像。返回 202 表示 SIP 请求成功，需另行检索确认设备是否写入。MediaMTX 本地录制配置保持不变。

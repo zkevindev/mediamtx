@@ -134,7 +134,7 @@ func (p *platform) reconcileMedia(ctx context.Context) {
 		if !state.WaitingKeyFrame {
 			c.keyFrameRequested = false
 		}
-		request := state.WaitingKeyFrame && p.calls[c.Path] == c && c.dialog != nil &&
+		request := c.playback == nil && state.WaitingKeyFrame && p.calls[c.Path] == c && c.dialog != nil &&
 			!c.keyFrameRequested && c.reserveKeyFrame(time.Now())
 		p.mu.Unlock()
 		if request {

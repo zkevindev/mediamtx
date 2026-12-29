@@ -26,6 +26,7 @@ type callInfo struct {
 
 type call struct {
 	callInfo
+	playback            *recordRange
 	mu                  sync.Mutex // serialize setup and teardown for this channel only
 	addr                string
 	sipTransport        string
@@ -39,6 +40,7 @@ type call struct {
 func (p *platform) routes() http.Handler {
 	mux := http.NewServeMux()
 	p.statsRoutes(mux)
+	p.recordRoutes(mux)
 	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
 	mux.HandleFunc("GET /alarms", func(w http.ResponseWriter, _ *http.Request) {
 		p.mu.Lock()
@@ -125,9 +127,14 @@ func (p *platform) routes() http.Handler {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
-	mux.HandleFunc("DELETE /devices/{device}/play/{channel}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /devices/{device}/play/{channel}", p.closeCall("gb/"))
+	return mux
+}
+
+func (p *platform) closeCall(prefix string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
-		c := p.calls["gb/"+r.PathValue("device")+"/"+r.PathValue("channel")]
+		c := p.calls[prefix+r.PathValue("device")+"/"+r.PathValue("channel")]
 		p.mu.Unlock()
 		if c == nil {
 			http.NotFound(w, r)
@@ -138,11 +145,14 @@ func (p *platform) routes() http.Handler {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
-	return mux
+	}
 }
 
 func (p *platform) play(w http.ResponseWriter, r *http.Request) {
+	p.openCall(w, r, nil)
+}
+
+func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *recordRange) {
 	deviceID, channelID := r.PathValue("device"), r.PathValue("channel")
 	transport := r.URL.Query().Get("transport")
 	if transport == "" {
@@ -152,7 +162,11 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "expected 20-digit device and channel IDs and transport=udp or tcp", 400)
 		return
 	}
-	path := "gb/" + deviceID + "/" + channelID
+	prefix, kind := "gb/", "0"
+	if playback != nil {
+		prefix, kind = "gb-playback/", "1"
+	}
+	path := prefix + deviceID + "/" + channelID
 	p.mu.Lock()
 	d := p.devices[deviceID]
 	if d == nil || time.Now().After(d.Expires) {
@@ -176,7 +190,7 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 	}
 	var ssrc string
 	for range 10000 {
-		next := fmt.Sprintf("0%s%04d", p.realm[3:8], p.serial.Add(1)%10000)
+		next := fmt.Sprintf("%s%s%04d", kind, p.realm[3:8], p.serial.Add(1)%10000)
 		if !used[next] {
 			ssrc = next
 			break
@@ -187,7 +201,7 @@ func (p *platform) play(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no SSRC available", 503)
 		return
 	}
-	c := &call{callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc}, addr: d.Addr, sipTransport: d.Transport}
+	c := &call{playback: playback, callInfo: callInfo{Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc}, addr: d.Addr, sipTransport: d.Transport}
 	c.mu.Lock()
 	p.calls[path] = c
 	p.mu.Unlock()
@@ -222,9 +236,14 @@ func (p *platform) start(ctx context.Context, c *call) error {
 		proto = "TCP/RTP/AVP"
 		extra = "a=setup:passive\r\na=connection:new\r\n"
 	}
-	sdp := fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=Play\r\nc=IN IP4 %s\r\nt=0 0\r\n"+
+	session, period := "Play", "0 0"
+	if span := c.playback; span != nil {
+		session = "Playback\r\nu=" + c.Channel + ":0"
+		period = fmt.Sprintf("%d %d", span.Start.Unix(), span.End.Unix())
+	}
+	sdp := fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\n"+
 		"m=video %d %s 96\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\n%sy=%s\r\n",
-		p.id, p.mediaIP, p.mediaIP, port, proto, extra, c.SSRC)
+		p.id, p.mediaIP, session, p.mediaIP, period, port, proto, extra, c.SSRC)
 	req := p.request(sip.INVITE, c.Channel, c.addr, c.sipTransport, "application/sdp", sdp)
 	req.AppendHeader(sip.NewHeader("Subject", fmt.Sprintf("%s:%s,%s:0", c.Channel, c.SSRC, p.id)))
 	dlg, err := p.ua.WriteInvite(ctx, req)
