@@ -223,7 +223,9 @@ def check_stats(mtx, dash, metrics, live, flv, mp4, path):
         with urllib.request.urlopen(f"http://{HOST}:{metrics}/metrics", timeout=5) as res:
             text = res.read().decode()
         assert text.count("gb28181_listener_routes{") == 1
-        assert text.count("gb28181_inbound_bytes{") == 2
+        for name in ("inbound_bytes", "rtp_packets_reordered", "rtp_packets_late",
+                     "waiting_key_frame", "skipped_video_frames"):
+            assert text.count("gb28181_" + name + "{") == 2, name
         assert text.count("http_live_connections{") == 4
         victim = outputs[0]
         http(mtx + "/v3/stats/kick/" + victim["type"] + "/" + victim["id"], "POST")

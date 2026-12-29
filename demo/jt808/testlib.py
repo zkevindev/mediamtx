@@ -77,13 +77,15 @@ def running(work, name, args):
 
 
 @contextlib.contextmanager
-def platform(work, *controller_args):
+def platform(work, *controller_args, metrics_port=None):
     for name, cwd in [("mtx", ROOT), ("jt808", HERE)]:
         subprocess.run(["go", "build", "-race", "-o", work / name, "."], cwd=cwd, check=True)
     a, r, f, s, c, d = ports(6)
     config = (HERE / "mediamtx.yml").read_text()
     for original, port in [(9997, a), (8554, r), (8080, f), (8088, d)]:
         config = config.replace(f":{original}", f":{port}")
+    if metrics_port is not None:
+        config += f"\nmetrics: true\nmetricsAddress: 127.0.0.1:{metrics_port}\n"
     (work / "test.yml").write_text(config)
     api = f"http://127.0.0.1:{a}"
     control = f"http://127.0.0.1:{c}"

@@ -180,7 +180,10 @@ async function closeSession(session: GBSession) {
           </button>
           <span
             class="state"
-            :class="{ live: r.online, idle: !r.online && r.local }"
+            :class="{
+              live: r.online && !r.waiting,
+              idle: r.waiting || (!r.online && r.local),
+            }"
             ><i />{{ r.state }}</span
           >
           <div class="local">
@@ -287,6 +290,11 @@ async function closeSession(session: GBSession) {
                   <dd>{{ r.stats.queueDrops }}</dd>
                 </template>
                 <template v-else>
+                  <dt>等待关键帧 / 跳过视频帧</dt>
+                  <dd>
+                    {{ r.waiting ? "是" : "否" }} /
+                    {{ r.stats.skippedVideoFrames }}
+                  </dd>
                   <dt>解复用错误 / 队列丢包</dt>
                   <dd>{{ r.stats.decodeErrors }} / {{ r.stats.queueDrops }}</dd>
                 </template>

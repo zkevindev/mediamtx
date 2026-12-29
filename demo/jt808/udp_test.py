@@ -63,7 +63,7 @@ def samples(work):
     return v, a
 
 
-def send_frame(sock, seq, ts, kind, payload, *, scramble=False):
+def send_frame(sock, seq, ts, kind, payload, *, scramble=False, repeat=False, first_only=False):
     batch = []
     for offset in range(0, len(payload), 950):
         part = payload[offset:offset+950]
@@ -76,9 +76,18 @@ def send_frame(sock, seq, ts, kind, payload, *, scramble=False):
             data += struct.pack(">HH", ts % 1000, 100)
         batch.append(data + struct.pack(">H", len(part)) + part)
         seq = (seq + 1) & 65535
+        if first_only:
+            assert not last
+            break
     if scramble:
         # The very first datagram is a continuation after the sequence wrap.
         batch[:2] = [batch[1], batch[1], batch[0], batch[0]]
+    if repeat:
+        # A TCP gateway repeats a delayed first fragment while the frame
+        # is still incomplete, and an adjacent copy of the last fragment.
+        assert len(batch) >= 3
+        batch.insert(2, batch[0])
+        batch.append(batch[-1])
     for packet in batch:
         sock.sendall(packet)
     return seq
@@ -174,10 +183,32 @@ def exercise(control, api, rtsp, port, v, a):
             wait_for(lambda: request(url)["source"]["skippedVideoFrames"] == 3)
             assert request(url)["source"]["decodeErrors"] == 2
             assert request(path_url)["inboundVideoFrames"] == before["inboundVideoFrames"]+1
-            send_frame(sock, seq, ts+500, 0, v[0][0])
+            seq = send_frame(sock, seq, ts+500, 0, v[0][0])
             wait_for(lambda: request(url)["state"] == "online")
             assert request(url)["id"] == session["id"]
             print("PASS JT808 waitingMedia, gap, audio continuity, malformed video and keyframe recovery")
+
+            # Abandon a fragmented frame without skipping a packet number.
+            # An interrupted audio frame must not stop video prediction.
+            wait_for(lambda: request(path_url)["inboundVideoFrames"] == before["inboundVideoFrames"]+2)
+            frames = request(path_url)["inboundVideoFrames"]
+            seq = send_frame(sock, seq, ts+600, 3, bytes(1000), first_only=True)
+            seq = send_frame(sock, seq, ts+610, 3, a[0][0])
+            seq = send_frame(sock, seq, ts+700, 1, v[1][0])
+            wait_for(lambda: request(path_url)["inboundVideoFrames"] == frames+1)
+            status = request(url)
+            assert status["state"] == "online" and status["source"]["decodeErrors"] == 3, status
+            assert status["source"]["skippedVideoFrames"] == 3
+            seq = send_frame(sock, seq, ts+800, 0, v[0][0], first_only=True)
+            seq = send_frame(sock, seq, ts+900, 1, v[2][0])
+            wait_for(lambda: request(url)["source"]["skippedVideoFrames"] == 4)
+            status = request(url)
+            assert status["state"] == "waitingKeyFrame" and status["source"]["decodeErrors"] == 4, status
+            assert status["source"]["missingPackets"] == 1 and request(path_url)["inboundVideoFrames"] == frames+1
+            send_frame(sock, seq, ts+1000, 0, v[0][0])
+            wait_for(lambda: request(path_url)["inboundVideoFrames"] == frames+2)
+            assert request(url)["state"] == "online"
+            print("PASS interrupted audio and video fragments with continuous sequence numbers")
         stopped = task.submit(request, url, method="DELETE")
         seq, body = receive(conn, 0x9102)
         assert body == bytes([2, 0, 0, 0])

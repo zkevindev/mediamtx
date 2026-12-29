@@ -43,16 +43,19 @@ def exercise(work, ctrl, api, rtsp, port):
         send(conn, 1, 3, struct.pack(">HHB", serial, 0x9101, 0))
         session = opened.result()
         status = api + "/jt1078/get/" + session["stream"]
+        copies = 0
         for size, video in [("320x180", sub), ("640x360", list(packets(main)))]:
             with socket.create_connection((HOST, tcp), timeout=6) as out:
-                seq, reader = 155, None
+                seq, reader = 65535, None
                 # The first P picture must not make a new video socket online.
                 seq = send_frame(out, seq, 0, 1, video[1][0])
                 wait_for(lambda: request(url)["state"] == "waitingKeyFrame")
                 assert not request(url)["online"]
                 for i in range(180):
                     data, key = video[i % len(video)]
-                    seq = send_frame(out, seq, i*100, 0 if key else 1, data)
+                    seq = send_frame(out, seq, i*100, 0 if key else 1, data, repeat=key)
+                    if key:
+                        copies += 2
                     time.sleep(0.05)
                     if i == 12:
                         wait_for(lambda: request(status)["data"]["online"])
@@ -60,8 +63,12 @@ def exercise(work, ctrl, api, rtsp, port):
                     if i >= 30 and reader.done():
                         break
                 reader.result()
+                wait_for(lambda: request(url)["source"]["latePackets"] == copies)
                 current = request(status)["data"]
                 assert current["id"] == session["id"] and current["source"]["decodeErrors"] == 0
+                assert current["source"]["missingPackets"] == current["source"]["reorderedPackets"] == 0
+                assert current["source"]["latePackets"] == copies > 0
+                print("PASS TCP duplicate fragments, cumulative copies", copies)
                 if size == "640x360":
                     break
                 job = task.submit(request, url + "/switch?streamType=main", {})

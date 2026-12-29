@@ -58,7 +58,46 @@ func writeHTTPStats(out *strings.Builder, stats protocolstats.Snapshot, path str
 	}
 }
 
+func writeVideoRecovery(out *strings.Builder, prefix string, labels string, waiting bool, skipped uint64) {
+	var value int64
+	if waiting {
+		value = 1
+	}
+	metric(out, prefix+"_waiting_key_frame", labels, value)
+	metric(out, prefix+"_skipped_video_frames", labels, int64(skipped))
+}
+
+func writeJT1078Stats(out *strings.Builder, seen map[string]bool, name string, j *defs.APIJT1078Source) {
+	// Neither the SIM nor the remote endpoint belongs in a time-series label.
+	labels := formatLabels(map[string]string{"name": name, "transport": j.Transport})
+	metric(out, "jt1078_inbound_packets", labels, int64(j.InboundPackets))
+	metric(out, "jt1078_inbound_bytes", labels, int64(j.InboundBytes))
+	metric(out, "jt1078_missing_packets", labels, int64(j.MissingPackets))
+	metric(out, "jt1078_reordered_packets", labels, int64(j.ReorderedPackets))
+	metric(out, "jt1078_late_packets", labels, int64(j.LatePackets))
+	metric(out, "jt1078_decode_errors", labels, int64(j.DecodeErrors))
+	metric(out, "jt1078_queue_drops", labels, int64(j.QueueDrops))
+	metric(out, "jt1078_outbound_packets", labels, int64(j.OutboundPackets))
+	metric(out, "jt1078_outbound_bytes", labels, int64(j.OutboundBytes))
+	writeVideoRecovery(out, "jt1078", labels, j.WaitingKeyFrame, j.SkippedVideoFrames)
+
+	labels = formatLabels(map[string]string{"localAddr": j.LocalAddr, "transport": j.Transport})
+	if seen[labels] {
+		return
+	}
+	seen[labels] = true
+	l := &j.Listener
+	metric(out, "jt1078_listener_routes", labels, int64(l.Routes))
+	metric(out, "jt1078_listener_packets", labels, int64(l.Packets))
+	metric(out, "jt1078_listener_bytes", labels, int64(l.Bytes))
+	metric(out, "jt1078_listener_unknown_route_packets", labels, int64(l.UnknownRoutes))
+	metric(out, "jt1078_listener_filtered_packets", labels, int64(l.FilteredPackets))
+	metric(out, "jt1078_listener_invalid_packets", labels, int64(l.InvalidPackets))
+	metric(out, "jt1078_listener_queue_drops", labels, int64(l.QueueDrops))
+}
+
 func writePathStats(out *strings.Builder, paths []defs.APIPath, filter string) {
+	seenJT := make(map[string]bool)
 	seen := make(map[string]bool)
 	for i := range paths {
 		p := &paths[i]
@@ -80,7 +119,13 @@ func writePathStats(out *strings.Builder, paths []defs.APIPath, filter string) {
 				metric(out, "paths_tracks", formatLabels(labels), codecs[codec])
 			}
 		}
-		if p.Source == nil || p.Source.GB28181 == nil {
+		if p.Source == nil {
+			continue
+		}
+		if p.Source.JT1078 != nil {
+			writeJT1078Stats(out, seenJT, p.Name, p.Source.JT1078)
+		}
+		if p.Source.GB28181 == nil {
 			continue
 		}
 		g := p.Source.GB28181
@@ -90,6 +135,9 @@ func writePathStats(out *strings.Builder, paths []defs.APIPath, filter string) {
 		metric(out, "gb28181_inbound_bytes", labels, int64(g.InboundBytes))
 		metric(out, "gb28181_rtp_packets", labels, int64(g.InboundRTPPackets))
 		metric(out, "gb28181_rtp_packets_lost", labels, int64(g.InboundRTPPacketsLost))
+		metric(out, "gb28181_rtp_packets_reordered", labels, int64(g.InboundRTPPacketsReordered))
+		metric(out, "gb28181_rtp_packets_late", labels, int64(g.InboundRTPPacketsLate))
+		writeVideoRecovery(out, "gb28181", labels, g.WaitingKeyFrame, g.SkippedVideoFrames)
 		metric(out, "gb28181_rtp_packets_in_error", labels, int64(g.InboundRTPPacketsInError))
 		metric(out, "gb28181_decode_errors", labels, int64(g.DecodeErrors))
 		metric(out, "gb28181_queue_drops", labels, int64(g.QueueDrops))

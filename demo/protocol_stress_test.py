@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "gb28181"), str(HERE / "jt808")]
@@ -59,6 +60,9 @@ class Terminal:
                 order = [6, 6, 5]
             elif n == 6:
                 return
+        elif n == 6:
+            # Same sequence numbers across routes, on opposite sides of wrap.
+            order = [6, 4, 6]
         for index in order:
             header = struct.pack(">4sBBH6sBBQH", b"01cd", 0x81, 0x86, (65530+index) % 65536,
                                  self.bcd, 1, 0x30, 20*index, 160)
@@ -75,7 +79,12 @@ class Terminal:
         assert job.result()["id"] == self.target["id"]
 
 
-def cycle(devices, api, ctrl, port, cam, base, ps, tcp, duration):
+def route_metrics(port):
+    with urllib.request.urlopen(f"http://{HOST}:{port}/metrics?type=protocols", timeout=5) as res:
+        return [line for line in res.read().decode().splitlines() if line.startswith("jt1078_")]
+
+
+def cycle(devices, api, ctrl, port, cam, base, ps, tcp, duration, metrics_port):
     shared = {"tcp": gb.free_port(), "udp": gb.free_port(socket.SOCK_DGRAM)}
     with contextlib.ExitStack() as stack:
         pool = stack.enter_context(ThreadPoolExecutor(len(devices)+1))
@@ -123,15 +132,22 @@ def cycle(devices, api, ctrl, port, cam, base, ps, tcp, duration):
         sessions = request(api + "/jt1078/list")["data"]
         assert len(sessions) == len(devices)
         by_id = {s["id"]: s for s in sessions}
+        metrics = route_metrics(metrics_port)
+        listeners = [line for line in metrics if line.startswith("jt1078_listener_routes{")]
+        assert len(listeners) == len(shared), listeners
         for d in devices:
             session = by_id[d.target["id"]]
             j = session["source"]
             assert session["online"] and session["stream"] == d.target["stream"]
             assert j["sim"] == d.sim.zfill(12) and j["transport"] == d.transport
             assert j["listener"]["routes"] == sum(peer.transport == d.transport for peer in devices)
-            assert j["inboundPackets"] == frames + int(d.transport == "udp")
-            assert j["reorderedPackets"] == j["latePackets"] == int(d.transport == "udp")
+            copies = 1 if d.transport == "udp" else 2
+            assert j["inboundPackets"] == frames + copies
+            assert j["latePackets"] == copies and j["reorderedPackets"] == int(d.transport == "udp")
             assert j["missingPackets"] == j["decodeErrors"] == j["queueDrops"] == 0
+            assert f'jt1078_late_packets{{name="{session["stream"]}",transport="{d.transport}"}} {copies}' in metrics
+            assert (f'jt1078_listener_routes{{localAddr="{j["localAddr"]}",transport="{d.transport}"}} '
+                    f'{j["listener"]["routes"]}') in listeners
         stops = [workers.submit(d.stop, pool) for d in devices]
         hangup = pool.submit(gb.http, url, "DELETE")
         cam.answer("BYE")
@@ -142,6 +158,7 @@ def cycle(devices, api, ctrl, port, cam, base, ps, tcp, duration):
     assert not gb.http(base + "/sessions") and not request(api + "/gb28181/list")["data"]
     assert not request(api + "/gb28181/send/list")["items"]
     assert not request(api + "/paths/list")["items"]
+    assert not route_metrics(metrics_port)
     print(f"PASS {mode} PS, {len(devices)} JT routes, {frames} frames per source, no remaining sessions")
 
 
@@ -150,7 +167,8 @@ def main(work, args):
     ps = gb.media_vectors(work)
     subprocess.run(["go", "build", "-race", "-tags", "gb35114", "-o", work / "sip", "."], cwd=gb.HERE, check=True)
     devices = [Terminal(i+1) for i in range(args.terminals)]
-    with platform(work) as (ctrl, api, _, _, port, _):
+    metrics_port = gb.free_port()
+    with platform(work, metrics_port=metrics_port) as (ctrl, api, _, _, port, _):
         sip, web = gb.free_port(socket.SOCK_DGRAM), gb.free_port()
         base = f"http://{HOST}:{web}"
         with gb.service(["./sip", "-sip-port", str(sip), "-http", f"{HOST}:{web}", "-mtx", api[:-3],
@@ -160,7 +178,7 @@ def main(work, args):
                 camera = gb.Camera(gb.DeviceSocket(sock, False), sip)
                 gb.register(camera, work, 3600)
                 for i in range(args.rounds):
-                    cycle(devices, api, ctrl, port, camera, base, ps, bool(i % 2), args.seconds)
+                    cycle(devices, api, ctrl, port, camera, base, ps, bool(i % 2), args.seconds, metrics_port)
                 gb.register(camera, work, 0)
                 assert not gb.http(base + "/devices")
 
