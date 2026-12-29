@@ -63,25 +63,51 @@ jobs:
           cache-dependency-path: |
             go.sum
             demo/gb28181/go.sum
+            demo/jt808/go.sum
+
+      - working-directory: demo/jt808
+        run: |
+          go mod tidy -diff
+          go vet ./...
+          go test -race ./...
 
       - working-directory: demo/gb28181
         run: |
           go mod tidy -diff
           go vet ./...
           go test -race ./...
+          go vet -tags gb35114 ./...
+          go test -race -tags gb35114 ./...
 
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg openssl
 
       - run: go generate ./...
 
-      - name: Keep SIP signaling out of the MediaMTX binary
+      - name: Keep device signaling out of the MediaMTX binary
         shell: bash
         run: |
           deps=$(go list -deps .)
-          if grep -E '^github\.com/(emiago/sipgo|bluenviron/mediamtx/demo/gb28181)(/|$)' <<< "$deps"; then
-            echo "GB28181 signaling belongs in the independent controller."
+          if grep -E '^github\.com/(emiago/sipgo|mickeyzzc/gb28181-go|emmansun/gmsm|bluenviron/mediamtx/demo/(gb28181|jt808))(/|$)' <<< "$deps"; then
+            echo "Device signaling belongs in the independent controllers."
             exit 1
           fi
+          deps=$(go -C demo/gb28181 list -deps .)
+          if grep -E '^github\.com/(mickeyzzc/gb28181-go|emmansun/gmsm)(/|$)' <<< "$deps"; then
+            echo "The default SIP demo must build without the experimental GB 35114 libraries."
+            exit 1
+          fi
+
+      - name: Verify GB 35114 signaling and offline SVAC vectors with OpenSSL
+        run: python3 -B demo/gb28181/gb35114_test.py
+
+      - name: Verify JT808 negotiation, media recovery, talk and recording uploads
+        run: |
+          python3 -B demo/jt808/udp_test.py
+          python3 -B demo/jt808/recovery_test.py
+          python3 -B demo/jt808/upload_test.py
+
+      - name: Exercise both controllers concurrently against one media server
+        run: python3 -B demo/protocol_stress_test.py
 
       - run: python3 -B demo/gb28181/controls_test.py
       - run: python3 -B demo/gb28181/smoke_test.py
