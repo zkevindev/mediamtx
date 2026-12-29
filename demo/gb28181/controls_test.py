@@ -22,6 +22,10 @@ def controls(pool, cam, base):
     assert "A50F010A808000BF" in cam.answer("MESSAGE")
     assert "A50F0100000000B5" in cam.answer("MESSAGE")
     move.result()
+    focus = pool.submit(http, f"{root}/ptz/{ch}", "POST", dict(action="focusNear", speed=64, durationMs=300))
+    assert "A50F014240000037" in cam.answer("MESSAGE")
+    assert "A50F0140000000F5" in cam.answer("MESSAGE")
+    focus.result()
     for method, action in [("POST", "Record"), ("DELETE", "StopRecord")]:
         job = pool.submit(http, f"{root}/record/{ch}", method)
         assert f"<RecordCmd>{action}</RecordCmd>" in cam.answer("MESSAGE")

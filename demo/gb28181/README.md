@@ -117,7 +117,9 @@ curl http://127.0.0.1:9997/v3/stats
 
 ## 云台控制
 
-在已注册的设备上调用，无需先点播。方向为 `up`、`down`、`left`、`right` 及 `upLeft` 等四个斜向，速度 1～255。`zoomIn` 和 `zoomOut` 速度 1～15。移动及变倍必须指定 100～3000 毫秒的时长。平台到时或请求中断时尝试发送停止，同通道并发移动返回 409。网络故障时无法保证设备停转。可用 `stop` 主动停止，或用 `preset` 调用已有预置位 1～255。
+在已注册的设备上调用，无需先点播。方向为 `up`、`down`、`left`、`right` 及 `upLeft` 等四个斜向，速度 1～255。`zoomIn` 和 `zoomOut` 速度 1～15。移动及变倍必须指定 100～3000 毫秒的时长。平台到时或请求中断时尝试发送停止，同通道并发移动返回 409。网络故障时无法保证设备停转。可用 `stop` 主动停止，或用 `preset` 调用已有预置位 1～255。`presetSet` 保存当前位置，`presetDelete` 删除指定预置位，两者均使用 `preset` 参数并会更改设备配置。
+
+`focusNear`、`focusFar`、`irisOpen`、`irisClose` 控制聚焦和光圈，速度 1～255。时长限制与移动相同，到时自动发送镜头停止指令，也可传入 `lensStop`。
 
 ```sh
 curl -X POST "$base/devices/$device/ptz/$channel" -H 'Content-Type: application/json' \

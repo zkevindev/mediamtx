@@ -20,22 +20,27 @@ func (c ptzCommand) encode() (string, error) {
 	code, ok := map[string]byte{
 		"stop": 0, "right": 1, "left": 2, "down": 4, "up": 8,
 		"downRight": 5, "downLeft": 6, "upRight": 9, "upLeft": 10,
-		"zoomIn": 16, "zoomOut": 32, "preset": 0x82,
+		"zoomIn": 16, "zoomOut": 32,
+		"lensStop": 0x40, "focusFar": 0x41, "focusNear": 0x42, "irisOpen": 0x44, "irisClose": 0x48,
+		"presetSet": 0x81, "preset": 0x82, "presetDelete": 0x83,
 	}[c.Action]
 	if !ok {
 		return "", errors.New("unknown PTZ action")
 	}
 	b := [8]byte{0xa5, 0x0f, 1, code}
 	switch code {
-	case 0, 0x82:
-		if c.DurationMS != 0 || c.Speed != 0 || (code == 0 && c.Preset != 0) ||
-			(code == 0x82 && (c.Preset < 1 || c.Preset > 255)) {
-			return "", errors.New("stop takes no parameters, preset requires a number from 1 to 255")
+	case 0, 0x40:
+		if c.DurationMS != 0 || c.Speed != 0 || c.Preset != 0 {
+			return "", errors.New("stop takes no parameters")
+		}
+	case 0x81, 0x82, 0x83:
+		if c.DurationMS != 0 || c.Speed != 0 || c.Preset < 1 || c.Preset > 255 {
+			return "", errors.New("preset requires a number from 1 to 255")
 		}
 		b[5] = byte(c.Preset)
 	default:
 		if c.Preset != 0 || c.DurationMS < 100 || c.DurationMS > 3000 ||
-			c.Speed < 1 || c.Speed > 255 || (code >= 16 && c.Speed > 15) {
+			c.Speed < 1 || c.Speed > 255 || (code&0x30 != 0 && c.Speed > 15) {
 			return "", errors.New("expected durationMs 100-3000 and speed 1-255 (zoom 1-15)")
 		}
 		if code&3 != 0 {
@@ -68,7 +73,7 @@ func (p *platform) ptz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if c.Action != "stop" {
+	if c.Action != "stop" && c.Action != "lensStop" {
 		key := t.device + "/" + t.channel
 		if _, busy := p.moving.LoadOrStore(key, struct{}{}); busy {
 			http.Error(w, "PTZ in progress", 409)
@@ -87,7 +92,12 @@ func (p *platform) ptz(w http.ResponseWriter, r *http.Request) {
 			<-ctx.Done()
 		}
 		cancel()
-		stop, _ := (ptzCommand{Action: "stop"}).encode()
+		action := "stop"
+		switch c.Action {
+		case "focusFar", "focusNear", "irisOpen", "irisClose":
+			action = "lensStop"
+		}
+		stop, _ := (ptzCommand{Action: action}).encode()
 		err = errors.Join(err, p.deviceControl(context.Background(), t, stop))
 	}
 	if err != nil {
