@@ -33,9 +33,10 @@ UDP 测试内置一个最小 808 终端，完成注册鉴权后从 `0x9101` 读�
 
 ```sh
 python3 -Bu demo/protocol_stress_test.py --terminals 16 --rounds 12 --seconds 3
+python3 -Bu demo/protocol_stress_test.py --terminals 128 --rounds 2 --seconds 110 --profile
 ```
 
-该脚本还需支持 SM2、SM3 和 SM4 的 OpenSSL。两个独立控制器共用一个启用竞态检测的媒体进程。每轮交替使用 UDP、TCP 接收签名点播后的合成加密 PS，多台 JT808 终端同时共用 JT1078 端口。检查心跳、UDP 乱序恢复、TCP 重复包计数、断线重鉴权、旧会话拒绝和所有路径回收。参数分别控制终端数、轮数和每轮的目标发送秒数。
+该脚本还需支持 SM2、SM3 和 SM4 的 OpenSSL。两个独立控制器共用一个启用竞态检测的媒体进程。每轮交替使用 UDP、TCP 接收签名点播后的合成加密 PS，多台 JT808 终端同时共用 JT1078 端口。检查心跳、UDP 乱序恢复、TCP 重复包计数、断线重鉴权、旧会话拒绝和所有路径回收。参数分别控制终端数（2 到 256）、轮数和每轮的目标发送秒数。模拟终端每 1,000 帧发送一次 JT808 心跳，国标模拟器每 30 秒发送签名心跳。`--profile` 在本机临时端口启用 pprof，逐轮检查收流协程是否退出，并报告垃圾回收后的堆大小和协程总数。每路车载媒体为 8 kHz G.711 单声道，结果不能外推为相同路数的高清视频容量。
 
 JT1078 与 GB28181 共用 UDP 乱序处理代码，每路独立维护序号和超时。可用[乱序基准](../gb28181/REORDER.md)单独测量每包处理耗时和分配量。JT808 信令分包重组由独立控制器处理。
 
@@ -104,6 +105,8 @@ curl -fsS -X POST "$dev/live/1"
 curl -fsS "$dev/live/1"
 curl -fsS http://127.0.0.1:9997/v3/jt1078/get/jt/13800000001/live/1
 ```
+
+控制器开流时可传 `sequenceMode`，例如 `POST /devices/13800000001/live/1?transport=udp&sequenceMode=separate`。默认 `shared` 使用同一套音视频序号，`separate` 适配音视频分别编号的设备，`all` 适配透明数据也参与统一编号的设备。三种方式均不转发透明数据。控制器只将此参数交给收流端，不修改终端指令。可从开流后的查询接口读取 `source.sequenceMode`。
 
 开流成功返回 `id`、`stream`、`port`、`transport` 和 `record`，表示已分配端口且收到终端成功应答。等 `data.online` 为真且对应路径的收包数和视频帧数增长后再播放。播放器退出后发停止指令。
 

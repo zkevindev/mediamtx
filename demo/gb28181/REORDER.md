@@ -1,6 +1,6 @@
 # UDP 乱序性能测试
 
-GB/T 28181 和 JT/T 1078 各自按会话维护 16 位序号。顺序包直接交付，相邻两个包换序时只需暂存一个包。出现更复杂的乱序时才分配 64 个槽位，按序号循环复用。首次发现缺口时就确定它的到期时间，补齐较早的缺口不会把后面的等待时间重置为 80 毫秒。JT/T 1078 还会复用会话的超时计时器。
+GB/T 28181 和 JT/T 1078 使用 16 位序号。顺序包直接交付，相邻两个包换序时只需暂存一个包。出现更复杂的乱序时才分配 64 个槽位，按序号循环复用。首次发现缺口时就确定它的到期时间，补齐较早的缺口不会把后面的等待时间重置为 80 毫秒。收包和计时器同时就绪时，先跳过已经到期的缺包，再处理新包。JT/T 1078 选择 [`separate` 模式](../../docs/3-publish/24-jt1078.md#packet-numbering)时，音频和视频各自使用独立的窗口和计时器。
 
 通用 `udp+rtp` 使用 [gortsplib 自带的重排窗口](../../docs/3-publish/13-rtp.md)。下面的微基准只测量 GB/T 28181 和 JT/T 1078 共用的 [Reorderer](../../internal/protocols/udp/reorder.go)。
 
@@ -13,7 +13,7 @@ go test ./internal/protocols/udp -run '^$' -bench '^BenchmarkReorder$' -benchmem
 python3 -B demo/gb28181/reorder_bench.py
 ```
 
-要和本次修改前的 `e7488c90` 对照，可用 Go 的 overlay 让两版运行同一份基准。下面的命令读取 Git 中的旧文件，不改工作区。需要本地有该提交，并已按项目说明生成构建所需的资源。
+要单独对比当前重排器与 `e7488c90` 的实现，可用 Go 的 overlay 让两版运行同一份基准，保持收流和转推代码相同。下面的命令读取 Git 中的旧文件，不改工作区。需要本地有该提交，并已按项目说明生成构建所需的资源。
 
 ```sh
 out=$(mktemp -d)
@@ -22,8 +22,7 @@ import json, pathlib, subprocess, sys
 
 out = pathlib.Path(sys.argv[1]).resolve()
 files = {}
-for name in ("protocols/udp/reorder.go", "protocols/udp/reorder_test.go",
-             "staticsources/jt1078/source.go", "staticsources/rtp/source.go", "staticsources/rtp/format.go"):
+for name in ("protocols/udp/reorder.go", "protocols/udp/reorder_test.go"):
     path = "internal/" + name
     old = out / name.replace("/", "_")
     old.write_bytes(subprocess.check_output(["git", "show", "e7488c90:" + path]))
@@ -44,11 +43,17 @@ python3 -B demo/gb28181/reorder_bench.py --rounds 7 "$out/old" "$out/new"
 python3 -B demo/gb28181/reorder_bench.py --rounds 7 "$out/new" "$out/old"
 ```
 
-## 重排耗时
+## 超时边界修复后复测
+
+2026-12-30 在 Apple M3、macOS arm64、Go 1.27.0 上单核运行上述微基准，使用 `-benchtime 250ms -count 3`。顺序收包耗时中位数为 4.33 ns/包。窗口复用时，顺序、相邻换序、突发乱序、稀疏缺口和丢包各组均为 0 B/op、0 allocs/op。新建窗口遇到 16 包倒序时分配一次 2,304 字节。每次操作输入 64 个测试包，结果仅包含重排与输出核验。
+
+## 历史版本重排耗时
+
+下表和四路转推结果记录的是 `e7488c90` 到 `f525e3c9` 的优化。后续版本增加了收包时的到期检查和发送端过滤。按上面的命令复测当前版本时，请以新输出为准。
 
 2026-12-30 在 Apple M3（8 核）、macOS arm64、Go 1.27.0 上测量。使用默认编译优化，关闭竞态检测，`GOMAXPROCS=1`，先旧后新交替 7 轮。测试机同时运行桌面应用。每格为每包纳秒数的中位数和最小到最大值，越低越好。
 
-| 场景                       |              原版 ns/包 |           本次 ns/包 | 中位耗时降幅 |
+| 场景                       |              原版 ns/包 |           新版 ns/包 | 中位耗时降幅 |
 | -------------------------- | ----------------------: | -------------------: | -----------: |
 | 顺序收包                   |       4.61（4.58–4.66） |    3.81（3.77–4.01） |        17.4% |
 | 每 64 包互换一对           |       6.10（6.09–6.35） |    4.42（4.39–4.50） |        27.6% |
@@ -73,7 +78,7 @@ python3 -B demo/gb28181/reorder_bench.py --rounds 7 "$out/new" "$out/old"
 
 两版交替运行 7 轮，再交换顺序运行 7 轮。每版逐包核验 134,400 个数据报（含预热），全部匹配。下表先计算每轮的 P50、P95，再分别列出 14 轮的中位数和范围。
 
-| 每批 64 包 |              原版 ms |              本次 ms |
+| 每批 64 包 |              原版 ms |              新版 ms |
 | ---------- | -------------------: | -------------------: |
 | P50        | 1.498（1.295–1.883） | 1.477（1.302–1.814） |
 | P95        | 3.987（3.412–4.519） | 4.080（3.142–4.922） |
