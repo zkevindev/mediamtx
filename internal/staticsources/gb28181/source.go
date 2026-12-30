@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,7 @@ type Source struct {
 type peer struct {
 	addr string
 	ssrc uint32
+	udp  netip.AddrPort
 }
 
 // Log implements logger.Writer.
@@ -302,7 +304,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	ssrc := u.SSRC
 	var decoder gb28181.Decoder
 	var sequence tcp.Sequence[uint32]
-	started := false
+	var sender *peer
 	deliver := func(pkts []*rtp.Packet) error {
 		for _, p := range pkts {
 			if u.Passthrough {
@@ -385,14 +387,27 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			(ssrc != nil && pkt.SSRC != *ssrc) {
 			continue
 		}
+		// Bind only after validating RTP. On shared ports, several datagrams
+		// may already be queued before dispatch can see the first sender.
+		if !u.TCP && sender != nil && sender.udp != addr.(*net.UDPAddr).AddrPort() {
+			if l := s.shared.Load(); l != nil {
+				l.mu.Lock()
+				l.stats.FilteredPackets++
+				l.mu.Unlock()
+			}
+			continue
+		}
 		if r := s.Receiver; r != nil {
 			r.lastActivity.Store(int64(time.Since(r.start)))
 		}
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))
-		if !started {
-			s.peer.Store(&peer{addr.String(), pkt.SSRC})
-			started = true
+		if sender == nil {
+			sender = &peer{addr: addr.String(), ssrc: pkt.SSRC}
+			if !u.TCP {
+				sender.udp = addr.(*net.UDPAddr).AddrPort()
+			}
+			s.peer.Store(sender)
 			ssrc = new(pkt.SSRC)
 			if err = setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
 				return err

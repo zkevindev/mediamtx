@@ -146,6 +146,12 @@ func (l *listener) dispatch(buf []byte, addr net.Addr, ip net.IP, conn net.Conn)
 		l.stats.FilteredPackets++
 		return false
 	}
+	if conn == nil {
+		if sender := r.source.peer.Load(); sender != nil && sender.udp != addr.(*net.UDPAddr).AddrPort() {
+			l.stats.FilteredPackets++
+			return false
+		}
+	}
 	// Reserve a slot for the TCP session boundary.
 	if len(r.packets) < cap(r.packets)-1 {
 		r.owner = conn
