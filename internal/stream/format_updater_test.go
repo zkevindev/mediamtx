@@ -117,11 +117,18 @@ func TestFormatUpdater(t *testing.T) {
 			strm.AddReader(r)
 			defer strm.RemoveReader(r)
 
+			oldPlayback := strm.RTSPPlaybackDesc()
+			require.Same(t, oldPlayback, strm.RTSPPlaybackDesc())
 			subStream.WriteUnit(media, forma, u)
 
 			<-recv
 
 			outDesc := strm.OutDescCopy()
+			playback := strm.RTSPPlaybackDesc()
+			require.NotSame(t, oldPlayback, playback)
+			require.NotEqual(t, oldPlayback, playback)
+			require.Same(t, playback, strm.RTSPPlaybackDesc())
+			require.Equal(t, outDesc, playback)
 
 			// Verify that format parameters were updated
 			switch ca {

@@ -119,18 +119,19 @@ func (m *muxer) writeInit() error {
 	if !m.started {
 		m.w.Header().Set("Content-Type", mime+`; codecs="`+strings.Join(params, ",")+`"`)
 	}
-	return m.send()
+	return m.send(m.buf.Bytes())
 }
 
-func (m *muxer) send() error {
-	if _, err := m.w.Write(m.buf.Bytes()); err != nil {
+func (m *muxer) send(data []byte) error {
+	if _, err := m.w.Write(data); err != nil {
 		return err
 	}
 	return http.NewResponseController(m.w).Flush()
 }
 
 func (m *muxer) flush() error {
-	part := fmp4.Part{SequenceNumber: m.sequence + 1}
+	var tracks [2]*fmp4.PartTrack
+	part := fmp4.Part{SequenceNumber: m.sequence + 1, Tracks: tracks[:0]}
 	for _, t := range []*track{m.video, m.audio} {
 		if t != nil && t.part != nil {
 			part.Tracks = append(part.Tracks, t.part)
@@ -141,16 +142,29 @@ func (m *muxer) flush() error {
 		return nil
 	}
 	m.sequence++
+	// trun data offsets are signed 32-bit. Leave exceptional sizes to
+	// the general writer instead of truncating an offset.
+	size := m.size
 	m.size = 0
-	m.buf.Reset()
-	if err := part.Marshal(&m.buf); err != nil {
-		return err
+	if size > math.MaxInt32/2 {
+		m.buf.Reset()
+		if err := part.Marshal(&m.buf); err != nil {
+			return err
+		}
+		return m.send(m.buf.Bytes())
 	}
-	return m.send()
+	buf := fragmentPool.Get().(*[]byte)
+	*buf = appendFragment(*buf, part, size)
+	err := m.send(*buf)
+	if cap(*buf) <= 256<<10 {
+		fragmentPool.Put(buf)
+	}
+	return err
 }
 
 // Hold one sample per track to derive its duration from the next decode timestamp.
-// Flush at about 150 ms or earlier for high bitrates.
+// Flush the opening video fragment as soon as its keyframe duration is known so
+// clients can decode immediately, then batch at about 150 ms.
 func (m *muxer) push(t *track, dts int64, sample *fmp4.Sample) error {
 	dts -= t.origin
 	if dts < 0 {
@@ -167,7 +181,9 @@ func (m *muxer) push(t *track, dts int64, sample *fmp4.Sample) error {
 		}
 		t.part.Samples = append(t.part.Samples, t.pending)
 		m.size += len(t.pending.Payload)
-		if (uint64(dts)-t.part.BaseTime)*1000 >= uint64(t.init.TimeScale)*150 || m.size >= 4<<20 {
+		if (m.sequence == 0 && t == m.video) ||
+			(uint64(dts)-t.part.BaseTime)*1000 >= uint64(t.init.TimeScale)*150 ||
+			m.size >= 4<<20 {
 			if err := m.flush(); err != nil {
 				return err
 			}
@@ -221,7 +237,7 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	if err != nil {
 		return err
 	}
-	payload, err := h264.AVCC(au[skip:]).Marshal()
+	payload, err := u.AVCC(skip)
 	if err != nil {
 		return err
 	}

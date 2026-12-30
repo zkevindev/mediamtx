@@ -12,6 +12,7 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/ntpestimator"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
@@ -188,11 +189,50 @@ func (ss *SubStream) Initialize() error {
 
 // WriteUnit writes a Unit.
 func (ss *SubStream) WriteUnit(inMedia *description.Media, inFormat format.Format, u *unit.Unit) {
+	ss.writeUnit(inMedia, inFormat, u)
+}
+
+// WriteBufferedRTP writes one packet. Only a repacketized H26x FU can lend
+// its input bytes: the decoder joins those fragments into independent storage.
+// Single NALUs and aggregates may still be referenced by readers or the GOP.
+func (ss *SubStream) WriteBufferedRTP(inMedia *description.Media, inFormat format.Format,
+	u *unit.Unit,
+) (borrow, release bool) {
+	pkt := u.RTPPackets[0]
+	if !ss.writeUnit(inMedia, inFormat, u) {
+		return false, false
+	}
+	p := pkt.Payload
+	var flags byte
+	switch inFormat.(type) {
+	case *format.H264:
+		if len(p) <= 2 || p[0]&0x1f != 28 {
+			return false, false
+		}
+		flags = p[1]
+	case *format.H265:
+		if len(p) <= 3 || (p[0]>>1)&0x3f != 49 {
+			return false, false
+		}
+		flags = p[2]
+	default:
+		return false, false
+	}
+
+	// A successful FU end has consumed all previous fragments even when
+	// the access unit is still waiting for its marker. Skip variable-size tails.
+	end := flags&0x40 != 0
+	return !end, end
+}
+
+// The result indicates that a video decoder consumed the input and the
+// original RTP packets were dropped before delivery.
+func (ss *SubStream) writeUnit(inMedia *description.Media, inFormat format.Format, u *unit.Unit) bool {
 	ss.Stream.mutex.RLock()
 	defer ss.Stream.mutex.RUnlock()
 
 	if ss.Stream.subStream != ss {
-		return
+		return false
 	}
 
 	// In always-available streams, offsets are computed when the first unit
@@ -215,5 +255,21 @@ func (ss *SubStream) WriteUnit(inMedia *description.Media, inFormat format.Forma
 	ssm := ss.medias[inMedia]
 	ssf := ssm.formats[inFormat]
 
-	ssf.writeUnit(u, !ss.offline, ss.Stream.rtspStream != nil || ss.Stream.rtspsStream != nil)
+	ok := ssf.writeUnit(u, !ss.offline, ss.Stream.rtspStream != nil || ss.Stream.rtspsStream != nil)
+	return ok && ssf.ps == nil && ssf.rtpDecoder != nil && ssf.streamFormat.rtpEncoder != nil
+}
+
+// UseSharedClock derives NTP for all tracks from a common PTS clock. Call
+// before the first write and only for sources serializing all track writes.
+// Always-available streams manage their own offsets across source changes.
+func (ss *SubStream) UseSharedClock(clockRate int) {
+	if !ss.Stream.ReplaceNTP || ss.Stream.AlwaysAvailable {
+		return
+	}
+	clock := &ntpestimator.Estimator{ClockRate: clockRate}
+	for _, media := range ss.medias {
+		for _, f := range media.formats {
+			f.sharedClock = clock
+		}
+	}
 }

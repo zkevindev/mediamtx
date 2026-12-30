@@ -8,6 +8,15 @@ import (
 	"github.com/pion/rtp"
 )
 
+// VideoFragments describes one immutable, non-key video NALU whose
+// RTP headers will be written by an opted-in RTSP transport.
+type VideoFragments struct {
+	NALU                        []byte
+	PayloadMaxSize, Count, Size int
+	SSRC, Timestamp             uint32
+	Sequence                    uint16
+}
+
 // Unit is an atomic unit of a stream.
 type Unit struct {
 	// relative time
@@ -19,8 +28,15 @@ type Unit struct {
 	// RTP packets
 	RTPPackets []*rtp.Packet
 
+	// True when the stream packetized the whole video access unit. An RTP
+	// input can instead carry just the last packet of a fragmented frame.
+	VideoPacketized bool
+	VideoFragments  *VideoFragments
+
 	// codec-dependent payload
 	Payload Payload
+
+	avcc *sharedAVCC
 }
 
 // NilPayload checks whether the payload is nil.

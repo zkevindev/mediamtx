@@ -7,8 +7,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"github.com/gookit/color"
 )
 
 // Logger is a log handler.
@@ -111,30 +109,30 @@ func itoa(i int, wid int) []byte {
 }
 
 func writePlainTime(buf *bytes.Buffer, t time.Time, useColor bool) {
-	var intbuf bytes.Buffer
+	if useColor {
+		buf.WriteString("\x1b[90m")
+	}
 
 	// date
 	year, month, day := t.Date()
-	intbuf.Write(itoa(year, 4))
-	intbuf.WriteByte('/')
-	intbuf.Write(itoa(int(month), 2))
-	intbuf.WriteByte('/')
-	intbuf.Write(itoa(day, 2))
-	intbuf.WriteByte(' ')
+	buf.Write(itoa(year, 4))
+	buf.WriteByte('/')
+	buf.Write(itoa(int(month), 2))
+	buf.WriteByte('/')
+	buf.Write(itoa(day, 2))
+	buf.WriteByte(' ')
 
 	// time
 	hour, minute, sec := t.Clock()
-	intbuf.Write(itoa(hour, 2))
-	intbuf.WriteByte(':')
-	intbuf.Write(itoa(minute, 2))
-	intbuf.WriteByte(':')
-	intbuf.Write(itoa(sec, 2))
-	intbuf.WriteByte(' ')
+	buf.Write(itoa(hour, 2))
+	buf.WriteByte(':')
+	buf.Write(itoa(minute, 2))
+	buf.WriteByte(':')
+	buf.Write(itoa(sec, 2))
+	buf.WriteByte(' ')
 
 	if useColor {
-		buf.WriteString(color.RenderString(color.Gray.Code(), intbuf.String()))
-	} else {
-		buf.WriteString(intbuf.String())
+		buf.WriteString("\x1b[0m")
 	}
 }
 
@@ -142,28 +140,28 @@ func writeLevel(buf *bytes.Buffer, level Level, useColor bool) {
 	switch level {
 	case Debug:
 		if useColor {
-			buf.WriteString(color.RenderString(color.Debug.Code(), "DEB"))
+			buf.WriteString("\x1b[0;36mDEB\x1b[0m")
 		} else {
 			buf.WriteString("DEB")
 		}
 
 	case Info:
 		if useColor {
-			buf.WriteString(color.RenderString(color.Green.Code(), "INF"))
+			buf.WriteString("\x1b[32mINF\x1b[0m")
 		} else {
 			buf.WriteString("INF")
 		}
 
 	case Warn:
 		if useColor {
-			buf.WriteString(color.RenderString(color.Warn.Code(), "WAR"))
+			buf.WriteString("\x1b[1;33mWAR\x1b[0m")
 		} else {
 			buf.WriteString("WAR")
 		}
 
 	case Error:
 		if useColor {
-			buf.WriteString(color.RenderString(color.Error.Code(), "ERR"))
+			buf.WriteString("\x1b[97;41mERR\x1b[0m")
 		} else {
 			buf.WriteString("ERR")
 		}

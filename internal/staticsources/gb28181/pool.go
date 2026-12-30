@@ -200,14 +200,14 @@ func (l *listener) readTCP(conn net.Conn) {
 	}()
 
 	ip := conn.RemoteAddr().(*net.TCPAddr).IP
-	buf := make([]byte, 65535)
+	r := newTCPPacketReader(conn)
 	conn.SetReadDeadline(time.Now().Add(l.timeout))
 	for {
-		n, err := readTCPPacket(conn, buf)
+		buf, err := r.read()
 		if err != nil {
 			return
 		}
-		if l.dispatch(buf[:n], conn.RemoteAddr(), ip, conn) {
+		if l.dispatch(buf, conn.RemoteAddr(), ip, conn) {
 			conn.SetReadDeadline(time.Now().Add(l.timeout))
 		}
 	}

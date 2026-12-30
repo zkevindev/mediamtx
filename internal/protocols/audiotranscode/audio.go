@@ -10,7 +10,9 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/opus"
-	"github.com/lalmax-pro/go-audiokit/api"
+	"github.com/lalmax-pro/go-audiokit/aac"
+	"github.com/lalmax-pro/go-audiokit/decoder"
+	"github.com/lalmax-pro/go-audiokit/encoder"
 
 	"github.com/bluenviron/mediamtx/internal/stream"
 	"github.com/bluenviron/mediamtx/internal/unit"
@@ -92,7 +94,7 @@ func (t *timeline) advance(n, rate int64) {
 
 type toAAC struct {
 	muLaw bool
-	enc   *api.UniversalAACEncoder
+	enc   *encoder.AACTranscoder
 	clock timeline
 }
 
@@ -110,12 +112,12 @@ func (c *toAAC) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
 	data := u.Payload.(unit.PayloadG711)
 	if c.clock.input(u, int64(len(data)), 8000, 8000) {
 		c.Close()
-		law := "pcma"
+		codec := uint8(decoder.ALaw)
 		if c.muLaw {
-			law = "pcmu"
+			codec = decoder.MuLaw
 		}
 		var err error
-		c.enc, err = api.NewG711ToAACEncoder(law, 1, 8000)
+		c.enc, err = encoder.NewG711ToAACTranscoder(codec, 1, 8000)
 		if err != nil {
 			return nil, err
 		}
@@ -139,8 +141,9 @@ func (c *toAAC) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
 
 type toOpus struct {
 	config   mpeg4audio.AudioSpecificConfig
-	dec      *api.AACStreamDecoder
-	enc      *api.PCMToOpusEncoder
+	asc      []byte
+	dec      *aac.Decoder
+	enc      *encoder.PCMToOpusEncoder
 	clock    timeline
 	channels uint8
 }
@@ -151,7 +154,7 @@ func (c *toOpus) Close() {
 		c.enc = nil
 	}
 	if c.dec != nil {
-		_ = c.dec.Close()
+		c.dec.Close()
 		c.dec = nil
 	}
 }
@@ -165,10 +168,7 @@ func (c *toOpus) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
 	if c.clock.input(u, int64(len(aus))*mpeg4audio.SamplesPerAccessUnit, int64(cfg.SampleRate), 48000) {
 		c.Close()
 		var err error
-		c.dec, err = api.NewAACStreamDecoder(api.AACDecoderConfig{
-			Transport:  api.AACTransportADTS,
-			SampleRate: uint32(cfg.SampleRate), Channels: cfg.ChannelConfig, DisableImplicitSBR: true,
-		})
+		c.asc, err = cfg.Marshal()
 		if err != nil {
 			return nil, err
 		}
@@ -176,33 +176,34 @@ func (c *toOpus) Transcode(u *unit.Unit) ([]*unit.Unit, error) {
 
 	var out []*unit.Unit
 	for _, au := range aus {
-		adts, err := (mpeg4audio.ADTSPackets{{
-			Type: cfg.Type, SampleRate: cfg.SampleRate, ChannelConfig: cfg.ChannelConfig, AU: au,
-		}}).Marshal()
+		if c.dec == nil {
+			var err error
+			c.dec, err = aac.NewDecoder(c.asc, au, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+		pcm, err := c.dec.Decode(au)
 		if err != nil {
 			return nil, err
 		}
-		pcm, err := c.dec.DecodeChunk(adts)
-		if err != nil {
-			return nil, err
-		}
-		if len(pcm.PCM) == 0 {
+		if len(pcm) == 0 {
 			continue
 		}
 		if c.enc == nil {
-			c.channels = pcm.Channels
-			c.enc, err = api.NewPCMToOpusEncoder(api.PCMToOpusConfig{
-				InputSampleRate: pcm.SampleRate,
+			c.channels = c.dec.Channels()
+			c.enc, err = encoder.NewPCMToOpusEncoder(encoder.PCMToOpusConfig{
+				InputSampleRate: c.dec.SampleRate(),
 				InputChannels:   c.channels, SampleRate: 48000, Channels: cfg.ChannelConfig, BitDepth: 16,
 			})
 			if err != nil {
 				return nil, err
 			}
 		}
-		if pcm.SampleRate != uint32(cfg.SampleRate) || pcm.Channels != c.channels {
+		if c.dec.SampleRate() != uint32(cfg.SampleRate) || c.dec.Channels() != c.channels {
 			return nil, fmt.Errorf("AAC output format changed")
 		}
-		packets, err := c.enc.Encode(pcm.PCM)
+		packets, err := c.enc.Encode(pcm)
 		if err != nil {
 			return nil, err
 		}

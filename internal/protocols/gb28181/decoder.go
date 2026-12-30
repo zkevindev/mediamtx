@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"sync"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
@@ -104,6 +105,10 @@ func parseMap(b []byte) (streamMap, error) {
 	return m, nil
 }
 
+// A bounded PES has a 16-bit length. The scratch is private to one
+// in-progress pack and must never back a frame returned by Decode.
+var videoPrefixPool = sync.Pool{New: func() any { return new([65535]byte) }}
+
 // Decoder reassembles ordered RTP payloads into MPEG-2 program stream packs.
 // Its zero value is ready to use.
 type Decoder struct {
@@ -111,6 +116,14 @@ type Decoder struct {
 	lastSeq       uint16
 	started       bool
 	pending       []byte
+	videoPrefix   *[65535]byte
+	videoDst      []byte
+	videoPos      int
+	videoRem      int
+	videoRawPTS   int64
+	videoRTPTS    uint32
+	videoHasPTS   bool
+	videoFirstPES bool
 	synced        bool
 	streams       streamMap
 	haveMap       bool
@@ -122,8 +135,23 @@ type Decoder struct {
 	haveBase      bool
 }
 
+func (d *Decoder) releaseVideoPrefix() {
+	if d.videoPrefix != nil {
+		videoPrefixPool.Put(d.videoPrefix)
+		d.videoPrefix = nil
+	}
+}
+
 func (d *Decoder) resetPack() {
 	d.pack = Pack{}
+	d.videoDst = nil
+	d.videoPos = 0
+	d.videoRem = 0
+	d.videoRawPTS = 0
+	d.videoRTPTS = 0
+	d.videoHasPTS = false
+	d.videoFirstPES = false
+	d.releaseVideoPrefix()
 	d.audioSize = 0
 }
 
@@ -141,6 +169,10 @@ func (d *Decoder) loseSync() {
 
 func (d *Decoder) flush(packs *[]Pack) {
 	if len(d.pack.Video.Data) != 0 || len(d.pack.Audio) != 0 {
+		if d.videoPrefix != nil {
+			// A marker or a new pack can arrive without another video PES.
+			d.pack.Video.Data = bytes.Clone(d.pack.Video.Data)
+		}
 		d.pack.Discontinuity = d.discontinuity
 		d.discontinuity = false
 		d.pack.VideoType = d.streams.videoType
@@ -150,7 +182,101 @@ func (d *Decoder) flush(packs *[]Pack) {
 	d.resetPack()
 }
 
-func (d *Decoder) parsePES(id byte, b []byte, ts uint32) error {
+func (d *Decoder) commitPTS(hasPTS bool, rawPTS int64, ts uint32) int64 {
+	var pts int64
+	switch {
+	case hasPTS:
+		pts = d.clock.Decode(rawPTS)
+	case d.haveBase:
+		pts = d.ptsBase + int64(int32(ts-d.rtpBase))
+	default:
+		pts = int64(ts)
+	}
+	d.ptsBase, d.rtpBase, d.haveBase = pts, ts, true
+	return pts
+}
+
+func extractPESPTS(b []byte) (int64, bool, error) {
+	if b[1]&0x80 == 0 {
+		return 0, false, nil
+	}
+	if b[2] < 5 {
+		return 0, false, fmt.Errorf("short PES timestamp")
+	}
+	raw := int64(b[3]&0x0e)<<29 | int64(binary.BigEndian.Uint16(b[4:])>>1)<<15 |
+		int64(binary.BigEndian.Uint16(b[6:])>>1)
+	return raw, true, nil
+}
+
+func (d *Decoder) parsePESPTS(b []byte, ts uint32) (int64, error) {
+	raw, hasPTS, err := extractPESPTS(b)
+	if err != nil {
+		return 0, err
+	}
+	return d.commitPTS(hasPTS, raw, ts), nil
+}
+
+// startVideoPES streams a multi-RTP bounded video PES directly into its final
+// frame buffer, avoiding both pending buffer growth and a second full-frame copy.
+func (d *Decoder) startVideoPES(b []byte, size int, ts uint32) (int, error) {
+	if len(b) < 9 {
+		return 0, nil
+	}
+	if b[6]&0xc0 != 0x80 {
+		return 0, fmt.Errorf("invalid PES header")
+	}
+	hdrEnd := 9 + int(b[8])
+	if hdrEnd > size {
+		return 0, fmt.Errorf("invalid PES header")
+	}
+	if len(b) < hdrEnd {
+		return 0, nil
+	}
+	dataLen := size - hdrEnd
+	if dataLen == 0 {
+		return size, nil
+	}
+	prevLen := len(d.pack.Video.Data)
+	if prevLen+dataLen > h264.MaxAccessUnitSize {
+		return 0, fmt.Errorf("video access unit is too large")
+	}
+
+	avail := len(b) - hdrEnd
+	if prevLen == 0 {
+		raw, hasPTS, err := extractPESPTS(b[6:hdrEnd])
+		if err != nil {
+			return 0, err
+		}
+		var dst []byte
+		if dataLen >= 32*1024 && dataLen <= 65535 {
+			d.videoPrefix = videoPrefixPool.Get().(*[65535]byte)
+			dst = d.videoPrefix[:dataLen]
+		} else {
+			dst = make([]byte, dataLen)
+		}
+		copy(dst, b[hdrEnd:])
+		d.videoDst = dst
+		d.videoPos = avail
+		d.videoRem = dataLen - avail
+		d.videoRawPTS = raw
+		d.videoRTPTS = ts
+		d.videoHasPTS = hasPTS
+		d.videoFirstPES = true
+	} else {
+		out := make([]byte, prevLen+dataLen)
+		copy(out, d.pack.Video.Data)
+		d.releaseVideoPrefix()
+		copy(out[prevLen:], b[hdrEnd:])
+		d.pack.Video.Data = nil
+		d.videoDst = out
+		d.videoPos = prevLen + avail
+		d.videoRem = dataLen - avail
+		d.videoFirstPES = false
+	}
+	return len(b), nil
+}
+
+func (d *Decoder) parsePES(id byte, b []byte, ts uint32, last bool) error {
 	if len(b) < 3 || b[0]&0xc0 != 0x80 || 3+int(b[2]) > len(b) {
 		return fmt.Errorf("invalid PES header")
 	}
@@ -164,28 +290,37 @@ func (d *Decoder) parsePES(id byte, b []byte, ts uint32) error {
 		return fmt.Errorf("video access unit is too large")
 	}
 	if id == d.streams.videoID && len(d.pack.Video.Data) != 0 {
-		d.pack.Video.Data = append(d.pack.Video.Data, data...)
+		if d.videoPrefix != nil {
+			// Allocate the combined output once. Do not return an alias of
+			// the prefix, which will be reused by a later pack.
+			out := make([]byte, len(d.pack.Video.Data)+len(data))
+			n := copy(out, d.pack.Video.Data)
+			copy(out[n:], data)
+			d.pack.Video.Data = out
+			d.releaseVideoPrefix()
+		} else {
+			d.pack.Video.Data = append(d.pack.Video.Data, data...)
+		}
 		return nil
 	}
 
-	var pts int64
-	switch {
-	case b[1]&0x80 != 0:
-		if b[2] < 5 {
-			return fmt.Errorf("short PES timestamp")
-		}
-		raw := int64(b[3]&0x0e)<<29 | int64(binary.BigEndian.Uint16(b[4:])>>1)<<15 |
-			int64(binary.BigEndian.Uint16(b[6:])>>1)
-		pts = d.clock.Decode(raw)
-	case d.haveBase:
-		pts = d.ptsBase + int64(int32(ts-d.rtpBase))
-	default:
-		pts = int64(ts)
+	pts, err := d.parsePESPTS(b, ts)
+	if err != nil {
+		return err
 	}
-	d.ptsBase, d.rtpBase, d.haveBase = pts, ts, true
 
 	if id == d.streams.videoID {
-		d.pack.Video = Frame{PTS: pts, Data: bytes.Clone(data)}
+		// The common single-PES frame is already complete. For a large
+		// non-terminal PES, retain at most one bounded payload as scratch
+		// instead of allocating a short-lived first half of the output.
+		if !last && len(data) >= 32*1024 && len(data) <= 65535 {
+			d.videoPrefix = videoPrefixPool.Get().(*[65535]byte)
+			copy(d.videoPrefix[:], data)
+			data = d.videoPrefix[:len(data)]
+		} else {
+			data = bytes.Clone(data)
+		}
+		d.pack.Video = Frame{PTS: pts, Data: data}
 	} else {
 		d.audioSize += len(data)
 		if d.audioSize > 1024*1024 || len(d.pack.Audio) >= 256 {
@@ -268,6 +403,9 @@ func (d *Decoder) consume(b []byte, previous int, pkt *rtp.Packet, packs *[]Pack
 		}
 	}
 	if len(b) < size {
+		if id != 0 && id == d.streams.videoID && size > 6 {
+			return d.startVideoPES(b, size, pkt.Timestamp)
+		}
 		return 0, nil
 	}
 	if !d.haveMap && id >= 0xe0 && id <= 0xef && len(d.pack.Video.Data) == 0 {
@@ -285,7 +423,7 @@ func (d *Decoder) consume(b []byte, previous int, pkt *rtp.Packet, packs *[]Pack
 		d.haveMap = true
 
 	case id != 0 && (id == d.streams.videoID || id == d.streams.audioID):
-		if err := d.parsePES(id, b[6:size], pkt.Timestamp); err != nil {
+		if err := d.parsePES(id, b[6:size], pkt.Timestamp, pkt.Marker && size == len(b)); err != nil {
 			return 0, err
 		}
 	}
@@ -305,11 +443,29 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]Pack, error) {
 	d.started, d.lastSeq = true, pkt.SequenceNumber
 
 	b := pkt.Payload
+	if d.videoRem > 0 {
+		n := min(len(b), d.videoRem)
+		copy(d.videoDst[d.videoPos:], b[:n])
+		d.videoPos += n
+		d.videoRem -= n
+		b = b[n:]
+		if d.videoRem == 0 {
+			if d.videoFirstPES {
+				pts := d.commitPTS(d.videoHasPTS, d.videoRawPTS, d.videoRTPTS)
+				d.pack.Video = Frame{PTS: pts, Data: d.videoDst}
+			} else {
+				d.pack.Video.Data = d.videoDst
+			}
+			d.videoDst = nil
+			d.videoPos = 0
+			d.videoFirstPES = false
+		}
+	}
 	previous := len(d.pending)
-	buffered := previous != 0
-	if buffered {
-		b = append(d.pending, b...)
-		d.pending = nil
+	if previous != 0 {
+		d.pending = append(d.pending, b...)
+		b = d.pending
+		d.pending = d.pending[:0]
 	}
 	for len(b) != 0 {
 		n, err := d.consume(b, previous, pkt, &packs)
@@ -321,18 +477,16 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]Pack, error) {
 			continue
 		}
 		if n == 0 {
-			// Retain only the incomplete header or bounded PES.
-			if buffered {
-				d.pending = b
-			} else {
-				d.pending = bytes.Clone(b)
-			}
+			// parsePES owns its output. Reuse the assembly buffer and
+			// compact any trailing partial header/PES to the beginning.
+			// append handles overlapping slices, including an unchanged prefix.
+			d.pending = append(d.pending[:0], b...)
 			break
 		}
 		b = b[n:]
 	}
 	if pkt.Marker {
-		if len(d.pending) != 0 {
+		if len(d.pending) != 0 || d.videoRem > 0 {
 			d.pending = nil
 			d.loseSync()
 			lastErr = fmt.Errorf("truncated PS pack")
@@ -341,6 +495,11 @@ func (d *Decoder) Decode(pkt *rtp.Packet) ([]Pack, error) {
 			// PES packets without repeating the PS pack header.
 			d.flush(&packs)
 		}
+	}
+	// Zero-length video PES can grow to a full access unit. Do not
+	// pin an exceptional allocation once the packet has been consumed.
+	if cap(d.pending) > 96*1024 && len(d.pending) <= 65535+6 {
+		d.pending = bytes.Clone(d.pending)
 	}
 	return packs, lastErr
 }

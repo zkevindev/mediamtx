@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"weak"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/ntpestimator"
 	"github.com/bluenviron/mediamtx/internal/protocols/rtpmpegps"
 	"github.com/bluenviron/mediamtx/internal/unit"
 )
@@ -18,11 +20,13 @@ type subStreamFormat struct {
 	streamFormat  *streamFormat
 	useRTPPackets bool
 
-	ps         *rtpmpegps.Repacketizer
-	rtpDecoder rtpDecoder
-	rtpSeen    bool
-	rtpSSRC    uint32
-	rtpNextSeq uint16
+	ps          *rtpmpegps.Repacketizer
+	rtpDecoder  rtpDecoder
+	rtpSeen     bool
+	rtpSSRC     uint32
+	rtpNextSeq  uint16
+	pendingRTP  []*rtp.Packet
+	sharedClock *ntpestimator.Estimator
 }
 
 func (ssf *subStreamFormat) initialize() error {
@@ -105,15 +109,17 @@ func (ssf *subStreamFormat) initialize2(
 	}
 }
 
-func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound, hasRTSP bool) {
+func (ssf *subStreamFormat) writeUnit(u *unit.Unit, inbound, hasRTSP bool) bool {
 	err := ssf.writeUnitInner(u, inbound, hasRTSP)
 	if err != nil {
+		ssf.pendingRTP = nil
 		if ssf.streamFormat.gopCache != nil && ssf.streamFormat.video {
 			ssf.streamFormat.gopCache.reset()
 		}
 		ssf.streamFormat.inboundFramesInError.Add(err)
-		return
+		return false
 	}
+	return true
 }
 
 func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) error {
@@ -126,6 +132,7 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		if c := ssf.streamFormat.gopCache; c != nil && ssf.streamFormat.video {
 			// A lost whole frame is invisible to the depacketizer.
 			if ssf.rtpSeen && (pkt.SSRC != ssf.rtpSSRC || pkt.SequenceNumber != ssf.rtpNextSeq) {
+				ssf.pendingRTP = nil
 				c.reset()
 			}
 			ssf.rtpSeen = true
@@ -135,7 +142,7 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 
 		if ssf.rtpDecoder != nil {
 			var err error
-			u.Payload, rtpTimestamp, err = ssf.rtpDecoder.decode(pkt)
+			u.Payload, rtpTimestamp, err = ssf.rtpDecoder.decode(u)
 			if err != nil {
 				return err
 			}
@@ -161,7 +168,10 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		ssf.streamFormat.lastSystemTime = time.Now()
 	}
 
-	if ssf.streamFormat.replaceNTP {
+	if clock := ssf.sharedClock; clock != nil {
+		pts := multiplyAndDivide(u.PTS, int64(clock.ClockRate), int64(ssf.streamFormat.outFormat.ClockRate()))
+		u.NTP = clock.Estimate(pts)
+	} else if ssf.streamFormat.replaceNTP {
 		u.NTP = ssf.streamFormat.ntpEstimator.Estimate(u.PTS)
 	}
 
@@ -203,13 +213,14 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 
 		u.Payload = ssf.streamFormat.unitRemuxer(ssf.streamFormat.outFormat, u.Payload)
 
-		if ssf.streamFormat.rtpEncoder != nil && !u.NilPayload() {
+		if ssf.streamFormat.rtpEncoder != nil && !u.NilPayload() && !ssf.streamFormat.deferVideoFragments(u, hasRTSP) {
 			var err error
 			u.RTPPackets, err = ssf.streamFormat.rtpEncoder.encode(u.Payload)
 			if err != nil {
 				return err
 			}
 
+			u.VideoPacketized = ssf.streamFormat.video
 			for _, pkt := range u.RTPPackets {
 				pkt.Timestamp += ssf.streamFormat.rtpTimeOffset + uint32(u.PTS)
 			}
@@ -229,18 +240,104 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		return ssf.writeMPEGPS(u, size, hasRTSP)
 	}
 
+	var original []*rtp.Packet
+	if ssf.streamFormat.video && ssf.useRTPPackets {
+		original = ssf.originalVideoPackets(u, rtpTimestamp)
+	}
 	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
 
+	// Shared muxers deliver each selected track to all attached viewers.
+	// Account even partial RTP fragments, before the frame-only shortcut.
+	if sf := ssf.streamFormat; sf.muxerViewers != 0 && size != 0 {
+		sf.outboundBytes.Add(size * uint64(sf.muxerViewers))
+	}
+
+	// These readers consume only complete access units. Preserve the byte
+	// count of pass-through fragments without enqueuing empty callbacks.
+	// The decoder and originalVideoPackets have already seen the packet.
+	if sf := ssf.streamFormat; sf.onlyFrameReaders() && u.NilPayload() {
+		if n := len(sf.onDatas) - sf.uncountedFrameReaders; size != 0 && n != 0 {
+			sf.outboundBytes.Add(size * uint64(n))
+		}
+		return nil
+	}
+
+	// A pass-through unit carries only the final RTP fragment. Decode once,
+	// then packetize the complete AU lazily for private RTSP readers only.
+	var fragments *videoFragments
 	if ssf.streamFormat.gopCache != nil {
-		ssf.streamFormat.gopCache.write(ssf.streamFormat, u, size)
+		if ssf.streamFormat.video && !u.VideoPacketized && !u.NilPayload() && len(u.RTPPackets) != 0 {
+			p := u.RTPPackets[0]
+			fragments = &videoFragments{ssrc: p.SSRC, timestamp: rtpTimestamp, seq: p.SequenceNumber}
+		}
+		ssf.streamFormat.gopCache.write(ssf.streamFormat, u, size, fragments)
 	}
 
 	if ssf.streamFormat.audio != nil {
 		ssf.streamFormat.pushAudio(u, size)
 	}
 
+	// Only opt-in readers share a derived representation. Recorders and raw
+	// RTP readers must continue receiving the original unit and all fragments.
+	var shared, packetized *unit.Unit
+	if original != nil && fragments != nil {
+		live := *u
+		live.VideoPacketized = true
+		live.RTPPackets = original
+		packetized = &live
+		fragments.last = weak.Make(packetized)
+	}
+	var delivery, avccDelivery, frameDelivery *liveDelivery
 	for sr, onData := range ssf.streamFormat.onDatas {
-		ssf.push(sr, onData, u, size)
+		out := u
+		if sr.SharedVideoRTP && ssf.streamFormat.video {
+			if u.NilPayload() {
+				// Partial fragments have no playable AU for this reader.
+				if !sr.SkipOutboundBytes {
+					ssf.streamFormat.outboundBytes.Add(size)
+				}
+				continue
+			}
+			if fragments != nil {
+				if packetized == nil {
+					entry := gopEntry{format: ssf.streamFormat, unit: u, fragments: fragments}
+					var err error
+					packetized, err = entry.restore(sr)
+					if err != nil {
+						// Let the private packetizer handle failures on this reader.
+						packetized = u
+					}
+				}
+				out = packetized
+			}
+		} else if sr.AVCCVideo && len(ssf.streamFormat.onDatas) > 1 && ssf.streamFormat.video && !u.NilPayload() {
+			if shared == nil {
+				if u.HasSingleAVCC() {
+					shared = u
+				} else {
+					live := *u
+					live.ShareAVCC()
+					shared = &live
+				}
+			}
+			out = shared
+		}
+		if sr.cbFmt0 != nil {
+			// AVCC and RTP subscribers may see different copies of the same
+			// input. Never publish one representation to the other queue.
+			slot := &delivery
+			if sr.AVCCVideo {
+				slot = &avccDelivery
+			} else if sr.FrameVideo {
+				slot = &frameDelivery
+			}
+			if *slot == nil {
+				*slot = &liveDelivery{format: ssf.streamFormat, unit: out, size: size}
+			}
+			sr.push(*slot)
+		} else {
+			ssf.push(sr, onData, out, size)
+		}
 	}
 
 	return nil

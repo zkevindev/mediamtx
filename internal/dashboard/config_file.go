@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 )
 
 const configLimit = 2 << 20
 
-var backupName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}\.[0-9]{9}Z\.yml$`)
+var backupName = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[0-9]{8}T[0-9]{6}\.[0-9]{9}Z\.yml$`)
+})
 
 func readConfig(path string) ([]byte, error) {
 	info, err := os.Lstat(path)
@@ -58,7 +61,7 @@ func (e *Editor) backups() []string {
 	}
 	var names []string
 	for _, item := range items {
-		if item.Type().IsRegular() && backupName.MatchString(item.Name()) {
+		if item.Type().IsRegular() && backupName().MatchString(item.Name()) {
 			names = append(names, item.Name())
 		}
 	}

@@ -31,6 +31,7 @@ func pathConfCanBeUpdated(oldPathConf *conf.Path, newPathConf *conf.Path) bool {
 
 	clone.GOPCache = newPathConf.GOPCache
 	clone.GOPCacheMaxDuration = newPathConf.GOPCacheMaxDuration
+	clone.GOPCacheMaxGroups = newPathConf.GOPCacheMaxGroups
 	clone.GOPCacheMaxSize = newPathConf.GOPCacheMaxSize
 	clone.GOPCacheFastSend = newPathConf.GOPCacheFastSend
 

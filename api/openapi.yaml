@@ -1829,6 +1829,10 @@ components:
           type: string
         gopCacheMaxDuration:
           type: string
+        gopCacheMaxGroups:
+          type: integer
+          format: int64
+          description: Retained GOPs including the current one (0 for unlimited).
         gopCacheMaxSize:
           type: string
         maxReaders:

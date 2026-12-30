@@ -22,7 +22,7 @@ func newDestionationStdout(structured bool, stdout io.Writer) destination {
 	return &destinationStdout{
 		structured: structured,
 		stdout:     stdout,
-		useColor:   term.IsTerminal(int(os.Stdout.Fd())),
+		useColor:   os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && term.IsTerminal(int(os.Stdout.Fd())),
 	}
 }
 

@@ -51,6 +51,7 @@ type muxer struct {
 	audioConfig []byte
 	sps, pps    []byte
 	extract     func([][]byte, int64) (int64, error)
+	batching    bool
 	started     bool
 	startMS     int64
 }
@@ -63,6 +64,7 @@ func (m *muxer) HEVCMode() string {
 }
 
 func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
+	r.BatchReplay = m.batchReplay
 	var avc *format.H264
 	var hevc *format.H265
 	if media := desc.FindFormat(&avc); media != nil {
@@ -196,6 +198,18 @@ func videoPrefix(hevc, enhanced, key bool, cts int64) []byte {
 	return []byte{frame | codec, 1, byte(cts >> 16), byte(cts >> 8), byte(cts)}
 }
 
+// During multi-GOP replay let net/http coalesce small tags and trailers
+// in its existing buffer. Flush the first decodable frame immediately.
+func (m *muxer) batchReplay(replay func() error) error {
+	m.batching = true
+	err := replay()
+	m.batching = false
+	if err != nil {
+		return err
+	}
+	return http.NewResponseController(m.w).Flush()
+}
+
 func (m *muxer) writeVideo(u *unit.Unit) error {
 	if u.NilPayload() {
 		return nil
@@ -223,7 +237,8 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	default:
 		return nil
 	}
-	if !m.started && !key {
+	first := !m.started
+	if first && !key {
 		return nil
 	}
 	dts, err := m.extract(au, u.PTS)
@@ -235,20 +250,21 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 		m.started = true
 		m.startMS = dts / 90
 	}
+	var skip int
 	ts := dts/90 - m.startMS
 	if key {
 		if hevc {
 			err = m.writeHEVCConfig(ts, params)
-			au = au[3:]
+			skip = 3
 		} else {
 			err = m.writeVideoConfig(ts, au[0], au[1])
-			au = au[2:]
+			skip = 2
 		}
 		if err != nil {
 			return err
 		}
 	}
-	data, err := h264.AVCC(au).Marshal()
+	data, err := u.AVCC(skip)
 	if err != nil {
 		return err
 	}
@@ -258,6 +274,9 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	}
 	if err = m.writeTag(tagVideo, ts, videoPrefix(hevc, m.enhanced, key, cts), data); err != nil {
 		return err
+	}
+	if m.batching && !first {
+		return nil
 	}
 	return http.NewResponseController(m.w).Flush()
 }
@@ -279,6 +298,9 @@ func (m *muxer) writeAudio(u *unit.Unit) error {
 		if err := m.writeTag(tagAudio, ms-m.startMS, []byte{0xaf, 1}, au); err != nil {
 			return err
 		}
+	}
+	if m.batching && m.extract != nil {
+		return nil
 	}
 	return http.NewResponseController(m.w).Flush()
 }

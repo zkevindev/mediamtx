@@ -311,6 +311,7 @@ type Stream struct {
 
 	outDescMutex sync.RWMutex
 	outDesc      *description.Session
+	playbackDesc *description.Session
 
 	offlineDesc          *description.Session
 	mutex                sync.RWMutex
@@ -322,6 +323,8 @@ type Stream struct {
 	gopCache             *gopCache
 	rtspStream           *gortsplib.ServerStream
 	rtspsStream          *gortsplib.ServerStream
+	rtspPlaybackStream   *gortsplib.ServerStream
+	rtspsPlaybackStream  *gortsplib.ServerStream
 	readers              map[*Reader]struct{}
 	inboundFramesInError *errordumper.Dumper
 
@@ -422,6 +425,18 @@ func (s *Stream) Close() {
 	if s.rtspsStream != nil {
 		s.rtspsStream.Close()
 	}
+	if s.rtspPlaybackStream != nil {
+		s.rtspPlaybackStream.Close()
+	}
+	if s.rtspsPlaybackStream != nil {
+		s.rtspsPlaybackStream.Close()
+	}
+
+	s.mutex.Lock()
+	if s.gopCache != nil {
+		s.gopCache.reset()
+	}
+	s.mutex.Unlock()
 }
 
 // StartOfflineSubStream starts the offline substream.
@@ -529,6 +544,80 @@ func (s *Stream) RTSPSStream(server *gortsplib.Server) (*gortsplib.ServerStream,
 	return s.rtspsStream, nil
 }
 
+// RTSPPlaybackStream returns a shared descriptor-only RTSP ServerStream for
+// private playback sessions (such as GOP-cache fastSend) that deliver packets
+// directly on their own ServerSession instead of via the shared ServerStream.
+func (s *Stream) RTSPPlaybackStream(server *gortsplib.Server) (*gortsplib.ServerStream, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	if s.rtspPlaybackStream == nil {
+		strm := &gortsplib.ServerStream{
+			Server: server,
+			Desc:   s.outDesc,
+		}
+		err := strm.Initialize()
+		if err != nil {
+			return nil, err
+		}
+
+		s.rtspPlaybackStream = strm
+	}
+
+	return s.rtspPlaybackStream, nil
+}
+
+// RTSPSPlaybackStream returns a shared descriptor-only RTSPS ServerStream for
+// private playback sessions.
+func (s *Stream) RTSPSPlaybackStream(server *gortsplib.Server) (*gortsplib.ServerStream, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	if s.rtspsPlaybackStream == nil {
+		strm := &gortsplib.ServerStream{
+			Server: server,
+			Desc:   s.outDesc,
+		}
+		err := strm.Initialize()
+		if err != nil {
+			return nil, err
+		}
+
+		s.rtspsPlaybackStream = strm
+	}
+
+	return s.rtspsPlaybackStream, nil
+}
+
+// TrackMuxerViewer accounts for one viewer of a shared muxer on the
+// formats selected by its reader. Call the returned function on disconnect.
+// The reader itself handles media delivery and must skip outbound accounting.
+func (s *Stream) TrackMuxerViewer(r *Reader) func() {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
+	var selected []*streamFormat
+	for media, formats := range r.onDatas {
+		if sm := s.medias[media]; sm != nil {
+			for forma := range formats {
+				if sf := sm.formats[forma]; sf != nil {
+					sf.muxerViewers++
+					selected = append(selected, sf)
+				}
+			}
+		}
+	}
+
+	return func() {
+		s.mutex.Lock()
+		defer s.mutex.Unlock()
+		for _, sf := range selected {
+			sf.muxerViewers--
+		}
+		selected = nil
+	}
+}
+
 // AddReader adds a reader.
 // Most RTSP sessions use the shared ServerStream instead.
 func (s *Stream) AddReader(r *Reader) {
@@ -549,7 +638,12 @@ func (s *Stream) addReader(r *Reader, live bool, rawQuery string) {
 
 	var callbacks map[*streamFormat]OnDataFunc
 	var timeline playbackTimeline
-	if c := s.gopCache; live && c != nil && r.onDatas[c.videoMedia][c.video.origFormat] != nil {
+	c := s.gopCache
+	cached := live && c != nil && r.onDatas[c.videoMedia][c.video.origFormat] != nil
+	frames := (r.AVCCVideo || r.FrameVideo) && !r.SharedVideoRTP && r.BindPlayback == nil
+	r.cbFmt0, r.cbFn0, r.cbFmt1, r.cbFn1, r.extraCallbacks = nil, nil, nil, nil, nil
+	shared := frames || (cached && r.SharedVideoRTP && !r.AVCCVideo)
+	if cached {
 		callbacks = make(map[*streamFormat]OnDataFunc)
 	}
 	for origMedia, origFormats := range r.onDatas {
@@ -557,22 +651,34 @@ func (s *Stream) addReader(r *Reader, live bool, rawQuery string) {
 
 		for origFormat, onData := range origFormats {
 			sf := sm.formats[origFormat]
-			if callbacks != nil {
+			if cached {
 				onData = timeline.wrap(r, sf, onData)
+			}
+			if callbacks != nil {
 				callbacks[sf] = onData
+			}
+			if shared {
+				r.addLiveCallback(sf, onData)
 			}
 			sf.addReader(r, onData)
 		}
 	}
 
 	var replay func() error
-	if callbacks != nil {
+	r.replayGroups = nil
+	if cached {
 		d := fastSendDuration(rawQuery, s.gopCache.fastSend)
 		if groups := s.gopCache.snapshot(d); len(groups) != 0 {
-			replay = func() error { return r.replay(groups, callbacks) }
+			r.replayGroups = groups
+			replay = func() error { return r.replay(c, groups, callbacks) }
+			if batch := r.BatchReplay; batch != nil && len(groups) > 1 {
+				history := replay
+				replay = func() error { return batch(history) }
+			}
 		}
 	}
 	r.start(replay)
+	r.trackVideoReaders(1)
 
 	select {
 	case <-s.hasReaders:
@@ -586,6 +692,7 @@ func (s *Stream) addReader(r *Reader, live bool, rawQuery string) {
 func (s *Stream) RemoveReader(r *Reader) {
 	s.mutex.Lock()
 
+	r.trackVideoReaders(-1)
 	for medi, formats := range r.onDatas {
 		sm := s.medias[medi]
 
@@ -615,6 +722,17 @@ func (s *Stream) OutDescCopy() *description.Session {
 	return cloneDesc(s.outDesc)
 }
 
+// RTSPPlaybackDesc returns an immutable description snapshot for private
+// PLAY sessions. Readers that change formats must instead use OutDescCopy.
+func (s *Stream) RTSPPlaybackDesc() *description.Session {
+	s.outDescMutex.Lock()
+	defer s.outDescMutex.Unlock()
+	if s.playbackDesc == nil {
+		s.playbackDesc = cloneDesc(s.outDesc)
+	}
+	return s.playbackDesc
+}
+
 func (s *Stream) updateOutDesc(update func()) {
 	s.outDescMutex.Lock()
 	defer s.outDescMutex.Unlock()
@@ -625,6 +743,7 @@ func (s *Stream) updateOutDesc(update func()) {
 		s.gopCache.reset()
 	}
 	update()
+	s.playbackDesc = nil
 
 	if s.rtspStream != nil {
 		s.rtspStream.ReloadDesc()
@@ -633,14 +752,31 @@ func (s *Stream) updateOutDesc(update func()) {
 	if s.rtspsStream != nil {
 		s.rtspsStream.ReloadDesc()
 	}
+
+	if s.rtspPlaybackStream != nil {
+		s.rtspPlaybackStream.ReloadDesc()
+	}
+
+	if s.rtspsPlaybackStream != nil {
+		s.rtspsPlaybackStream.ReloadDesc()
+	}
+}
+
+// A stock gortsplib build retains the per-packet fallback.
+type streamVideoBatchWriter interface {
+	TryWriteVideoBatch(*description.Media, []*rtp.Packet, time.Time) bool
 }
 
 func (s *Stream) writeRTSP(outMedia *description.Media, pkts []*rtp.Packet, ntp time.Time) {
 	if s.rtspStream != nil {
-		for _, pkt := range pkts {
-			err := s.rtspStream.WritePacketRTPWithNTP(outMedia, pkt, ntp)
-			if err != nil {
-				s.Parent.Log(logger.Error, "error writing packet to RTSP stream: %v", err)
+		writer, ok := any(s.rtspStream).(streamVideoBatchWriter)
+		if len(pkts) <= 1 || !ok || outMedia.Type != description.MediaTypeVideo ||
+			!writer.TryWriteVideoBatch(outMedia, pkts, ntp) {
+			for _, pkt := range pkts {
+				err := s.rtspStream.WritePacketRTPWithNTP(outMedia, pkt, ntp)
+				if err != nil {
+					s.Parent.Log(logger.Error, "error writing packet to RTSP stream: %v", err)
+				}
 			}
 		}
 	}

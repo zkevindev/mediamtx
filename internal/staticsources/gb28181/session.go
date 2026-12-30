@@ -1,6 +1,7 @@
 package gb28181
 
 import (
+	"encoding/binary"
 	"fmt"
 	"sync/atomic"
 
@@ -101,6 +102,11 @@ func (s *session) start(audioType byte, aac *mpeg4audio.AudioSpecificConfig) err
 		return res.Err
 	}
 	s.stream = res.SubStream
+	if s.video != nil && s.audio != nil {
+		// Both PES tracks use the same 90 kHz clock. Audio can start well
+		// before the first decodable IRAP after a stream map change.
+		s.stream.UseSharedClock(90000)
+	}
 	s.changing = false
 	for _, u := range s.pending {
 		s.stream.WriteUnit(s.video, vf, u)
@@ -136,6 +142,8 @@ func retainParameters(au h264.AnnexB, hevc bool) (h264.AnnexB, bool) {
 	return params, picture
 }
 
+// videoUnit consumes the decoder-owned frame. After parsing, a four-byte
+// Annex B start code can become the AVCC length without touching NALU bytes.
 func (s *session) videoUnit(f gb28181.Frame) (*unit.Unit, error) {
 	var au h264.AnnexB
 	if err := au.Unmarshal(f.Data); err != nil {
@@ -163,10 +171,18 @@ func (s *session) videoUnit(f gb28181.Frame) (*unit.Unit, error) {
 			}
 		}
 	}
+	u := &unit.Unit{PTS: f.PTS}
 	if hevc {
-		return &unit.Unit{PTS: f.PTS, Payload: unit.PayloadH265(au)}, nil
+		u.Payload = unit.PayloadH265(au)
+	} else {
+		u.Payload = unit.PayloadH264(au)
 	}
-	return &unit.Unit{PTS: f.PTS, Payload: unit.PayloadH264(au)}, nil
+	if len(au) == 1 && len(au[0]) > 0 && len(f.Data) == 4+len(au[0]) &&
+		&f.Data[4] == &au[0][0] && binary.BigEndian.Uint32(f.Data) == 1 {
+		binary.BigEndian.PutUint32(f.Data, uint32(len(au[0])))
+		u.SetSingleAVCC(f.Data)
+	}
+	return u, nil
 }
 
 func audioUnit(typ byte, f gb28181.Frame) (*unit.Unit, *mpeg4audio.AudioSpecificConfig, error) {

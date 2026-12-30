@@ -60,9 +60,13 @@ type session struct {
 	stream                      *stream.Stream
 	rtspStream                  *gortsplib.ServerStream
 	privateStream               bool
+	ownsRTSPStream              bool
 	fastSend                    bool
 	played                      bool
 	videoPacketizer             stream.VideoPacketizer
+	rtpBatch                    rtpBatchWriter
+	videoSequence               uint16
+	videoSequenceStarted        bool
 	reader                      *stream.Reader
 	onUnreadHook                func()
 	inboundRTPPacketsLost       *counterdumper.Dumper
@@ -155,7 +159,9 @@ func (s *session) onClose(err error) {
 		if s.reader != nil {
 			s.stream.RemoveReader(s.reader)
 		}
-		s.rtspStream.Close()
+		if s.ownsRTSPStream {
+			s.rtspStream.Close()
+		}
 	}
 
 	if s.mpegtsDemuxer != nil {
@@ -275,22 +281,22 @@ func (s *session) onSetup(c *conn, ctx *gortsplib.ServerHandlerOnSetupCtx,
 		}
 	}
 
-	// CustomVerifyFunc prevents hashed credentials from working.
-	// Use it only when strictly needed.
-	var customVerifyFunc func(expectedUser, expectedPass string) bool
-	if slices.Contains(c.authMethods, rtspauth.MethodDigestMD5) {
-		customVerifyFunc = func(expectedUser, expectedPass string) bool {
-			return c.rconn.VerifyCredentials(ctx.Request, expectedUser, expectedPass)
-		}
-	}
-
-	var userAgent string
-	if ua, ok := ctx.Request.Header["User-Agent"]; ok && len(ua) > 0 {
-		userAgent = ua[0]
-	}
-
 	switch s.rsession.State() {
 	case gortsplib.ServerSessionStateInitial: // play
+		// CustomVerifyFunc prevents hashed credentials from working.
+		// Use it only when strictly needed.
+		var customVerifyFunc func(expectedUser, expectedPass string) bool
+		if slices.Contains(c.authMethods, rtspauth.MethodDigestMD5) {
+			customVerifyFunc = func(expectedUser, expectedPass string) bool {
+				return c.rconn.VerifyCredentials(ctx.Request, expectedUser, expectedPass)
+			}
+		}
+
+		var userAgent string
+		if ua, ok := ctx.Request.Header["User-Agent"]; ok && len(ua) > 0 {
+			userAgent = ua[0]
+		}
+
 		res, err := s.pathManager.AddReader(defs.PathAddReaderReq{
 			Author: s,
 			AccessRequest: defs.PathAccessRequest{
@@ -325,11 +331,20 @@ func (s *session) onSetup(c *conn, ctx *gortsplib.ServerHandlerOnSetupCtx,
 		var rtspStream *gortsplib.ServerStream
 		s.fastSend = ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast && res.Stream.GOPCacheEnabled()
 		switch {
-		case s.fastSend || (ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast &&
-			waitForKeyframe(res.Stream, res.Path.SafeConf().Source)):
-			rtspStream = &gortsplib.ServerStream{Server: s.rserver, Desc: res.Stream.OutDescCopy()}
+		case s.fastSend:
+			if !s.encryption {
+				rtspStream, err = res.Stream.RTSPPlaybackStream(s.rserver)
+			} else {
+				rtspStream, err = res.Stream.RTSPSPlaybackStream(s.rserver)
+			}
+			s.privateStream = err == nil
+			s.ownsRTSPStream = false
+		case ctx.Transport.Protocol != gortsplib.ProtocolUDPMulticast &&
+			waitForKeyframe(res.Stream, res.Path.SafeConf().Source):
+			rtspStream = &gortsplib.ServerStream{Server: s.rserver, Desc: res.Stream.RTSPPlaybackDesc()}
 			err = rtspStream.Initialize()
 			s.privateStream = err == nil
+			s.ownsRTSPStream = s.privateStream
 		case !s.encryption:
 			rtspStream, err = res.Stream.RTSPStream(s.rserver)
 		default:
@@ -373,27 +388,45 @@ func (s *session) onSetup(c *conn, ctx *gortsplib.ServerHandlerOnSetupCtx,
 }
 
 // onPlay is called by rtspServer.
-func (s *session) onPlay(_ *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
+func (s *session) onPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 	h := make(base.Header)
 
 	if s.rsession.State() == gortsplib.ServerSessionStatePrePlay {
+		medias := s.rsession.Medias()
+		transport := s.rsession.Transport()
 		s.Log(logger.Info, "is reading from path '%s', with %s, %s",
-			s.path.Name(),
-			s.rsession.Transport().Protocol,
-			defs.MediasInfo(s.rsession.Medias()))
+			s.path.Name(), transport.Protocol, defs.MediasInfo(medias))
 
-		if s.privateStream {
-			s.startReader()
+		s.rtpBatch = nil
+		if c, ok := ctx.Conn.NetConn().(*batchConn); ok &&
+			transport.Protocol == gortsplib.ProtocolTCP && ctx.Conn.Transport().Tunnel == gortsplib.TunnelNone {
+			if s.fastSend && transport.Profile == headers.TransportProfileAVP {
+				s.rtpBatch, _ = any(s.rsession).(rtpBatchWriter)
+			}
+			if s.rtpBatch == nil {
+				c.setMedias(s.rsession.Stats())
+			} else {
+				// The batch writer already handles complete video AUs.
+				c.setMedias(nil)
+			}
 		}
 
-		s.onUnreadHook = hooks.OnRead(hooks.OnReadParams{
-			Logger:          s,
-			ExternalCmdPool: s.externalCmdPool,
-			Conf:            s.path.SafeConf(),
-			ExternalCmdEnv:  s.path.ExternalCmdEnv(),
-			Reader:          *s.APIReaderDescribe(),
-			Query:           s.rsession.Query(),
-		})
+		if s.privateStream {
+			s.startReader(medias)
+		}
+
+		pathConf := s.path.SafeConf()
+		s.onUnreadHook = func() {}
+		if pathConf.RunOnRead != "" || pathConf.RunOnUnread != "" {
+			s.onUnreadHook = hooks.OnRead(hooks.OnReadParams{
+				Logger:          s,
+				ExternalCmdPool: s.externalCmdPool,
+				Conf:            pathConf,
+				ExternalCmdEnv:  s.path.ExternalCmdEnv(),
+				Reader:          *s.APIReaderDescribe(),
+				Query:           s.rsession.Query(),
+			})
+		}
 	}
 
 	return &base.Response{

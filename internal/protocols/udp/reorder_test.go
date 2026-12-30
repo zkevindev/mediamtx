@@ -243,3 +243,35 @@ func TestReorderAdjacentSwap(t *testing.T) {
 		require.Equal(t, reorderDelay-time.Millisecond, time.Until(b.Deadline))
 	})
 }
+
+func TestReorderCanBorrow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := Reorderer[uint16]{IsStart: func(p *uint16) bool { return *p == 65534 }}
+		var scratch uint16
+		for _, tc := range []struct {
+			seq    uint16
+			borrow bool
+			want   []uint16
+		}{
+			{65535, false, nil},
+			{65534, false, []uint16{65534, 65535}},
+			{0, true, []uint16{0}},
+			{2, false, nil},
+			{1, false, []uint16{1, 2}},
+			{3, true, []uint16{3}},
+			{3, false, nil},
+		} {
+			scratch = tc.seq
+			require.Equal(t, tc.borrow, r.CanBorrow(tc.seq))
+			pkt := &scratch
+			if !tc.borrow {
+				pkt = new(scratch)
+			}
+			ready, _ := r.Push(nil, tc.seq, pkt)
+			require.Len(t, ready, len(tc.want))
+			for i, p := range ready {
+				require.Equal(t, tc.want[i], *p)
+			}
+		}
+	})
+}

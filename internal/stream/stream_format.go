@@ -22,6 +22,9 @@ func multiplyAndDivide(v, m, d int64) int64 {
 }
 
 func unitSize(u *unit.Unit) uint64 {
+	if f := u.VideoFragments; f != nil {
+		return uint64(f.Size)
+	}
 	n := uint64(0)
 	for _, pkt := range u.RTPPackets {
 		n += uint64(pkt.MarshalSize())
@@ -62,8 +65,17 @@ type streamFormat struct {
 	rtpTimeOffset uint32
 	ntpEstimator  *ntpestimator.Estimator
 	onDatas       map[*Reader]OnDataFunc
-	audio         *sharedAudio
-	gopCache      *gopCache
+	// Subset of onDatas bound to RTSP writers that accept deferred video
+	// and account for outbound bytes. Updated under the stream write lock.
+	fragmentReaders int
+	// Readers that only consume complete video frames, disjoint from fragmentReaders.
+	frameReaders int
+	// Frame consumers that leave byte accounting to their downstream sessions.
+	uncountedFrameReaders int
+	// Sessions consuming a shared muxer, without individual media queues.
+	muxerViewers int
+	audio        *sharedAudio
+	gopCache     *gopCache
 
 	timeInitialized bool
 	lastPTS         time.Duration

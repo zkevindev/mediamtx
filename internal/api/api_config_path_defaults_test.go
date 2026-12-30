@@ -67,6 +67,10 @@ func TestConfigPathDefaultsPatch(t *testing.T) {
 		err  string
 	}{
 		{
+			`{"gopCacheMaxGroups":-1}`,
+			"pathDefaults: 'gopCacheMaxGroups' must be non-negative",
+		},
+		{
 			`{"recordPath":"invalid","recordFormat":"mpegts"}`,
 			"pathDefaults: 'recordPath' must contain %path",
 		},
@@ -102,8 +106,10 @@ func TestConfigPathDefaultsPatch(t *testing.T) {
 	require.Equal(t, before, after)
 
 	httpRequest(t, hc, http.MethodPatch, patchURL, map[string]any{
-		"recordFormat": "mpegts",
+		"recordFormat":      "mpegts",
+		"gopCacheMaxGroups": 1,
 	}, nil)
 	httpRequest(t, hc, http.MethodGet, getURL, nil, &after)
 	require.Equal(t, "mpegts", after["recordFormat"])
+	require.Equal(t, float64(1), after["gopCacheMaxGroups"])
 }

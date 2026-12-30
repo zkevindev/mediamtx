@@ -8,22 +8,18 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/externalcmd"
 	"github.com/bluenviron/mediamtx/internal/hooks"
 	"github.com/bluenviron/mediamtx/internal/logger"
-	"github.com/bluenviron/mediamtx/internal/stream"
-	"github.com/bluenviron/mediamtx/internal/unit"
 )
 
 const (
@@ -121,25 +117,6 @@ func (s *session) run() {
 }
 
 func (s *session) runInner() error {
-	errGroup, errGroupCtx := errgroup.WithContext(context.Background())
-
-	errGroup.Go(func() error {
-		select {
-		case <-s.ctx.Done():
-			return fmt.Errorf("terminated")
-		case <-errGroupCtx.Done():
-			return fmt.Errorf("terminated")
-		}
-	})
-
-	errGroup.Go(func() error {
-		return s.runInner2(errGroupCtx, errGroup)
-	})
-
-	return errGroup.Wait()
-}
-
-func (s *session) runInner2(errGroupCtx context.Context, errGroup *errgroup.Group) error {
 	accessReq := defs.PathAccessRequest{
 		Name:                 s.pathName,
 		Publish:              false,
@@ -167,15 +144,11 @@ func (s *session) runInner2(errGroupCtx context.Context, errGroup *errgroup.Grou
 
 	defer res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
 
+	var expires <-chan time.Time
 	if res.AuthRes.ExpiresAt != nil {
-		errGroup.Go(func() error {
-			select {
-			case <-time.After(time.Until(*res.AuthRes.ExpiresAt)):
-				return errors.New("session expired")
-			case <-errGroupCtx.Done():
-				return fmt.Errorf("terminated")
-			}
-		})
+		expiryTimer := time.NewTimer(time.Until(*res.AuthRes.ExpiresAt))
+		defer expiryTimer.Stop()
+		expires = expiryTimer.C
 	}
 
 	s.userMutex.Lock()
@@ -199,24 +172,8 @@ func (s *session) runInner2(errGroupCtx context.Context, errGroup *errgroup.Grou
 
 	s.muxerInstance = muxerInstance
 
-	reader := &stream.Reader{
-		Parent: s,
-	}
-
-	// this is needed to increase stream outbound bytes for every HLS session,
-	// even if HLS sessions are not directly attached to streams (they are through muxers).
-	for _, medi := range res.Stream.OrigDesc.Medias {
-		for _, forma := range medi.Formats {
-			if slices.Contains(muxerInstance.reader.Formats(), forma) {
-				reader.OnData(medi, forma, func(_ *unit.Unit) error {
-					return nil
-				})
-			}
-		}
-	}
-
-	res.Stream.AddReader(reader)
-	defer res.Stream.RemoveReader(reader)
+	untrack := res.Stream.TrackMuxerViewer(muxerInstance.reader)
+	defer untrack()
 
 	s.Log(logger.Info, "is reading from muxer '%s'", s.pathName)
 
@@ -233,43 +190,35 @@ func (s *session) runInner2(errGroupCtx context.Context, errGroup *errgroup.Grou
 	close(s.chReady)
 
 	activityCheckTimer := time.NewTimer(sessionInactivityCheckPeriod)
-	defer func() {
-		activityCheckTimer.Stop()
-	}()
+	defer activityCheckTimer.Stop()
+	muxerDone := muxerInstance.ctx.Done()
+	var absoluteEnd <-chan time.Time
 
 	for {
 		select {
-		case <-errGroupCtx.Done():
+		case <-s.ctx.Done():
 			return fmt.Errorf("terminated")
+
+		case <-expires:
+			return errors.New("session expired")
 
 		case <-activityCheckTimer.C:
 			if time.Since(time.Unix(0, s.lastRequestTime.Load())) > sessionCloseAfterInactivity {
 				return fmt.Errorf("inactive")
 			}
-			activityCheckTimer = time.NewTimer(sessionInactivityCheckPeriod)
+			activityCheckTimer.Reset(sessionInactivityCheckPeriod)
 
-		case <-muxerInstance.ctx.Done():
+		case <-muxerDone:
 			if s.isCDN {
 				return fmt.Errorf("muxer instance closed")
 			}
 
-			absoluteEndTimer := time.NewTimer(sessionCloseAfterInactivity)
-			defer absoluteEndTimer.Stop()
+			// Allow existing sessions to finish fetching the last segments.
+			muxerDone = nil
+			absoluteEnd = time.After(sessionCloseAfterInactivity)
 
-			for {
-				select {
-				case <-errGroupCtx.Done():
-					return fmt.Errorf("terminated")
-
-				case <-activityCheckTimer.C:
-					if time.Since(time.Unix(0, s.lastRequestTime.Load())) > sessionCloseAfterInactivity {
-						return fmt.Errorf("inactive")
-					}
-
-				case <-absoluteEndTimer.C:
-					return fmt.Errorf("muxer instance closed")
-				}
-			}
+		case <-absoluteEnd:
+			return fmt.Errorf("muxer instance closed")
 		}
 	}
 }

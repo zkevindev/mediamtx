@@ -209,7 +209,7 @@ func (s *Server) onRequest(ctx *gin.Context) {
 		return
 	}
 
-	r := &stream.Reader{CameraSource: res.Stream.CameraSource, Parent: c}
+	r := &stream.Reader{CameraSource: res.Stream.CameraSource, Parent: c, AVCCVideo: true}
 	writer := &protocolstats.Response{ResponseWriter: ctx.Writer}
 	m := s.Format.NewMuxer(writer)
 	if err = m.Initialize(res.Stream.OrigDesc, r); err != nil {

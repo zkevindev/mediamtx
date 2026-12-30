@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -163,11 +164,13 @@ func (e *Editor) snapshot(r request, c *conf.Conf, data []byte, masked string, v
 	}}
 }
 
-var unknownField = regexp.MustCompile(`^json: unknown field "([a-zA-Z0-9_.]{1,100})"$`)
+var unknownField = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^json: unknown field "([a-zA-Z0-9_.]{1,100})"$`)
+})
 
 // Parser errors can include source lines, passwords or values from the environment.
 func validationMessage(err error) string {
-	if m := unknownField.FindStringSubmatch(err.Error()); m != nil {
+	if m := unknownField().FindStringSubmatch(err.Error()); m != nil {
 		return "未知配置字段 " + m[1]
 	}
 	switch err.Error() {

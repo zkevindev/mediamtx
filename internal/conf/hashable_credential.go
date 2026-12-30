@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/matthewhartstonge/argon2"
@@ -13,12 +12,40 @@ import (
 	"github.com/bluenviron/mediamtx/internal/conf/jsonwrapper"
 )
 
-var (
-	rePlainCredential = regexp.MustCompile(`^[a-zA-Z0-9!\$\(\)\*\+\.;<=>\[\]\^_\-\{\}@#&]+$`)
-	reBase64          = regexp.MustCompile(`^sha256:[a-zA-Z0-9\+/=]+$`)
-)
-
 const plainCredentialSupportedChars = "A-Z,0-9,!,$,(,),*,+,.,;,<,=,>,[,],^,_,-,\",\",@,#,&"
+
+func isValidBase64Suffix(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') &&
+			c != '+' && c != '/' && c != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidPlainCredential(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '!', '$', '(', ')', '*', '+', '.', ';', '<', '=', '>', '[', ']', '^', '_', '-', '{', '}', '@', '#', '&':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 func sha256Base64(in string) string {
 	h := sha256.New()
@@ -85,7 +112,7 @@ func (d HashableCredential) validate() error {
 	if d != "" {
 		switch {
 		case d.IsSha256():
-			if !reBase64.MatchString(string(d)) {
+			if !isValidBase64Suffix(string(d)[len("sha256:"):]) {
 				return fmt.Errorf("credential contains unsupported characters, sha256 hash must be base64 encoded")
 			}
 		case d.IsArgon2():
@@ -96,7 +123,7 @@ func (d HashableCredential) validate() error {
 				return fmt.Errorf("invalid argon2 hash: %w", err)
 			}
 		default:
-			if !rePlainCredential.MatchString(string(d)) {
+			if !isValidPlainCredential(string(d)) {
 				return fmt.Errorf("credential contains unsupported characters. Supported are: %s", plainCredentialSupportedChars)
 			}
 		}

@@ -851,7 +851,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 		if strings.TrimSpace(view.Name) == "" {
 			return fmt.Errorf("uiViews: view name is empty")
 		}
-		if !reUIViewName.MatchString(view.Name) {
+		if !reUIViewName().MatchString(view.Name) {
 			return fmt.Errorf("uiViews: invalid view name %q: only letters, combining marks, numbers, "+
 				"spaces, hyphens and underscores are allowed", view.Name)
 		}
@@ -1069,7 +1069,7 @@ func (conf *Conf) validate(l logger.Writer) error {
 	}
 
 	if conf.HLSCDNSecret != "" {
-		if !rePlainCredential.MatchString(conf.HLSCDNSecret) {
+		if !isValidPlainCredential(conf.HLSCDNSecret) {
 			return fmt.Errorf("'hlsCDNSecret' contains unsupported characters. Supported are: %s", plainCredentialSupportedChars)
 		}
 	}

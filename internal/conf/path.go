@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
@@ -25,10 +26,25 @@ import (
 )
 
 var (
-	rePathName              = regexp.MustCompile(`^[0-9a-zA-Z_\-/\.]+$`)
-	reSourcePlaceholderPort = regexp.MustCompile(`:\$G[0-9]+`)
-	reSourcePlaceholder     = regexp.MustCompile(`\$G[0-9]+`)
+	reSourcePlaceholderPort = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`:\$G[0-9]+`)
+	})
+	reSourcePlaceholder = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`\$G[0-9]+`)
+	})
 )
+
+func isValidPathNameChars(name string) bool {
+	for i := range len(name) {
+		c := name[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			c == '_' || c == '-' || c == '/' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return len(name) > 0
+}
 
 // IsValidPathName checks whether the path name is valid.
 func IsValidPathName(name string) error {
@@ -44,7 +60,7 @@ func IsValidPathName(name string) error {
 		return fmt.Errorf("can't end with a slash")
 	}
 
-	if !rePathName.MatchString(name) {
+	if !isValidPathNameChars(name) {
 		return fmt.Errorf("can contain only alphanumeric characters, underscore, dot, minus, slash")
 	}
 
@@ -88,8 +104,8 @@ func checkRedirect(target string) error {
 }
 
 func replaceURLPlaceholders(source string) string {
-	s := reSourcePlaceholderPort.ReplaceAllString(source, ":1935")
-	return reSourcePlaceholder.ReplaceAllString(s, "abc")
+	s := reSourcePlaceholderPort().ReplaceAllString(source, ":1935")
+	return reSourcePlaceholder().ReplaceAllString(s, "abc")
 }
 
 func checkUserInfo(user *url.Userinfo) error {
@@ -319,6 +335,7 @@ type Path struct {
 	// GOP cache
 	GOPCache            bool       `json:"gopCache"`
 	GOPCacheMaxDuration Duration   `json:"gopCacheMaxDuration"`
+	GOPCacheMaxGroups   int        `json:"gopCacheMaxGroups"` // Retained GOPs including the current one (0 for unlimited).
 	GOPCacheMaxSize     StringSize `json:"gopCacheMaxSize"`
 	GOPCacheFastSend    Duration   `json:"gopCacheFastSend"`
 
@@ -656,6 +673,9 @@ func (pconf *Path) validateShared(conf *Conf) error {
 
 	if pconf.GOPCacheMaxDuration <= 0 {
 		return fmt.Errorf("'gopCacheMaxDuration' must be positive")
+	}
+	if pconf.GOPCacheMaxGroups < 0 {
+		return fmt.Errorf("'gopCacheMaxGroups' must be non-negative")
 	}
 	if pconf.GOPCacheMaxSize == 0 {
 		return fmt.Errorf("'gopCacheMaxSize' must be positive")

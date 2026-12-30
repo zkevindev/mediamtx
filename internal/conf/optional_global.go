@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/bluenviron/mediamtx/internal/conf/jsonwrapper"
 )
 
-var optionalGlobalValuesType = func() reflect.Type {
+// Build the reflected API type only when a global request uses it.
+var optionalGlobalValuesType = sync.OnceValue(func() reflect.Type {
 	var fields []reflect.StructField
 	rt := reflect.TypeOf(Conf{})
 	nf := rt.NumField()
@@ -36,10 +38,10 @@ var optionalGlobalValuesType = func() reflect.Type {
 	}
 
 	return reflect.StructOf(fields)
-}()
+})
 
 func newOptionalGlobalValues() any {
-	return reflect.New(optionalGlobalValuesType).Interface()
+	return reflect.New(optionalGlobalValuesType()).Interface()
 }
 
 // OptionalGlobal is a Conf whose values can all be optional.

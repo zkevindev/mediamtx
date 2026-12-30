@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/bluenviron/mediamtx/internal/conf/env"
 	"github.com/bluenviron/mediamtx/internal/conf/jsonwrapper"
 )
 
-var optionalPathValuesType = func() reflect.Type {
+var optionalPathValuesType = sync.OnceValue(func() reflect.Type {
 	var fields []reflect.StructField
 	rt := reflect.TypeOf(Path{})
 	nf := rt.NumField()
@@ -37,10 +38,10 @@ var optionalPathValuesType = func() reflect.Type {
 	}
 
 	return reflect.StructOf(fields)
-}()
+})
 
 func newOptionalPathValues() any {
-	return reflect.New(optionalPathValuesType).Interface()
+	return reflect.New(optionalPathValuesType()).Interface()
 }
 
 // OptionalPath is a Path whose values can all be optional.

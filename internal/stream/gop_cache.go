@@ -1,15 +1,19 @@
 package stream
 
 import (
+	"bytes"
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
+	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/conf"
 	"github.com/bluenviron/mediamtx/internal/unit"
@@ -26,12 +30,125 @@ type gopEntry struct {
 	format *streamFormat
 	unit   *unit.Unit
 	size   uint64
+	// For locally fragmented video, retain the AU once and reproduce the
+	// same packet boundaries and header values only on replay.
+	fragments *videoFragments
+}
+
+type videoFragments struct {
+	ssrc, timestamp uint32
+	seq             uint16
+	mu              sync.Mutex
+	last            weak.Pointer[unit.Unit]
+	tail            *cachedTail
+}
+
+// A pass-through FU end packet duplicates the end of the decoded NALU.
+// Keep its original RTP header and FU prefix, and reference the bytes that
+// history already owns. Only a non-packetizing RTP replay needs a new copy.
+type cachedTail struct {
+	packet rtp.Packet
+	prefix [3]byte
+	n      int
+}
+
+func compactTail(u *unit.Unit) *cachedTail {
+	if len(u.RTPPackets) != 1 {
+		return nil
+	}
+	p := u.RTPPackets[0]
+	if len(p.Payload) < 256 || p.Extension || p.Raw != nil { //nolint:staticcheck // Preserve legacy Raw data.
+		return nil
+	}
+	var au [][]byte
+	var n int
+	switch payload := u.Payload.(type) {
+	case unit.PayloadH264:
+		if p.Payload[0]&31 != 28 || p.Payload[1]&0xc0 != 0x40 {
+			return nil
+		}
+		au, n = payload, 2
+	case unit.PayloadH265:
+		if (p.Payload[0]>>1)&63 != 49 || p.Payload[2]&0xc0 != 0x40 {
+			return nil
+		}
+		au, n = payload, 3
+	default:
+		return nil
+	}
+	if len(au) == 0 {
+		return nil
+	}
+	last := au[len(au)-1]
+	if !bytes.HasSuffix(last, p.Payload[n:]) {
+		return nil
+	}
+	tail := &cachedTail{packet: *p, n: n}
+	copy(tail.prefix[:], p.Payload[:n])
+	tail.packet.Payload = last[len(last)-(len(p.Payload)-n):]
+	return tail
+}
+
+func (e gopEntry) restore(r *Reader) (*unit.Unit, error) {
+	if r.FragmentedVideo && r.enqueue != nil && e.unit.VideoFragments != nil {
+		return e.unit, nil
+	}
+	if e.fragments == nil || r.AVCCVideo || (!r.SharedVideoRTP && len(e.unit.RTPPackets) != 0) {
+		return e.unit, nil
+	}
+
+	h := e.fragments
+	if !r.SharedVideoRTP && h.tail != nil {
+		tail := h.tail
+		p := tail.packet
+		p.Payload = make([]byte, tail.n+len(tail.packet.Payload))
+		copy(p.Payload, tail.prefix[:tail.n])
+		copy(p.Payload[tail.n:], tail.packet.Payload)
+		out := *e.unit
+		out.RTPPackets = []*rtp.Packet{&p}
+		return &out, nil
+	}
+	// Allow simultaneous RTSP joins to reuse packetization without pinning
+	// a second copy of every AU for the entire history window.
+	if r.SharedVideoRTP {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if u := h.last.Value(); u != nil {
+			return u, nil
+		}
+	}
+	enc, err := newRTPEncoder(e.format.outFormat, e.format.rtspRTPMaxPayloadSize, &h.ssrc, &h.seq)
+	if err != nil {
+		return nil, err
+	}
+	u := *e.unit
+	u.VideoFragments = nil
+	u.VideoPacketized = true
+	u.RTPPackets, err = enc.encode(u.Payload)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range u.RTPPackets {
+		p.Timestamp += h.timestamp
+	}
+	if r.SharedVideoRTP {
+		h.last = weak.Make(&u)
+	}
+	return &u, nil
 }
 
 type cachedGOP struct {
 	start   time.Duration
 	size    uint64
 	entries []gopEntry
+	sealed  *sealedGOP
+}
+
+func (g cachedGOP) entryCount() int {
+	if g.sealed != nil {
+		return len(g.sealed.entries)
+	}
+	return len(g.entries)
 }
 
 type gopClock struct {
@@ -42,11 +159,15 @@ type gopClock struct {
 // Writers on different tracks can hold Stream.mutex for reading concurrently.
 // Subscription and reconfiguration hold it exclusively and see a complete prefix.
 type gopCache struct {
+	avccReplays atomic.Int32
+	stream      *Stream
+	videoOut    *description.Media
 	mutex       sync.Mutex
 	videoMedia  *description.Media
 	video       *streamFormat
 	maxDuration time.Duration
 	maxSize     uint64
+	maxGroups   int
 	fastSend    time.Duration
 
 	clocks    map[*streamFormat]gopClock
@@ -65,7 +186,7 @@ func (s *Stream) ConfigureGOPCache(p *conf.Path) {
 		return
 	}
 	if p.GOPCache && s.gopCache == nil {
-		c := &gopCache{clocks: make(map[*streamFormat]gopClock)}
+		c := &gopCache{stream: s, clocks: make(map[*streamFormat]gopClock)}
 		for _, sm := range s.medias {
 			for _, sf := range sm.formats {
 				if sf.video {
@@ -75,7 +196,7 @@ func (s *Stream) ConfigureGOPCache(p *conf.Path) {
 					}
 					switch sf.origFormat.(type) {
 					case *format.H264, *format.H265:
-						c.videoMedia, c.video = sm.origMedia, sf
+						c.videoMedia, c.videoOut, c.video = sm.origMedia, sm.outMedia, sf
 					default:
 						return
 					}
@@ -91,9 +212,13 @@ func (s *Stream) ConfigureGOPCache(p *conf.Path) {
 		c := s.gopCache
 		c.maxDuration = time.Duration(p.GOPCacheMaxDuration)
 		c.maxSize = uint64(p.GOPCacheMaxSize)
+		c.maxGroups = p.GOPCacheMaxGroups
 		c.fastSend = time.Duration(p.GOPCacheFastSend)
 		c.trim()
 	} else {
+		if s.gopCache != nil {
+			s.gopCache.reset()
+		}
 		s.gopCache = nil
 	}
 
@@ -120,6 +245,7 @@ func (c *gopCache) reset() {
 }
 
 func (c *gopCache) clear() {
+	releaseGroups(c.groups)
 	c.groups = nil
 	c.size = 0
 	c.count = 0
@@ -129,11 +255,17 @@ func (c *gopCache) clear() {
 
 func (c *gopCache) trim() {
 	for len(c.groups) != 0 && (c.size > c.maxSize || c.count > maxGOPCacheUnits ||
+		(c.maxGroups > 0 && len(c.groups) > c.maxGroups) ||
 		c.clocks[c.video].pts-c.groups[0].start > c.maxDuration) {
 		c.size -= c.groups[0].size
-		c.count -= len(c.groups[0].entries)
-		c.groups[0] = cachedGOP{}
-		c.groups = c.groups[1:]
+		c.count -= c.groups[0].entryCount()
+		c.groups[0].sealed.release()
+		copy(c.groups, c.groups[1:])
+		c.groups[len(c.groups)-1] = cachedGOP{}
+		c.groups = c.groups[:len(c.groups)-1]
+	}
+	if len(c.groups) == 0 {
+		c.groups = nil
 	}
 }
 
@@ -164,7 +296,7 @@ func randomAccess(u *unit.Unit) bool {
 	return false
 }
 
-func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64) {
+func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64, fragments *videoFragments) {
 	if sf.origFormat.ClockRate() <= 0 || (u.NilPayload() && (sf.video || size == 0)) {
 		return
 	}
@@ -213,6 +345,18 @@ func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64) {
 				return
 			}
 		}
+		if c.maxGroups != 1 && len(c.groups) != 0 {
+			prev := &c.groups[len(c.groups)-1]
+			if prev.sealed == nil && len(prev.entries) != 0 {
+				// Replace with a compacted descriptor without mutating prev.entries,
+				// so any snapshot already taken before sealing stays race-free.
+				c.groups[len(c.groups)-1] = cachedGOP{
+					start:  prev.start,
+					size:   prev.size,
+					sealed: sealGOP(prev.entries),
+				}
+			}
+		}
 		c.groups = append(c.groups, cachedGOP{start: pts})
 	}
 	if len(c.groups) == 0 {
@@ -229,7 +373,28 @@ func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64) {
 	}
 
 	g := &c.groups[len(c.groups)-1]
-	g.entries = append(g.entries, gopEntry{format: sf, unit: u, size: mediaSize})
+	entry := gopEntry{format: sf, unit: u, size: mediaSize, fragments: fragments}
+	if f := u.VideoFragments; f != nil {
+		entry.fragments = &videoFragments{ssrc: f.SSRC, timestamp: f.Timestamp, seq: f.Sequence}
+	} else if fragments != nil {
+		if tail := compactTail(u); tail != nil {
+			fragments.tail = tail
+			cached := *u
+			cached.RTPPackets = nil
+			entry.unit = &cached
+		}
+	} else if sf.video && u.VideoPacketized && len(u.RTPPackets) > 1 {
+		p := u.RTPPackets[0]
+		entry.fragments = &videoFragments{ssrc: p.SSRC, timestamp: p.Timestamp, seq: p.SequenceNumber}
+		// Reuse a still-live immutable packet set for a simultaneous join.
+		// The weak reference never keeps a second copy alive for the GOP.
+		entry.fragments.last = weak.Make(u)
+		cached := *u
+		cached.RTPPackets = nil
+		cached.VideoPacketized = false
+		entry.unit = &cached
+	}
+	g.entries = append(g.entries, entry)
 	g.size += mediaSize
 	c.size += mediaSize
 	c.count++
@@ -262,11 +427,77 @@ func (c *gopCache) snapshot(duration time.Duration) []cachedGOP {
 	for start > 0 && c.groups[start].start > target {
 		start--
 	}
-	return slices.Clone(c.groups[start:])
+	out := slices.Clone(c.groups[start:])
+	for i := range out {
+		out[i].sealed.retain()
+	}
+	return out
+}
+
+// Give TCP readers a chance to drain their first frames when a crowd
+// requests several GOPs at once. Account for time spent writing and never
+// wait on another reader. The first frame is delivered before any pacing.
+type replayPacer struct {
+	active *atomic.Int32
+	start  time.Time
+	bytes  uint64
+	sent   uint64
+	timer  *time.Timer
+}
+
+func (p *replayPacer) wait(size uint64, done <-chan struct{}) bool {
+	p.bytes += size
+	if p.bytes < 32*1024 {
+		return true
+	}
+	n := p.active.Load()
+	// While clients are opening their decoders, the first few writes
+	// compete with handshakes and the publisher for socket buffers.
+	starting := p.sent < 192*1024 && n >= 8
+	if !starting && n < 32 && p.bytes < 64*1024 {
+		return true
+	}
+	if n >= 8 {
+		// Increase the aggregate target after the initial burst. Bound
+		// each wait even for large frames or very large audiences.
+		rate, ceiling := time.Duration(512<<20), 16*time.Millisecond
+		if starting {
+			rate, ceiling = 32<<20, 64*time.Millisecond
+		} else if n >= 32 {
+			rate, ceiling = 256<<20, 32*time.Millisecond
+		}
+		delay := min(time.Duration(p.bytes)*time.Second/rate*time.Duration(n), ceiling)
+		if left := delay - time.Since(p.start); left > 0 {
+			if p.timer == nil {
+				p.timer = time.NewTimer(left)
+			} else {
+				p.timer.Reset(left)
+			}
+			select {
+			case <-done:
+				p.timer.Stop()
+				return false
+			case <-p.timer.C:
+			}
+		}
+	}
+	p.sent += p.bytes
+	p.bytes = 0
+	p.start = time.Now()
+	return true
 }
 
 // Replay on the reader goroutine, never under the stream lock.
-func (r *Reader) replay(groups []cachedGOP, callbacks map[*streamFormat]OnDataFunc) error {
+func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFormat]OnDataFunc) error {
+	defer r.releaseReplayGroups()
+	var pace replayPacer
+	if r.AVCCVideo && len(groups) > 1 {
+		pace.active = &c.avccReplays
+		pace.active.Add(1)
+		defer pace.active.Add(-1)
+		pace.start = time.Now()
+	}
+
 	converters := make(map[*streamFormat]AudioTranscoder)
 	defer func() {
 		for _, converter := range converters {
@@ -275,19 +506,27 @@ func (r *Reader) replay(groups []cachedGOP, callbacks map[*streamFormat]OnDataFu
 	}()
 
 	for _, g := range groups {
-		for _, entry := range g.entries {
+		n := g.entryCount()
+		for i := range n {
 			select {
 			case <-r.done:
 				return nil
 			default:
 			}
-			sf := entry.format
+			var sf *streamFormat
+			var entrySize uint64
+			if g.sealed != nil {
+				se := &g.sealed.entries[i]
+				sf, entrySize = se.format, se.size
+			} else {
+				sf, entrySize = g.entries[i].format, g.entries[i].size
+			}
 			cb := callbacks[sf]
 			if cb == nil {
 				continue
 			}
 			if !r.SkipOutboundBytes {
-				sf.outboundBytes.Add(entry.size)
+				sf.outboundBytes.Add(entrySize)
 			}
 			if conversion, ok := r.audioTranscoders[sf.origFormat]; ok {
 				// Never feed old input into the shared live encoder.
@@ -296,7 +535,17 @@ func (r *Reader) replay(groups []cachedGOP, callbacks map[*streamFormat]OnDataFu
 					converter = conversion.create()
 					converters[sf] = converter
 				}
-				units, err := converter.Transcode(entry.unit)
+				var src *unit.Unit
+				var err error
+				if g.sealed != nil {
+					src, err = g.sealed.restore(i, r)
+					if err != nil {
+						return err
+					}
+				} else {
+					src = g.entries[i].unit
+				}
+				units, err := converter.Transcode(src)
 				if err != nil {
 					return err
 				}
@@ -305,8 +554,23 @@ func (r *Reader) replay(groups []cachedGOP, callbacks map[*streamFormat]OnDataFu
 						return err
 					}
 				}
-			} else if err := cb(entry.unit); err != nil {
-				return err
+			} else {
+				var u *unit.Unit
+				var err error
+				if g.sealed != nil {
+					u, err = g.sealed.restore(i, r)
+				} else {
+					u, err = g.entries[i].restore(r)
+				}
+				if err != nil {
+					return err
+				}
+				if err = cb(u); err != nil {
+					return err
+				}
+			}
+			if pace.active != nil && !pace.wait(entrySize, r.done) {
+				return nil
 			}
 		}
 	}

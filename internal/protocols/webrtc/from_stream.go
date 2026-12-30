@@ -191,6 +191,46 @@ func copyWithoutExtensions(orig *rtp.Packet) *rtp.Packet {
 	return pkt
 }
 
+// The Pion track writes synchronously and its NACK responder copies packets.
+// Keep the standard encoder path when building without the local replacement.
+func videoEncode(e interface {
+	Encode([][]byte) ([]*rtp.Packet, error)
+},
+) func([][]byte) ([]*rtp.Packet, error) {
+	if b, ok := e.(interface {
+		EncodeBorrowed([][]byte) ([]*rtp.Packet, error)
+	}); ok {
+		return b.EncodeBorrowed
+	}
+	return e.Encode
+}
+
+func videoTimestamp(u *unit.Unit) uint32 {
+	if f := u.VideoFragments; f != nil {
+		return f.Timestamp
+	}
+	return u.RTPPackets[0].Timestamp
+}
+
+func filterH264SEI(au unit.PayloadH264) unit.PayloadH264 {
+	var filtered unit.PayloadH264
+	for i, nalu := range au {
+		if len(nalu) > 0 && h264.NALUType(nalu[0]&0x1F) == h264.NALUTypeSEI &&
+			h264SEIHasUserDataUnregisteredUUID(nalu, djiSEIUserDataUnregisteredUUID) {
+			if filtered == nil {
+				filtered = make(unit.PayloadH264, i, len(au))
+				copy(filtered, au[:i])
+			}
+		} else if filtered != nil {
+			filtered = append(filtered, nalu)
+		}
+	}
+	if filtered == nil {
+		return au
+	}
+	return filtered
+}
+
 func setupVideoTrack(
 	desc *description.Session,
 	r *stream.Reader,
@@ -366,6 +406,8 @@ func setupVideoTrack(
 			return nil, err
 		}
 
+		r.FrameVideo = true
+		encode := videoEncode(encoder)
 		firstReceived := false
 		var lastPTS int64
 
@@ -387,14 +429,14 @@ func setupVideoTrack(
 				}
 				lastPTS = u.PTS
 
-				packets, err2 := encoder.Encode(u.Payload.(unit.PayloadH265))
+				packets, err2 := encode(u.Payload.(unit.PayloadH265))
 				if err2 != nil {
 					return nil //nolint:nilerr
 				}
 
 				for _, pkt := range packets {
 					ntp := u.NTP.Add(timestampToDuration(int64(pkt.Timestamp), 90000))
-					pkt.Timestamp += u.RTPPackets[0].Timestamp
+					pkt.Timestamp += videoTimestamp(u)
 
 					err2 = track.WriteRTPWithNTP(pkt, ntp)
 					if err2 != nil {
@@ -430,6 +472,8 @@ func setupVideoTrack(
 			return nil, err
 		}
 
+		r.FrameVideo = true
+		encode := videoEncode(encoder)
 		firstReceived := false
 		var lastPTS int64
 
@@ -453,27 +497,19 @@ func setupVideoTrack(
 
 				// filter out SEI NALUs with DJI user data that cause browser decoding to get stuck.
 				// https://github.com/bluenviron/mediamtx/issues/5221
-				au := u.Payload.(unit.PayloadH264)
-				filteredAU := make(unit.PayloadH264, 0, len(au))
-				for _, nalu := range au {
-					if h264.NALUType(nalu[0]&0x1F) != h264.NALUTypeSEI ||
-						!h264SEIHasUserDataUnregisteredUUID(nalu, djiSEIUserDataUnregisteredUUID) {
-						filteredAU = append(filteredAU, nalu)
-					}
-				}
-
+				filteredAU := filterH264SEI(u.Payload.(unit.PayloadH264))
 				if len(filteredAU) == 0 {
 					return nil
 				}
 
-				packets, err2 := encoder.Encode(filteredAU)
+				packets, err2 := encode(filteredAU)
 				if err2 != nil {
 					return nil //nolint:nilerr
 				}
 
 				for _, pkt := range packets {
 					ntp := u.NTP.Add(timestampToDuration(int64(pkt.Timestamp), 90000))
-					pkt.Timestamp += u.RTPPackets[0].Timestamp
+					pkt.Timestamp += videoTimestamp(u)
 
 					err2 = track.WriteRTPWithNTP(pkt, ntp)
 					if err2 != nil {

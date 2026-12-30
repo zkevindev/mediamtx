@@ -94,3 +94,39 @@ func TestH265(t *testing.T) {
 	require.Len(t, tracks, 1)
 	require.IsType(t, &codecs.H265{}, tracks[0].Codec)
 }
+
+func TestFirstVideoFragmentFlushesEarly(t *testing.T) {
+	m, w := newMuxer(t, test.MediaH264)
+	idr := unit.PayloadH264{test.FormatH264.SPS, test.FormatH264.PPS, {0x65, 1, 2}}
+	pframe := unit.PayloadH264{{0x41, 3, 4}}
+
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 90000, Payload: idr}))
+	require.Len(t, readInit(t, w), 1)
+	require.Zero(t, w.Body.Len())
+
+	// Second frame at +40 ms (< 150 ms) must immediately flush the opening keyframe.
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 93600, Payload: pframe}))
+	var parts fmp4.Parts
+	require.NoError(t, parts.Unmarshal(w.Body.Bytes()))
+	require.Len(t, parts, 1)
+	require.Equal(t, uint32(1), parts[0].SequenceNumber)
+	require.Len(t, parts[0].Tracks[0].Samples, 1)
+	require.Equal(t, uint32(3600), parts[0].Tracks[0].Samples[0].Duration)
+	require.False(t, parts[0].Tracks[0].Samples[0].IsNonSyncSample)
+	w.Body.Reset()
+
+	// Subsequent frames still batch until the 150 ms threshold.
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 97200, Payload: pframe}))
+	require.Zero(t, w.Body.Len())
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 100800, Payload: pframe}))
+	require.Zero(t, w.Body.Len())
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 104400, Payload: pframe}))
+	require.Zero(t, w.Body.Len())
+	require.NoError(t, m.writeVideo(&unit.Unit{PTS: 108000, Payload: pframe}))
+	require.NotZero(t, w.Body.Len())
+	parts = nil
+	require.NoError(t, parts.Unmarshal(w.Body.Bytes()))
+	require.Len(t, parts, 1)
+	require.Equal(t, uint32(2), parts[0].SequenceNumber)
+	require.Len(t, parts[0].Tracks[0].Samples, 4)
+}

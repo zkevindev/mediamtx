@@ -10,15 +10,32 @@ paths:
     gopCache: true
     gopCacheMaxDuration: 10s
     gopCacheMaxSize: 16M
+    gopCacheMaxGroups: 0
     gopCacheFastSend: 3s
 ```
+
+## Limit history for live viewing
+
+If viewers only need the latest keyframe, set `gopCacheMaxGroups` to `1`. Keep the duration and size limits high enough for the longest expected keyframe interval. A four-second GOP can still serve new viewers three seconds after its keyframe with these settings.
+
+```yaml
+paths:
+  live/cam:
+    gopCache: true
+    gopCacheMaxDuration: 10s
+    gopCacheMaxSize: 16M
+    gopCacheMaxGroups: 1
+```
+
+The count includes the current GOP. A value of `0` (default) leaves the count unrestricted within the other limits. A positive count limits the history available to both `gopCacheFastSend` and `?fastsend=`. Lowering the count immediately trims older groups. Increasing it allows more history to accumulate from that point onward. Existing viewers can finish playing snapshots they already received.
 
 ## Behavior
 
 - `gopCacheFastSend: 0s` (the default) sends the current GOP. A positive duration sends recent audio and video immediately from the closest keyframe at or before the requested start. With keyframes at 0, 2, 4 and 6 seconds and a live position of 6.5 seconds, a 3-second request starts at 2 seconds and sends 4.5 seconds of media. If less history is available, playback starts at the oldest retained keyframe.
 - Override the duration for one viewer with `?fastsend=3` (seconds), `?fastsend=1500ms` or `?fastsend=0`. For example, open `http://127.0.0.1:8080/live/cam.flv?fastsend=3`. Invalid values use the path setting. A query cannot enable a disabled cache.
-- The server retains whole GOPs within the configured duration and media byte limits, with a hard cap of 16,384 units per path. Allow room for an extra keyframe interval. If a single GOP exceeds a limit, new viewers wait for the next keyframe. Cache size counts media bytes. Memory also includes packet structures and snapshots in flight.
-- Source changes, parameter set changes, video packet loss and clock discontinuities invalidate cached history. A cold cache needs a new keyframe. Cached and live units use one timeline per viewer. The server sends the backlog without pacing, so a player that presents every frame at normal speed can remain behind live.
+- The server retains whole GOPs within the configured count, duration and media byte limits, with a hard cap of 16,384 units per path. Allow room for an extra keyframe interval. If a single GOP exceeds a limit, new viewers wait for the next keyframe. Cache size counts media bytes. Memory also includes packet structures and snapshots in flight.
+- Source changes, parameter set changes, video packet loss and clock discontinuities invalidate cached history. A cold cache needs a new keyframe. Cached and live units use one timeline per viewer. A player that presents every buffered frame at normal speed can remain behind live.
+- When at least eight HTTP-FLV, HTTP-fMP4 or RTMP viewers on the same path are replaying multiple GOPs concurrently, the server briefly spaces out writes after sending the first batch. This reduces pressure on socket buffers. Single-GOP playback and live delivery keep their usual timing.
 
 ## Supported outputs
 

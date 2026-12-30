@@ -78,6 +78,11 @@ func (c *conn) initialize() {
 
 	c.Log(logger.Info, "opened")
 
+	if c.runOnConnect == "" && c.runOnDisconnect == "" {
+		c.onDisconnectHook = func() {}
+		return
+	}
+
 	c.onDisconnectHook = hooks.OnConnect(hooks.OnConnectParams{
 		Logger:              c,
 		ExternalCmdPool:     c.externalCmdPool,
@@ -122,9 +127,14 @@ func (c *conn) onClose(err error) {
 	c.onDisconnectHook()
 }
 
+// Delay cloning, redaction and serialization until the debug log is printed.
+type requestLog struct{ req *base.Request }
+
+func (r requestLog) String() string { return rtsp.RequestForLog(r.req) }
+
 // onRequest is called by rtspServer.
 func (c *conn) onRequest(req *base.Request) {
-	c.Log(logger.Debug, "[c->s] %s", rtsp.RequestForLog(req))
+	c.Log(logger.Debug, "[c->s] %s", requestLog{req})
 }
 
 // OnResponse is called by rtspServer.

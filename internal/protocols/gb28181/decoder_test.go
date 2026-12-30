@@ -213,3 +213,170 @@ func TestDecoderMissingMap(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkDecoderFragmented(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"P", 15000},
+		{"IDR", 95000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			video := bytes.Repeat([]byte{0x55}, tc.size)
+			enc := Encoder{VideoType: H264}
+			pkts, err := enc.EncodeVideo(90000, 90000, video, true)
+			require.NoError(b, err)
+			var d Decoder
+			var seq uint16
+			b.ReportAllocs()
+			b.SetBytes(int64(tc.size))
+			for b.Loop() {
+				for _, pkt := range pkts {
+					pkt.SequenceNumber = seq
+					seq++
+					packs, decodeErr := d.Decode(pkt)
+					if decodeErr != nil || (!pkt.Marker && len(packs) != 0) ||
+						(pkt.Marker && (len(packs) != 1 || !bytes.Equal(packs[0].Video.Data, video))) {
+						b.Fatal("invalid reassembly", decodeErr)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestDecoderAssemblyOwnership(t *testing.T) {
+	var d Decoder
+	var seq uint16
+	decode := func(data []byte) Pack {
+		t.Helper()
+		for len(data) > 0 {
+			size := min(1400, len(data))
+			buf := bytes.Clone(data[:size])
+			data = data[size:]
+			packs, err := d.Decode(&rtp.Packet{
+				SequenceNumber: seq, Marker: len(data) == 0, Payload: buf,
+			})
+			seq++
+			clear(buf)
+			require.NoError(t, err)
+			if len(data) == 0 {
+				require.Len(t, packs, 1)
+				return packs[0]
+			}
+			require.Empty(t, packs)
+		}
+		t.Fatal("missing data")
+		return Pack{}
+	}
+
+	video := bytes.Repeat([]byte{1}, 15500)
+	audio := bytes.Repeat([]byte{2}, 2400)
+	first := decode(bytes.Join([][]byte{
+		testHeader, testMap, testPES(0xe1, 0, video), testPES(0xc0, 0, audio),
+	}, nil))
+	// A zero-length PES can temporarily require much more storage.
+	large := bytes.Repeat([]byte{3}, 256*1024)
+	pes := testPES(0xe1, 3600, large)
+	pes[4], pes[5] = 0, 0
+	second := decode(bytes.Join([][]byte{testHeader, pes}, nil))
+	require.Less(t, cap(d.pending), len(large))
+	require.Equal(t, large, second.Video.Data)
+	require.Equal(t, video, first.Video.Data)
+	require.Len(t, first.Audio, 1)
+	require.Equal(t, audio, first.Audio[0].Data)
+}
+
+func TestDecoderVideoPrefixOwnership(t *testing.T) {
+	var d Decoder
+	var seq uint16
+	feed := func(marker bool, parts ...[]byte) ([]Pack, error) {
+		data := bytes.Join(parts, nil)
+		out, err := d.Decode(&rtp.Packet{SequenceNumber: seq, Marker: marker, Payload: data})
+		seq++
+		clear(data)
+		return out, err
+	}
+	video := bytes.Repeat([]byte{0x31}, 65000)
+	first := func() {
+		out, err := feed(false, testHeader, testMap, testPES(0xe1, 900, video))
+		require.NoError(t, err)
+		require.Empty(t, out)
+		require.NotNil(t, d.videoPrefix)
+	}
+	first()
+	audio := testPES(0xc0, 900, []byte{7})
+	packs, err := feed(true, audio)
+	require.NoError(t, err)
+	require.Len(t, packs, 1)
+	require.Nil(t, d.videoPrefix)
+	require.Equal(t, video, packs[0].Video.Data)
+	require.Equal(t, []byte{7}, packs[0].Audio[0].Data)
+
+	first()
+	next, err := feed(true, testPES(0xe1, -1, video), testPES(0xe1, -1, []byte{1, 2}))
+	require.NoError(t, err)
+	require.Len(t, next, 1)
+	require.Nil(t, d.videoPrefix)
+	require.Equal(t, append(bytes.Repeat(video, 2), 1, 2), next[0].Video.Data)
+
+	first()
+	seq++ // discard an incomplete pack and release its prefix on packet loss
+	_, err = feed(true, testHeader, testMap, testPES(0xe1, 1800, []byte{4}))
+	require.ErrorContains(t, err, "sequence discontinuity")
+	require.Nil(t, d.videoPrefix)
+	first()
+	clear(d.videoPrefix[:])
+	require.Equal(t, video, packs[0].Video.Data)
+	require.Equal(t, append(bytes.Repeat(video, 2), 1, 2), next[0].Video.Data)
+	d.resetPack()
+}
+
+func TestDecoderDirectVideoPESStreaming(t *testing.T) {
+	var d Decoder
+	var seq uint16
+	send := func(marker bool, payload []byte) ([]Pack, error) {
+		buf := bytes.Clone(payload)
+		packs, err := d.Decode(&rtp.Packet{SequenceNumber: seq, Marker: marker, Payload: buf})
+		seq++
+		clear(buf)
+		return packs, err
+	}
+
+	// Single-PES 15KB frame streamed across RTP packets should not grow d.pending.
+	pframe := bytes.Repeat([]byte{0x41}, 15000)
+	raw := bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, 90000, pframe)}, nil)
+	var got []Pack
+	for pos := 0; pos < len(raw); pos += 1200 {
+		end := min(pos+1200, len(raw))
+		packs, err := send(end == len(raw), raw[pos:end])
+		require.NoError(t, err)
+		got = append(got, packs...)
+	}
+	require.Len(t, got, 1)
+	require.Equal(t, pframe, got[0].Video.Data)
+	require.Zero(t, cap(d.pending))
+
+	// Truncated direct-streamed PES with marker must report truncation and recover cleanly.
+	trunc := bytes.Join([][]byte{testHeader, testPES(0xe1, 93600, pframe)}, nil)
+	packs, err := send(false, trunc[:1200])
+	require.NoError(t, err)
+	require.Empty(t, packs)
+	packs, err = send(true, trunc[1200:2400])
+	require.ErrorContains(t, err, "truncated PS pack")
+	require.Empty(t, packs)
+	require.True(t, d.Discontinuity())
+
+	// Next full pack recovers cleanly.
+	got = nil
+	for pos := 0; pos < len(raw); pos += 1200 {
+		end := min(pos+1200, len(raw))
+		decoded, decodeErr := send(end == len(raw), raw[pos:end])
+		require.NoError(t, decodeErr)
+		got = append(got, decoded...)
+	}
+	require.Len(t, got, 1)
+	require.True(t, got[0].Discontinuity)
+	require.Equal(t, pframe, got[0].Video.Data)
+}

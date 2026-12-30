@@ -7,6 +7,7 @@ FROM $(BASE_IMAGE)
 RUN apk add --no-cache make docker-cli gcc musl-dev nodejs npm
 WORKDIR /s
 COPY go.mod go.sum ./
+COPY third_party/ ./third_party/
 RUN go mod download
 COPY . ./
 endef

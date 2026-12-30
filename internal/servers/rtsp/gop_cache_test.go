@@ -22,6 +22,12 @@ import (
 )
 
 func TestGOPCacheRead(t *testing.T) {
+	t.Run("RTP input", func(t *testing.T) { testGOPCacheRead(t, true) })
+	t.Run("local packetization", func(t *testing.T) { testGOPCacheRead(t, false) })
+}
+
+func testGOPCacheRead(t *testing.T, rtpInput bool) {
+	t.Helper()
 	video := test.UniqueMediaH264()
 	st := &stream.Stream{
 		OrigDesc:       &description.Session{Medias: []*description.Media{video}},
@@ -32,7 +38,7 @@ func TestGOPCacheRead(t *testing.T) {
 	st.ConfigureGOPCache(&conf.Path{
 		GOPCache: true, GOPCacheMaxDuration: conf.Duration(10 * time.Second), GOPCacheMaxSize: 1 << 20,
 	})
-	ss := &stream.SubStream{Stream: st, UseRTPPackets: true}
+	ss := &stream.SubStream{Stream: st, UseRTPPackets: rtpInput}
 	require.NoError(t, ss.Initialize())
 
 	// Fragmented IDRs, a sequence number wrap and a timestamp wrap. Replay
@@ -42,11 +48,24 @@ func TestGOPCacheRead(t *testing.T) {
 		PayloadMaxSize: 256, InitialSequenceNumber: new(uint16(65530)),
 	}
 	require.NoError(t, enc.Init())
+	origin := uint32(0xffff0000)
 	write := func(n int) {
 		t.Helper()
 		frame := []byte{0x41, byte(n)}
 		if n%50 == 0 {
-			frame = append([]byte{0x65, byte(n)}, make([]byte, 3000)...)
+			// The repacketized IDR exceeds the eight-packet write queue.
+			frame = append([]byte{0x65, byte(n)}, make([]byte, 18000)...)
+		}
+		if !rtpInput {
+			u := &unit.Unit{
+				PTS: int64(n * 3600), NTP: time.Unix(0, int64(n)*40000000), Payload: unit.PayloadH264{frame},
+			}
+			ss.WriteUnit(video, test.FormatH264, u)
+			if n == 0 {
+				require.NotEmpty(t, u.RTPPackets)
+				origin = u.RTPPackets[0].Timestamp
+			}
+			return
 		}
 		pkts, err := enc.Encode([][]byte{frame})
 		require.NoError(t, err)
@@ -105,7 +124,7 @@ func TestGOPCacheRead(t *testing.T) {
 					require.Equal(t, seq, p.SequenceNumber)
 				}
 				seq = p.SequenceNumber + 1
-				require.Equal(t, uint32(0xffff0000)+uint32(n*3600), p.Timestamp)
+				require.Equal(t, origin+uint32(n*3600), p.Timestamp)
 				au, _, decodeErr := dec.Decode2(p)
 				if !p.Marker {
 					require.ErrorIs(t, decodeErr, rtph264.ErrMorePacketsNeeded)
@@ -114,12 +133,31 @@ func TestGOPCacheRead(t *testing.T) {
 				require.NoError(t, decodeErr)
 				require.Equal(t, byte(n), au[len(au)-1][1])
 				if n%50 == 0 {
-					require.Len(t, au[len(au)-1], 3002)
+					require.Len(t, au[len(au)-1], 18002)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatalf("missing frame %d", n)
 			}
 			break
 		}
+	}
+
+	// A suspended reader skips publisher packets but must retain its private
+	// sequence and resume at the next live IDR without replaying history.
+	_, err = cl.Pause()
+	require.NoError(t, err)
+	for n := 87; n < 99; n++ {
+		write(n)
+	}
+	_, err = cl.Play(nil)
+	require.NoError(t, err)
+	write(99)
+	write(100)
+	select {
+	case pkt := <-recv:
+		require.Equal(t, seq, pkt.SequenceNumber)
+		require.Equal(t, origin+100*3600, pkt.Timestamp)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing keyframe after resume")
 	}
 }
