@@ -56,6 +56,7 @@ func TestRouteValidation(t *testing.T) {
 	const prefix = "tcp+jt1078://127.0.0.1:0?"
 	for _, q := range []string{
 		"", "sim=abc&channel=1", "sim=0&channel=1", "sim=1&channel=256", "sim=1&channel=0",
+		"sim=1&channel=2&sequenceMode=unknown", "sim=1&channel=2&sequenceMode=all&sequenceMode=shared",
 		"sim=1&channel=2&sim=3", "sim=2&channel=1&unknown=0", "sim=123456789012345678901&channel=2",
 	} {
 		_, err := ParseURL(prefix + q)
@@ -64,6 +65,12 @@ func TestRouteValidation(t *testing.T) {
 	u, err := ParseURL(prefix + "sim=1234&channel=2")
 	require.NoError(t, err)
 	require.Equal(t, "000000001234", u.SIM)
+	require.Equal(t, SequenceShared, u.SequenceMode)
+	for _, mode := range []string{SequenceShared, SequenceSeparate, SequenceAll} {
+		v, e := ParseURL(prefix + "sim=1234&channel=2&sequenceMode=" + mode)
+		require.NoError(t, e)
+		require.Equal(t, mode, v.SequenceMode)
+	}
 }
 
 func TestDecoder(t *testing.T) {
@@ -95,4 +102,29 @@ func TestDecoder(t *testing.T) {
 	f, err = send(7, 0, 5)
 	require.NoError(t, err)
 	require.Equal(t, []byte{7}, f.Body)
+}
+
+func TestDecoderInterruptedFrame(t *testing.T) {
+	for _, next := range []byte{0, 1} {
+		var d Decoder
+		_, err := d.Decode(&Packet{Sequence: 10, Fragment: 1, Body: []byte{1}})
+		require.NoError(t, err)
+		// Interleaved audio does not disturb a pending video frame.
+		audio := &Packet{Sequence: 11, Type: Audio, Body: []byte{3}}
+		f, err := d.Decode(audio)
+		require.NoError(t, err)
+		require.Same(t, audio, f)
+
+		// Replace the unfinished picture without a gap in packet numbers.
+		f, err = d.Decode(&Packet{Sequence: 12, Timestamp: 20, Fragment: next, Body: []byte{4}})
+		require.Error(t, err)
+		if next == 1 {
+			require.Nil(t, f)
+			f, err = d.Decode(&Packet{Sequence: 13, Timestamp: 20, Fragment: 2, Body: []byte{5}})
+			require.NoError(t, err)
+			require.Equal(t, []byte{4, 5}, f.Body)
+		} else {
+			require.Equal(t, []byte{4}, f.Body)
+		}
+	}
 }

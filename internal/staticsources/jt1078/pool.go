@@ -119,7 +119,9 @@ func (p *Pool) Subscribe(u *jt1078.URL, timeout time.Duration, udpBuffer uint) (
 	r := &Receiver{
 		pool: p, key: key, l: l, route: u.Route, activity: time.Now(),
 		packets: make(chan *jt1078.Packet, 513), renew: make(chan struct{}, 1),
-		info: defs.APIJT1078Source{LocalAddr: l.addr.String(), Transport: u.Network, SIM: u.SIM, Channel: u.Channel},
+		info: defs.APIJT1078Source{
+			LocalAddr: l.addr.String(), Transport: u.Network, SIM: u.SIM, Channel: u.Channel, SequenceMode: u.SequenceMode,
+		},
 	}
 	l.routes[u.Route] = r
 	return r, nil
@@ -270,6 +272,16 @@ func (l *listener) dispatch(p *jt1078.Packet, addr string, conn net.Conn, r *Rec
 	l.inboundBytes.Add(uint64(size))
 	if p.Type == jt1078.Transparent {
 		l.filteredPackets.Add(1)
+		// Never let transparent data select a route or keep a peer alive.
+		// Only the current sender can fill a number in an "all" stream.
+		if conn == nil {
+			l.mu.Lock()
+			r = l.routes[p.Route]
+			l.mu.Unlock()
+		}
+		if r != nil && r.route == p.Route {
+			r.push(p, addr, conn, size)
+		}
 		return r, true
 	}
 	if r == nil {
@@ -295,9 +307,16 @@ func (r *Receiver) push(p *jt1078.Packet, addr string, conn net.Conn, size int) 
 		(r.info.RemoteAddr != "" && (r.info.RemoteAddr != addr || r.conn != conn)) {
 		return false
 	}
-	r.info.RemoteAddr, r.conn, r.activity = addr, conn, time.Now()
-	r.info.InboundPackets++
-	r.info.InboundBytes += uint64(size)
+	if p.Type == jt1078.Transparent {
+		if r.info.SequenceMode != jt1078.SequenceAll || r.info.RemoteAddr == "" || time.Since(r.activity) >= r.l.timeout {
+			return false
+		}
+		p.Body = nil
+	} else {
+		r.info.RemoteAddr, r.conn, r.activity = addr, conn, time.Now()
+		r.info.InboundPackets++
+		r.info.InboundBytes += uint64(size)
+	}
 	// Reserve the last slot for the TCP disconnect boundary.
 	if len(r.packets) < cap(r.packets)-1 {
 		r.packets <- p

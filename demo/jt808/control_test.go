@@ -29,8 +29,10 @@ func TestMediaCommands(t *testing.T) {
 		{"broadcast", "", 0x9101, "13 88 00 00 02 04 00"},
 		{"talk", "transport=udp", 0x9101, "00 00 13 88 02 02 00"},
 		{"talk", "", 0x9101, "13 88 00 00 02 02 00"},
-		{"playback", "transport=udp&start=260109040506&end=260109040536", 0x9201,
-			"00 00 13 88 02 00 00 00 00 00 26 01 09 04 05 06 26 01 09 04 05 36"},
+		{
+			"playback", "transport=udp&start=260109040506&end=260109040536", 0x9201,
+			"00 00 13 88 02 00 00 00 00 00 26 01 09 04 05 06 26 01 09 04 05 36",
+		},
 	} {
 		q, err := url.ParseQuery(tc.query)
 		if err != nil {
@@ -46,8 +48,15 @@ func TestMediaCommands(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ mode, query string }{
-		{"live", "transport=srt"}, {"live", "port=65536"}, {"live", "port=-1"}, {"live", "record=maybe"},
-		{"live", "streamType=bogus"}, {"broadcast", "transport=udp"}, {"broadcast", "type=video"},
+		{"live", "sequenceMode=guess"},
+		{"live", "sequenceMode=shared&sequenceMode=separate"},
+		{"live", "transport=srt"},
+		{"live", "port=65536"},
+		{"live", "port=-1"},
+		{"live", "record=maybe"},
+		{"live", "streamType=bogus"},
+		{"broadcast", "transport=udp"},
+		{"broadcast", "type=video"},
 		{"playback", "start=260101000001&end=260101000000"},
 	} {
 		q, _ := url.ParseQuery(tc.query)

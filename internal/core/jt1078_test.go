@@ -9,11 +9,73 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/protocols/jt1078"
 )
+
+func TestJT1078TCPContinuity(t *testing.T) {
+	p, ok := newInstance(t, gbTestConf+"paths: {}\n")
+	require.True(t, ok)
+	defer p.Close()
+	pm := p.pathManager
+	req := defs.APIJT1078Open{Stream: "jt/test", SIM: "123456789012345", Channel: 2, Transport: "tcp"}
+	opened, err := pm.JT1078Open(t.Context(), req)
+	require.NoError(t, err)
+	route, err := jt1078.NewRoute(req.SIM, req.Channel)
+	require.NoError(t, err)
+	packet := func(seq uint16, ts uint64, frag byte) []byte {
+		t.Helper()
+		buf, e := route.MarshalAudio(seq, ts, jt1078.PCMA, []byte{1, 2, 3, 4})
+		require.NoError(t, e)
+		buf[9+len(route.SIM)/2] |= frag
+		return buf
+	}
+	verify := func(online bool, received, duplicates, missing, decodeErrors uint64) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			sessions, e := pm.JT1078List(t.Context(), req.Stream)
+			require.NoError(c, e)
+			require.Len(c, sessions, 1)
+			require.Equal(c, opened.ID, sessions[0].ID)
+			require.Equal(c, online, sessions[0].Online)
+			s := sessions[0].Source
+			require.Equal(c, received, s.InboundPackets)
+			require.Equal(c, duplicates, s.LatePackets)
+			require.Equal(c, missing, s.MissingPackets)
+			require.Equal(c, decodeErrors, s.DecodeErrors)
+			require.Zero(c, s.ReorderedPackets)
+			require.Zero(c, s.QueueDrops)
+		}, 2*time.Second, 10*time.Millisecond)
+	}
+	// A delayed copy of the head must not replace a partially assembled
+	// frame. Both connections intentionally reuse sequence numbers and times.
+	parts := [][]byte{
+		packet(65535, 0, 1), packet(0, 0, 3), packet(65535, 0, 1),
+		packet(1, 0, 2), packet(1, 0, 2),
+	}
+	for round := range uint64(2) {
+		conn, dialErr := net.DialTimeout("tcp", opened.Source.LocalAddr, time.Second)
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { conn.Close() })
+		_, err = conn.Write(bytes.Join(parts, nil))
+		require.NoError(t, err)
+		verify(true, round*8+5, (round+1)*2, round*2, round*2)
+		// Two missing sequence numbers cause a single discontinuity.
+		_, err = conn.Write(append(packet(4, 60, 0), packet(5, 80, 0)...))
+		require.NoError(t, err)
+		verify(true, round*8+7, (round+1)*2, (round+1)*2, round*2+1)
+		// Reusing a sequence with different high timestamp bits is a
+		// discontinuity, even if the low 32 bits and fragment flags match.
+		_, err = conn.Write(packet(5, 1<<32+80, 0))
+		require.NoError(t, err)
+		verify(true, (round+1)*8, (round+1)*2, (round+1)*2, (round+1)*2)
+		require.NoError(t, conn.Close())
+		verify(false, (round+1)*8, (round+1)*2, (round+1)*2, (round+1)*2)
+	}
+}
 
 func TestJT1078Sessions(t *testing.T) {
 	p, ok := newInstance(t, gbTestConf+"paths:\n  fixed:\n  all_others:\n")
@@ -129,6 +191,58 @@ func TestJT1078Sessions(t *testing.T) {
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.Port))
 	require.NoError(t, err)
 	l.Close()
+}
+
+func TestJT1078UDPRebind(t *testing.T) {
+	p, ok := newInstance(t, gbTestConf+"readTimeout: 1s\npaths: {}\n")
+	require.True(t, ok)
+	defer p.Close()
+	pm := p.pathManager
+	req := defs.APIJT1078Open{Stream: "jt/rebind", SIM: "13800000001", Channel: 1, Transport: "udp"}
+	first, err := pm.JT1078Open(t.Context(), req)
+	require.NoError(t, err)
+	target := defs.APIJT1078Target{ID: first.ID, Stream: req.Stream}
+	route, err := jt1078.NewRoute(req.SIM, req.Channel)
+	require.NoError(t, err)
+	packet, err := route.MarshalAudio(8000, 100, jt1078.PCMA, make([]byte, 160))
+	require.NoError(t, err)
+	var old net.Conn
+	for i := range 2 {
+		peer, e := net.Dial("udp", first.Source.LocalAddr)
+		require.NoError(t, e)
+		t.Cleanup(func() { peer.Close() })
+		if old != nil {
+			_, err = peer.Write(packet)
+			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				item, getErr := pm.JT1078List(t.Context(), req.Stream)
+				return getErr == nil && item[0].Source.Listener.FilteredPackets == 1 &&
+					item[0].Source.RemoteAddr == old.LocalAddr().String()
+			}, time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				item, getErr := pm.JT1078List(t.Context(), req.Stream)
+				return getErr == nil && !item[0].Online && item[0].Source.RemoteAddr == ""
+			}, 3*time.Second, 10*time.Millisecond)
+			require.ErrorIs(t, pm.JT1078Audio(t.Context(), target, jt1078.PCMA, []byte{1}), defs.ErrJT1078Conflict)
+		}
+		_, err = peer.Write(packet)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			item, getErr := pm.JT1078List(t.Context(), req.Stream)
+			return getErr == nil && item[0].Online && item[0].ID == first.ID && item[0].Port == first.Port &&
+				item[0].Source.RemoteAddr == peer.LocalAddr().String() && item[0].Source.InboundPackets == uint64(i+1) &&
+				item[0].Source.LatePackets == 0 && item[0].Source.DecodeErrors == 0
+		}, 2*time.Second, 10*time.Millisecond)
+		require.NoError(t, pm.JT1078Audio(t.Context(), target, jt1078.PCMA, []byte{byte(i)}))
+		require.NoError(t, peer.SetReadDeadline(time.Now().Add(time.Second)))
+		var buf [512]byte
+		n, e := peer.Read(buf[:])
+		require.NoError(t, e)
+		reply, e := jt1078.ReadPacket(bytes.NewReader(buf[:n]), 6)
+		require.NoError(t, e)
+		require.Equal(t, []byte{byte(i)}, reply.Body)
+		old = peer
+	}
 }
 
 func TestJT1078StaticSource(t *testing.T) {

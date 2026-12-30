@@ -11,6 +11,8 @@ export type GBSession = {
   transport: "udp" | "tcp-passive" | "tcp-active";
   multiplex: boolean;
   timeout: number;
+  waitingKeyFrame?: boolean;
+  skippedVideoFrames: number;
   listening: boolean;
   online: boolean;
 };
@@ -23,6 +25,7 @@ export type MediaListener = {
   bytes: number;
 };
 export type JT1078 = {
+  sequenceMode: "shared" | "separate" | "all";
   sim: string;
   channel: number;
   waitingKeyFrame: boolean;
@@ -39,8 +42,21 @@ export type JT1078 = {
   queueDrops: number;
   listener?: MediaListener & { unknownRoutes: number };
 };
+export function videoRecovery(source: GB | JT1078) {
+  const waiting = source.waitingKeyFrame ? "等待视频关键帧" : "";
+  const skipped = source.skippedVideoFrames
+    ? `已跳过 ${source.skippedVideoFrames} 帧`
+    : "";
+  return [waiting, skipped].filter(Boolean).join(" · ");
+}
 export function jtRoute(j: JT1078) {
-  return "SIM 尾号 " + j.sim.slice(-4) + " · 通道 " + j.channel;
+  const mode =
+    j.sequenceMode === "separate"
+      ? " · 音视频独立编号"
+      : j.sequenceMode === "all"
+        ? " · 透明数据参与编号"
+        : "";
+  return "SIM 尾号 " + j.sim.slice(-4) + " · 通道 " + j.channel + mode;
 }
 export type GB = {
   ssrc: number | null;
@@ -55,6 +71,8 @@ export type GB = {
   inboundRTPPacketsReordered: number;
   inboundRTPPacketsLate: number;
   inboundRTPPacketsInError: number;
+  waitingKeyFrame: boolean;
+  skippedVideoFrames: number;
   decodeErrors: number;
   queueDrops: number;
   inboundBytes: number;

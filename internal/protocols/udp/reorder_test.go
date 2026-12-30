@@ -50,6 +50,35 @@ func TestReorder(t *testing.T) {
 	})
 }
 
+func TestReorderExpiredArrival(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var b Reorderer[uint16]
+		n := uint16(65530)
+		b.Push(nil, n, new(n))
+		for range 100 {
+			// The socket and gap timer are both readable. The result must
+			// be independent of which one the runtime selects first.
+			n += 2
+			p := new(n)
+			b.Push(nil, n, p)
+			time.Sleep(reorderDelay)
+			ready, counts := b.Push(nil, n-1, new(n-1))
+			require.Equal(t, []*uint16{p}, ready)
+			require.Equal(t, ReorderCounts{Missing: 1, Late: 1}, counts)
+			require.True(t, b.Deadline.IsZero())
+		}
+		// Expire one hole while the following gap is still recoverable.
+		b.Push(nil, n+2, new(n+2))
+		time.Sleep(reorderDelay / 2)
+		b.Push(nil, n+4, new(n+4))
+		time.Sleep(reorderDelay / 2)
+		ready, counts := b.Push(nil, n+3, new(n+3))
+		require.Equal(t, []*uint16{new(n + 2), new(n + 3), new(n + 4)}, ready)
+		require.Equal(t, ReorderCounts{Missing: 1, Reordered: 1}, counts)
+		require.True(t, b.Deadline.IsZero())
+	})
+}
+
 func TestReorderRestart(t *testing.T) {
 	var b Reorderer[uint16]
 	b.Push(nil, 5000, new(uint16(5000)))

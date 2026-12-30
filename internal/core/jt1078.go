@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strconv"
 	"time"
@@ -51,6 +52,9 @@ func (pm *pathManager) JT1078Open(ctx context.Context, req defs.APIJT1078Open) (
 	}
 	source := fmt.Sprintf("%s+jt1078://%s?sim=%s&channel=%d", req.Transport,
 		net.JoinHostPort(req.IP, strconv.Itoa(int(req.Port))), route.SIM, route.Channel)
+	if req.SequenceMode != "" {
+		source += "&sequenceMode=" + url.QueryEscape(req.SequenceMode)
+	}
 	u, err := jt1078.ParseURL(source)
 	if err != nil {
 		return nil, err

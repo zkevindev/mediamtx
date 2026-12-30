@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
-var be = binary.BigEndian
-var errFrame = errors.New("invalid JT808 frame")
+var (
+	be       = binary.BigEndian
+	errFrame = errors.New("invalid JT808 frame")
+)
 
 const maxFragments = 256
 
@@ -149,6 +151,7 @@ func bcdTime(t time.Time) []byte {
 
 type mediaRequest struct {
 	transport             string
+	sequenceMode          string
 	port                  uint16
 	record                bool
 	channel, kind, stream byte

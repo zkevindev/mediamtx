@@ -1,7 +1,7 @@
 //go:build gb35114
 
-// Command svacprobe inspects one bounded offline SVAC sample. It never
-// connects to a device, requests keys, decodes pictures or writes video.
+// Command svacprobe inspects bounded SVAC samples from stdin or a local
+// PS passthrough path. It never contacts a device or writes video.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/emmansun/gmsm/sm2"
 	"github.com/emmansun/gmsm/sm3"
@@ -62,6 +63,7 @@ func readPublicKey(keyPath string) (*ecdsa.PublicKey, error) {
 
 type options struct {
 	format, keyPath, sigPath, layout string
+	vectorPath                       string
 	embedded                         bool
 }
 
@@ -87,7 +89,15 @@ func probe(in io.Reader, opt options) (report, error) {
 	if err != nil {
 		return report{}, err
 	}
+	return checkSample(es, opt, check)
+}
+
+func checkSample(es []byte, opt options, check *verifier) (report, error) {
+	if opt.vectorPath != "" && !opt.embedded {
+		return report{}, errors.New("-lab-ofb-vector requires -embedded")
+	}
 	if opt.format == "ps" {
+		var err error
 		es, err = extractPS(es)
 		if err != nil {
 			return report{}, err
@@ -102,6 +112,15 @@ func probe(in io.Reader, opt options) (report, error) {
 			return report{}, errors.New("missing final embedded signature")
 		}
 		r.EmbeddedSignaturesMatched = r.AuthenticationData
+		if opt.vectorPath != "" {
+			if r.VideoSlices != 1 || r.EncryptedSlices != 1 || r.Security.Parameters[0].EncryptionType != 1 {
+				return report{}, errors.New("expected one encrypted lab slice")
+			}
+			if err = compareLabVector(check.encryptedSlice, opt.vectorPath); err != nil {
+				return report{}, err
+			}
+			r.LabPlaintextMatched = true
+		}
 	} else if check != nil {
 		sig, err := readFile(opt.sigPath, 256)
 		if err != nil {
@@ -122,14 +141,27 @@ func main() {
 	flag.StringVar(&opt.sigPath, "signature", "", "file containing a detached Base64 DER signature for one group")
 	flag.StringVar(&opt.layout, "security-layout", "", "optional experimental field layout: nangbd (non-spatial)")
 	flag.BoolVar(&opt.embedded, "embedded", false, "check embedded signatures in self-contained single-slice lab groups")
+	flag.StringVar(&opt.vectorPath, "lab-ofb-vector", "", "compare one signed test slice against a local SM4-OFB reference vector")
+	api := flag.String("mtx", "http://127.0.0.1:9997", "local MediaMTX Control API")
+	stream := flag.String("stream", "", "check embedded signatures on an online PS passthrough path")
+	samples := flag.Int("samples", 1, "number of self-contained PS samples to check on the live path")
+	markers := flag.Int("markers", 1, "number of consecutive RTP markers per live sample")
+	timeout := flag.Duration("timeout", 15*time.Second, "overall live capture deadline")
 	flag.Parse()
-	if flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "svacprobe: read the sample from stdin")
+	if flag.NArg() != 0 || *samples < 1 || *markers < 1 || *timeout <= 0 ||
+		(*stream == "" && (*samples != 1 || *markers != 1)) {
+		flag.Usage()
 		os.Exit(2)
 	}
-	r, err := probe(os.Stdin, opt)
-	if err == nil {
-		err = json.NewEncoder(os.Stdout).Encode(r)
+	var err error
+	if *stream != "" {
+		err = probeLive(opt, *api, *stream, *samples, *markers, *timeout, os.Stdout)
+	} else {
+		var r report
+		r, err = probe(os.Stdin, opt)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(r)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "svacprobe:", err)

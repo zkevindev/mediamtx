@@ -115,7 +115,8 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
                     msg = cam.answer("MESSAGE", "200 OK" if mode == "udp" else "501 Not Implemented")
                     assert "<CmdType>DeviceControl</CmdType>" in msg and "<IFrameCmd>Send</IFrameCmd>" in msg
                     assert f"<DeviceID>{CHANNELS[0]}</DeviceID>" in msg
-                    assert http(api + "gb28181/get/" + path)["data"]["waitingKeyFrame"]
+                    waiting = http(api + "gb28181/get/" + path)["data"]
+                    assert waiting["waitingKeyFrame"] and waiting["skippedVideoFrames"] > 0, waiting
                     try:
                         http(play + "/keyframe", "POST")
                     except urllib.error.HTTPError as exc:
@@ -124,7 +125,8 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
                         raise AssertionError("manual requests must share the automatic cooldown")
                     if mode == "tcp":
                         time.sleep(0.6)
-                        assert http(api + "gb28181/get/" + path)["data"]["waitingKeyFrame"]
+                        waiting = http(api + "gb28181/get/" + path)["data"]
+                    assert waiting["waitingKeyFrame"] and waiting["skippedVideoFrames"] > 0, waiting
                     requested.set()
                 time.sleep(0.35)
                 if not index:
@@ -149,6 +151,9 @@ def exercise(api, rtsp, mode, stages, predicted, cam, ctrl):
                 for name in (path, "relay"):
                     info = http(api + "paths/get/" + name)["source"]["gb28181"]
                     assert info["decodeErrors"] == info["inboundRTPPacketsLost"] == 0, info
+                    assert not info["waitingKeyFrame"], info
+                    if name == path and index >= 1:
+                        assert info["skippedVideoFrames"] > 0, info
                     if name == path and mode == "udp":
                         assert info["inboundRTPPacketsReordered"] > 0 and info["inboundRTPPacketsLate"] > 0, info
                 if not index:

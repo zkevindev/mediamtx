@@ -45,6 +45,7 @@ import {
   codecs,
   bitrate,
   jtRoute,
+  videoRecovery,
   isPS,
   loss,
   entryName,
@@ -657,12 +658,15 @@ async function copy(value: string) {
                           >{{ s.source.jt1078.transport.toUpperCase() }} ·
                           {{ s.source.jt1078.localAddr }}</small
                         >
-                        <small
-                          v-if="s.source.jt1078.waitingKeyFrame"
-                          class="detail"
-                          >等待视频关键帧</small
-                        >
-                      </template></template
+                      </template>
+                      <small
+                        v-if="
+                          s.source?.jt1078?.waitingKeyFrame ||
+                          s.source?.gb28181?.waitingKeyFrame
+                        "
+                        class="detail"
+                        >等待视频关键帧</small
+                      ></template
                     >
                   </td>
                   <td>{{ codecs(s) }}</td>
@@ -821,6 +825,15 @@ async function copy(value: string) {
                         loss(c.gb28181)
                       }})</small
                     >
+                    <small
+                      class="detail"
+                      v-if="
+                        c.gb28181.waitingKeyFrame ||
+                        c.gb28181.skippedVideoFrames
+                      "
+                    >
+                      {{ videoRecovery(c.gb28181) }}
+                    </small>
                     <small class="detail" v-if="c.gb28181.transport === 'udp'"
                       >乱序恢复 {{ c.gb28181.inboundRTPPacketsReordered }} ·
                       迟到或重复 {{ c.gb28181.inboundRTPPacketsLate }}</small
@@ -849,15 +862,22 @@ async function copy(value: string) {
                         c.jt1078.waitingKeyFrame || c.jt1078.skippedVideoFrames
                       "
                     >
-                      {{
-                        c.jt1078.waitingKeyFrame ? "等待视频关键帧 · " : ""
-                      }}已跳过 {{ c.jt1078.skippedVideoFrames }} 帧
+                      {{ videoRecovery(c.jt1078) }}
                     </small>
                     <small class="detail" v-if="c.jt1078.transport === 'udp'"
                       >序号缺失 {{ c.jt1078.missingPackets }} · 乱序恢复
                       {{ c.jt1078.reorderedPackets }} · 迟到或重复
                       {{ c.jt1078.latePackets }}</small
                     >
+                    <small
+                      class="detail"
+                      v-else-if="
+                        c.jt1078.missingPackets || c.jt1078.latePackets
+                      "
+                    >
+                      序号缺失 {{ c.jt1078.missingPackets }} · 重复
+                      {{ c.jt1078.latePackets }}
+                    </small>
                     <small class="detail"
                       >解码错误 {{ c.jt1078.decodeErrors }} · 队列丢包
                       {{ c.jt1078.queueDrops }}</small

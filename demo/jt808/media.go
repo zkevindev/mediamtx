@@ -87,6 +87,7 @@ type mediaStatus struct {
 	Paused bool   `json:"paused"`
 	State  string `json:"state"`
 	Source struct {
+		SequenceMode       string `json:"sequenceMode"`
 		InboundPackets     uint64 `json:"inboundPackets"`
 		OutboundPackets    uint64 `json:"outboundPackets"`
 		MissingPackets     uint64 `json:"missingPackets"`
@@ -200,8 +201,10 @@ func (t *terminal) query(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 502)
 			return
 		}
-		writeJSON(w, map[string]any{"audioCodec": b[0], "audioChannels": b[1], "audioFrameLength": be.Uint16(b[4:]),
-			"audioOutput": b[6] != 0, "videoCodec": b[7], "maxAudioChannels": b[8], "maxVideoChannels": b[9]})
+		writeJSON(w, map[string]any{
+			"audioCodec": b[0], "audioChannels": b[1], "audioFrameLength": be.Uint16(b[4:]),
+			"audioOutput": b[6] != 0, "videoCodec": b[7], "maxAudioChannels": b[8], "maxVideoChannels": b[9],
+		})
 		return
 	}
 	query := make([]byte, 24)
@@ -235,8 +238,10 @@ func (t *terminal) query(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, (len(b)-6)/28)
 	for b = b[6:]; len(b) > 0; b = b[28:] {
-		items = append(items, map[string]any{"channel": b[0], "start": hex.EncodeToString(b[1:7]),
-			"end": hex.EncodeToString(b[7:13]), "type": b[21], "streamType": b[22], "storage": b[23], "size": be.Uint32(b[24:])})
+		items = append(items, map[string]any{
+			"channel": b[0], "start": hex.EncodeToString(b[1:7]),
+			"end": hex.EncodeToString(b[7:13]), "type": b[21], "streamType": b[22], "storage": b[23], "size": be.Uint32(b[24:]),
+		})
 	}
 	writeJSON(w, items)
 }
@@ -319,6 +324,17 @@ func streamType(value string) (byte, error) {
 
 func parseMediaRequest(mode string, ch byte, q url.Values) (mediaRequest, error) {
 	m := mediaRequest{transport: "tcp", channel: ch}
+	if q.Has("sequenceMode") {
+		if len(q["sequenceMode"]) != 1 {
+			return m, errInvalid
+		}
+		m.sequenceMode = q.Get("sequenceMode")
+		switch m.sequenceMode {
+		case "shared", "separate", "all":
+		default:
+			return m, errInvalid
+		}
+	}
 	if q.Has("transport") {
 		m.transport = q.Get("transport")
 		if m.transport != "tcp" && m.transport != "udp" {
@@ -387,8 +403,14 @@ func (t *terminal) start(r *http.Request, stream, mode string, ch byte) (*sessio
 		return nil, err
 	}
 	var s session
-	err = t.p.apiCall(r.Context(), "open", map[string]any{"stream": stream, "ip": t.p.bind,
-		"sim": t.info.SIM, "channel": ch, "transport": m.transport, "port": m.port, "record": m.record, "timeout": 30}, &s)
+	params := map[string]any{
+		"stream": stream, "ip": t.p.bind,
+		"sim": t.info.SIM, "channel": ch, "transport": m.transport, "port": m.port, "record": m.record, "timeout": 30,
+	}
+	if m.sequenceMode != "" {
+		params["sequenceMode"] = m.sequenceMode
+	}
+	err = t.p.apiCall(r.Context(), "open", params, &s)
 	if err != nil {
 		return nil, err
 	}

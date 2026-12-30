@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/logger"
 	"github.com/bluenviron/mediamtx/internal/packetdumper"
 	"github.com/bluenviron/mediamtx/internal/protocols/gb28181"
+	"github.com/bluenviron/mediamtx/internal/protocols/tcp"
 	"github.com/bluenviron/mediamtx/internal/protocols/udp"
 	"github.com/bluenviron/mediamtx/internal/restrictnetwork"
 )
@@ -44,11 +46,13 @@ type Source struct {
 	shared                                             atomic.Pointer[listener]
 	packets, lost, bytes, invalid, decodeErrors, drops atomic.Uint64
 	reordered, late                                    atomic.Uint64
+	video                                              videoState
 }
 
 type peer struct {
 	addr string
 	ssrc uint32
+	udp  netip.AddrPort
 }
 
 // Log implements logger.Writer.
@@ -81,6 +85,8 @@ func (s *Source) snapshot() *defs.APIStaticSourceTypeSpecificGB28181 {
 	item.InboundRTPPacketsLate = s.late.Load()
 	item.InboundRTPPacketsInError = s.invalid.Load()
 	item.DecodeErrors = s.decodeErrors.Load()
+	item.WaitingKeyFrame = s.video.waiting.Load()
+	item.SkippedVideoFrames = s.video.skipped.Load()
 	item.QueueDrops = s.drops.Load()
 	if l := s.shared.Load(); l != nil {
 		l.mu.Lock()
@@ -276,10 +282,8 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	defer decodeErrors.Stop()
 
 	onDecodeError := func(err error) { s.decodeErrors.Add(1); decodeErrors.Add(err) }
-	ss := &session{setReady: s.Parent.SetReady, onError: onDecodeError, receiver: s.Receiver}
-	if s.Receiver != nil {
-		defer s.Receiver.waitingKeyFrame.Store(false)
-	}
+	ss := &session{setReady: s.Parent.SetReady, onError: onDecodeError, state: &s.video}
+	defer s.video.waiting.Store(false)
 	defer s.peer.Store(nil)
 	defer func() {
 		if ss.stream != nil && ctx.Err() == nil && !u.Active {
@@ -299,10 +303,8 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 
 	ssrc := u.SSRC
 	var decoder gb28181.Decoder
-	var tcp tcpSequence
-	var decodedSeq uint16
-	var decoded bool
-	started := false
+	var sequence tcp.Sequence[uint32]
+	var sender *peer
 	deliver := func(pkts []*rtp.Packet) error {
 		for _, p := range pkts {
 			if u.Passthrough {
@@ -319,10 +321,6 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 				}
 				continue
 			}
-			if decoded && p.SequenceNumber != decodedSeq+1 {
-				ss.lostPacket()
-			}
-			decoded, decodedSeq = true, p.SequenceNumber
 			packs, decodeErr := decoder.Decode(p)
 			if decodeErr != nil {
 				onDecodeError(decodeErr)
@@ -335,6 +333,9 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 				if err := setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
 					return err
 				}
+			}
+			if decodeErr != nil && decoder.Discontinuity() {
+				ss.discardVideo()
 			}
 		}
 		return nil
@@ -386,14 +387,27 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			(ssrc != nil && pkt.SSRC != *ssrc) {
 			continue
 		}
+		// Bind only after validating RTP. On shared ports, several datagrams
+		// may already be queued before dispatch can see the first sender.
+		if !u.TCP && sender != nil && sender.udp != addr.(*net.UDPAddr).AddrPort() {
+			if l := s.shared.Load(); l != nil {
+				l.mu.Lock()
+				l.stats.FilteredPackets++
+				l.mu.Unlock()
+			}
+			continue
+		}
 		if r := s.Receiver; r != nil {
 			r.lastActivity.Store(int64(time.Since(r.start)))
 		}
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))
-		if !started {
-			s.peer.Store(&peer{addr.String(), pkt.SSRC})
-			started = true
+		if sender == nil {
+			sender = &peer{addr: addr.String(), ssrc: pkt.SSRC}
+			if !u.TCP {
+				sender.udp = addr.(*net.UDPAddr).AddrPort()
+			}
+			s.peer.Store(sender)
 			ssrc = new(pkt.SSRC)
 			if err = setDeadline(time.Now().Add(time.Duration(s.ReadTimeout))); err != nil {
 				return err
@@ -401,7 +415,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		}
 
 		if u.TCP {
-			lost, duplicate := tcp.observe(pkt.SequenceNumber, pkt.Timestamp)
+			lost, duplicate := sequence.Observe(pkt.SequenceNumber, pkt.Timestamp)
 			if lost != 0 {
 				s.lost.Add(uint64(lost))
 			}

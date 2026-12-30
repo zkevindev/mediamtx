@@ -11,6 +11,7 @@ function receiver(name: string, path?: Stream, session?: GBSession) {
   const local = session?.localAddr || stats?.localAddr || "";
   const transport = session?.transport || stats?.transport;
   const online = session?.online ?? path?.online;
+  const waiting = stats?.waitingKeyFrame ?? session?.waitingKeyFrame;
   const port =
     session?.port ??
     (local ? Number(local.slice(local.lastIndexOf(":") + 1)) : 0);
@@ -32,7 +33,14 @@ function receiver(name: string, path?: Stream, session?: GBSession) {
     shared: session?.multiplex ?? stats?.multiplex,
     payloadType: session?.payloadType ?? stats?.payloadType,
     passthrough: session?.passthrough ?? stats?.passthrough,
-    state: online ? "收流中" : local ? "等待推流" : "未连接",
+    waiting,
+    state: waiting
+      ? "等关键帧"
+      : online
+        ? "收流中"
+        : local
+          ? "等待推流"
+          : "未连接",
   };
 }
 

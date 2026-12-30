@@ -94,6 +94,8 @@ def media_vectors(work):
     openssl("pkey", "-in", work / "device.key", "-pubout", "-out", public)
     # Extend the public TestSM4OFBVector plaintext so the signed sample spans multiple UDP packets.
     plaintext = b"offline SVAC 2.0 sample for GB 35114" + bytes(range(256)) * 16
+    vector = work / "synthetic.ofb"
+    vector.write_bytes(bytes(range(32)) + openssl("dgst", "-sm3", "-binary", data=plaintext))
     ciphertext = openssl("enc", "-sm4-ofb", "-nosalt", "-nopad", "-K", bytes(range(16)).hex(),
                          "-iv", bytes(range(16, 32)).hex(), data=plaintext)
     extension = b"\x95\x04\x00\x00\x01\x80"
@@ -113,8 +115,14 @@ def media_vectors(work):
         assert report["detachedSignatureMatched"] and not report["mediaVerified"]
         assert report["nalUnits"] == 4 and report["authenticationMarkedSlices"] == 1
         assert report["securityParameterSets"] == report["encryptionMarkedSlices"] == 1
-        embedded = inspect_security(probe, sample, fmt, "-pubkey", public, "-embedded")
+        embedded = inspect_security(probe, sample, fmt, "-pubkey", public, "-embedded", "-lab-ofb-vector", vector)
+        assert embedded["labPlaintextMatched"]
         assert embedded["embeddedSignaturesMatched"] == 1 and "detachedSignatureMatched" not in embedded
+    wrong = work / "wrong.ofb"
+    wrong.write_bytes(bytes(range(32)) + bytes(32))
+    failed = subprocess.run([probe, "-pubkey", public, "-embedded", "-security-layout", "nangbd",
+                             "-lab-ofb-vector", wrong], input=ps, capture_output=True, timeout=8)
+    assert failed.returncode != 0 and not failed.stdout and b"test plaintext digest mismatch" in failed.stderr
     for sample, key in ((es.replace(ciphertext, b"\xff" + ciphertext[1:]), public),
                         (es, work / "public.pem"), (es.replace(b"\xcb", b"\xca", 1), public)):
         for flags in (["-signature", signature], ["-security-layout", "nangbd", "-embedded"]):
@@ -522,6 +530,40 @@ def passthrough(cam, pool, base, mtx, tcp, ps, work):
             assert stats["inboundRTPPacketsReordered"] == 1 and stats["inboundRTPPacketsLate"] == 2
             assert stats["inboundRTPPacketsLost"] == 0
         print("PASS raw encrypted PS recording and offline embedded signature check over", mode)
+
+        # Read two independent, marker-delimited samples on the same live connection.
+        # A damaged second sample must not erase or repeat the first result.
+        next_seq = seq + 2 + len(parts)
+        probe = [work / "svacprobe", "-mtx", mtx, "-stream", info["path"], "-samples", "2",
+                 "-timeout", "5s", "-security-layout", "nangbd", "-pubkey", work / "device.pub", "-embedded",
+                 "-lab-ofb-vector", work / "synthetic.ofb"]
+        for damaged in (False, True):
+            with subprocess.Popen(probe, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                for _ in range(150):
+                    active = http(api + "/send/list")["items"]
+                    if any(s["transport"] == "tcp-passive" and s["state"] == "streaming" for s in active):
+                        break
+                    assert proc.poll() is None, proc.stderr.read()
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("probe did not attach")
+                for sample in range(2):
+                    for i, part in enumerate(parts):
+                        if damaged and sample == 1 and i == 2:
+                            part = part[:300] + bytes([part[300] ^ 1]) + part[301:]
+                        send(next_seq, 128 if i == len(parts)-1 else 0, part)
+                        next_seq += 1
+                output, errors = proc.communicate(timeout=9)
+            reports = [json.loads(line) for line in output.splitlines()]
+            assert [r["sample"] for r in reports] == ([1] if damaged else [1, 2]), (output, errors)
+            assert all(r["embeddedSignaturesMatched"] == 1 and r["labPlaintextMatched"]
+                       and not r["mediaVerified"] for r in reports)
+            if damaged:
+                assert proc.returncode != 0 and b"sample 2:" in errors and b"embedded SM2 signature mismatch" in errors, errors
+            else:
+                assert proc.returncode == 0, errors
+            assert not http(api + "/send/list")["items"] and http(receiver)["data"]["online"]
+        print("PASS live embedded signature checks, second-sample failure and cleanup over", mode)
     job = pool.submit(http, url, "DELETE")
     cam.answer("BYE")
     job.result()

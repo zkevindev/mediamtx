@@ -33,6 +33,12 @@ func TestListenerCounters(t *testing.T) {
 	require.Equal(t, &defs.APISharedListener{
 		Packets: 5, Bytes: 56, InvalidPackets: 1, UnknownSSRC: 1, FilteredPackets: 1, QueueDrops: 1, Routes: 1,
 	}, after.Listener)
+	// The next datagram must be accepted once the reader catches up.
+	<-r.packets
+	buf[3] = 3
+	require.True(t, l.dispatch(buf, addr, addr.IP, nil))
+	require.Equal(t, buf, (<-r.packets).data)
+	require.Equal(t, uint64(1), s.snapshot().QueueDrops)
 }
 
 func TestSharedListenerKeyFrameBurst(t *testing.T) {

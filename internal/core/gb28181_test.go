@@ -233,7 +233,8 @@ func TestGB28181Multiplex(t *testing.T) {
 				t.Helper()
 				payload := gbPack()
 				if id == 2 {
-					payload[26] = 0x24 // H265
+					payload[26] = 0x24 // H265 stream type
+					payload[50] = 0x26 // H265 IDR
 				}
 				buf, err := (&rtp.Packet{
 					Version: 2, SSRC: id, PayloadType: 96, SequenceNumber: seq, Marker: true,

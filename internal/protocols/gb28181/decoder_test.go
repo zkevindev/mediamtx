@@ -70,6 +70,33 @@ func TestDecoder(t *testing.T) {
 	}, packs)
 }
 
+func TestDecoderDiscontinuityOrder(t *testing.T) {
+	var d Decoder
+	data := bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, 0, []byte{1})}, nil)
+	packs, err := d.Decode(&rtp.Packet{
+		Marker: true, Payload: bytes.Join([][]byte{data, testHeader, {1, 2, 3, 4}, data}, nil),
+	})
+	require.ErrorContains(t, err, "invalid PS start code")
+	require.Len(t, packs, 2)
+	require.False(t, packs[0].Discontinuity)
+	require.True(t, packs[1].Discontinuity)
+	require.False(t, d.Discontinuity())
+
+	packs, err = d.Decode(&rtp.Packet{
+		SequenceNumber: 1, Marker: true, Payload: bytes.Join([][]byte{data, testHeader, {0, 0, 1}}, nil),
+	})
+	require.ErrorContains(t, err, "truncated PS pack")
+	require.Len(t, packs, 1)
+	require.False(t, packs[0].Discontinuity)
+	require.True(t, d.Discontinuity())
+
+	packs, err = d.Decode(&rtp.Packet{SequenceNumber: 2, Marker: true, Payload: data})
+	require.NoError(t, err)
+	require.Len(t, packs, 1)
+	require.True(t, packs[0].Discontinuity)
+	require.False(t, d.Discontinuity())
+}
+
 func TestDecoderAudioPESAfterMarker(t *testing.T) {
 	var d Decoder
 	decode := func(seq uint16, marker bool, data []byte) []Pack {

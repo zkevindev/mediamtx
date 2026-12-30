@@ -71,13 +71,12 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	defer s.active.Store(nil)
 	s.Log(logger.Info, "listening on %s (%s)", r.l.addr, u.Network)
 
-	var decoder jt1078.Decoder
-	initial := udp.Reorderer[jt1078.Packet]{IsStart: func(p *jt1078.Packet) bool {
-		return p.Fragment <= 1
-	}}
-	reorder := initial
-	var gapTimer *time.Timer
-	var gap <-chan time.Time
+	separate := u.SequenceMode == jt1078.SequenceSeparate
+	var media, audio packetStream
+	media.reset()
+	audio.reset()
+	defer media.stop()
+	defer audio.stop()
 	ready := make([]*jt1078.Packet, 0, 1)
 	ss := &session{parent: s.Parent, receiver: r}
 	var sawVideo bool
@@ -85,11 +84,8 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 		if r.online.Swap(false) {
 			s.Parent.SetNotReady()
 		}
-		decoder = jt1078.Decoder{}
-		reorder = initial
-		if gapTimer != nil {
-			gapTimer.Stop()
-		}
+		media.reset()
+		audio.reset()
 		ss = &session{parent: s.Parent, receiver: r}
 		sawVideo = false
 		r.mu.Lock()
@@ -101,6 +97,7 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 	defer idle.Stop()
 	var probe <-chan time.Time
 	for {
+		stream := &media
 		var input *jt1078.Packet
 		select {
 		case <-params.Context.Done():
@@ -132,54 +129,41 @@ func (s *Source) Run(params defs.StaticSourceRunParams) error {
 			}
 			r.online.Store(true)
 			continue
-		case <-gap:
+		case <-media.gap:
 			// Drain even if the missing fragment was the last datagram.
+		case <-audio.gap:
+			stream = &audio
 		case input = <-r.packets:
 			if input == nil {
 				probe = nil
 				reset()
 				continue
 			}
-			if u.Network == "udp" {
+			if separate && input.Type == jt1078.Audio {
+				stream = &audio
+			}
+			if u.Network == "udp" && input.Type != jt1078.Transparent {
 				idle.Reset(r.l.timeout)
 			}
 		}
-		if u.Network == "udp" {
-			var seq uint16
-			if input != nil {
-				seq = input.Sequence
-			}
-			var counts udp.ReorderCounts
-			prevDeadline := reorder.Deadline
-			ready, counts = reorder.Push(ready[:0], seq, input)
-			if prevDeadline != reorder.Deadline {
-				switch {
-				case reorder.Deadline.IsZero():
-					gapTimer.Stop()
-				case gapTimer == nil:
-					gapTimer = time.NewTimer(time.Until(reorder.Deadline))
-					defer gapTimer.Stop()
-					gap = gapTimer.C
-				default:
-					gapTimer.Reset(time.Until(reorder.Deadline))
-				}
-			}
-			if counts != (udp.ReorderCounts{}) {
-				r.mu.Lock()
-				r.info.MissingPackets += counts.Missing
-				r.info.ReorderedPackets += counts.Reordered
-				r.info.LatePackets += counts.Late
-				r.mu.Unlock()
-			}
-		} else {
-			ready = append(ready[:0], input)
+		var counts udp.ReorderCounts
+		ready, counts = stream.push(ready[:0], input, u.Network == "udp")
+		if counts != (udp.ReorderCounts{}) {
+			r.mu.Lock()
+			r.info.MissingPackets += counts.Missing
+			r.info.ReorderedPackets += counts.Reordered
+			r.info.LatePackets += counts.Late
+			r.mu.Unlock()
 		}
 		for _, p := range ready {
 			sawVideo = sawVideo || p.Type < jt1078.Audio
-			frame, decodeErr := decoder.Decode(p)
+			frame, decodeErr := stream.decoder.Decode(p)
 			if decodeErr != nil {
-				ss.audioClock = audioClock{}
-				r.decodeError(sawVideo)
+				sharedGap := !separate && errors.Is(decodeErr, jt1078.ErrSequenceDiscontinuity)
+				if sharedGap || p.Type == jt1078.Audio {
+					ss.audioClock = audioClock{}
+				}
+				r.decodeError(sawVideo && (sharedGap || p.Type < jt1078.Audio))
 			}
 			if frame == nil {
 				continue

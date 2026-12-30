@@ -37,31 +37,50 @@ type ReorderCounts struct {
 // Push appends the packets ready for delivery to dst. In-order packets
 // bypass the queue. A gap expires with the oldest packet behind it.
 func (b *Reorderer[T]) Push(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts) {
+	var expired ReorderCounts
+	if b.next != b.end && pkt != nil && time.Until(b.Deadline) <= 0 {
+		// A busy socket may be selected before the timer. Expire only
+		// overdue gaps before admitting this packet into the window.
+		dst, expired = b.pushPending(dst, 0, nil)
+	}
 	if pkt != nil && b.started && seq == b.next {
 		b.lateRun = 0
 		dst = append(dst, pkt)
 		b.next++
 		if seq == b.end {
 			b.end++
-			return dst, ReorderCounts{}
+			return dst, expired
 		}
 		if b.swapped != nil {
 			dst = append(dst, b.swapped)
 			b.swapped = nil
 			b.next++
 			b.Deadline = time.Time{}
-			return dst, ReorderCounts{Reordered: 1}
+			expired.Reordered = 1
+			return dst, expired
 		}
-		return b.drain(dst, ReorderCounts{}, true)
+		return b.drain(dst, expired, true)
 	}
 
-	return b.pushPending(dst, seq, pkt)
+	ready, counts := b.pushPending(dst, seq, pkt)
+	counts.Missing += expired.Missing
+	return ready, counts
 }
 
 func (b *Reorderer[T]) pushPending(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts) {
 	var counts ReorderCounts
 	if b.swapped != nil {
-		// A second gap, duplicate or timeout uses the normal window rules.
+		if pkt == nil {
+			if time.Until(b.Deadline) > 0 {
+				return dst, counts
+			}
+			dst = append(dst, b.swapped)
+			b.swapped = nil
+			b.next = b.end
+			b.Deadline = time.Time{}
+			return dst, ReorderCounts{Missing: 1}
+		}
+		// A second gap or duplicate uses the normal window rules.
 		b.queue = new([reorderWindow]reorderSlot[T])
 		b.queue[b.next%reorderWindow].deadline = b.Deadline
 		b.queue[(b.next+1)%reorderWindow].packet = b.swapped
