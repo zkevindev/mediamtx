@@ -24,6 +24,10 @@ These are the protocols that are currently supported and their capabilities (pub
 
 - [GB/T 28181](../3-publish/23-gb28181.md) cameras and platforms can send MPEG-PS over RTP with UDP or TCP. An external service handles SIP signaling.
 
+- [JT/T 1078](../3-publish/24-jt1078.md) vehicle terminals can send live or playback audio and video over TCP or UDP. An external JT/T 808 service handles terminal signaling.
+
+- [HTTP-FLV](../4-read/15-http-flv.md) and [HTTP-fMP4](../4-read/16-http-fmp4.md) allow reading live H.264/H.265 and AAC streams over HTTP, optionally combined behind a [unified HTTP live listener](31-unified-http-live.md).
+
 We also provide instructions for ingesting streams from some devices:
 
 - [Raspberry Pi Cameras](../3-publish/14-raspberry-pi-cameras.md)
