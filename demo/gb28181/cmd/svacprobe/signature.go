@@ -17,8 +17,9 @@ type verifier struct {
 	digest   hash.Hash
 	embedded bool
 
-	params   *parameters
-	hasSlice bool
+	params         *parameters
+	hasSlice       bool
+	encryptedSlice []byte
 }
 
 func (v *verifier) matches(encoded []byte) bool {
@@ -52,6 +53,9 @@ func (v *verifier) embeddedUnit(s *securityDetails, typ byte, encrypted, marked 
 			return errors.New("expected one signed slice matching the security parameters")
 		}
 		v.hasSlice = true
+		if encrypted {
+			v.encryptedSlice = rbsp
+		}
 	case 10:
 		if !v.hasSlice || marked || encrypted {
 			return errors.New("expected unmarked authentication data immediately after the slice")

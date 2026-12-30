@@ -1,6 +1,6 @@
 //go:build gb35114
 
-package main
+package pscapture
 
 import (
 	"bytes"
@@ -24,20 +24,29 @@ func TestCapture(t *testing.T) {
 	data := bytes.Join(parts, nil)
 	want := []byte{0, 0, 1, 0xba, 4, 1, 2, 3, 4, 5}
 	var out bytes.Buffer
-	n, err := capture(bytes.NewReader(data), &out, 2, len(want))
+	n, err := (&Reader{src: bytes.NewReader(data)}).Capture(&out, 2, len(want))
 	if err != nil || n != len(want) || !bytes.Equal(out.Bytes(), want) {
 		t.Fatalf("recorded %x, %v", out.Bytes(), err)
 	}
 	for i := range data {
-		if _, err = capture(bytes.NewReader(data[:i]), &out, 2, len(want)); err == nil {
+		if _, err = (&Reader{src: bytes.NewReader(data[:i])}).Capture(&out, 2, len(want)); err == nil {
 			t.Fatalf("accepted truncated frame at %d", i)
 		}
 	}
-	if _, err = capture(bytes.NewReader(data), &out, 2, len(want)-1); err == nil {
+	if _, err = (&Reader{src: bytes.NewReader(data)}).Capture(&out, 2, len(want)-1); err == nil {
 		t.Fatal("ignored recording limit")
 	}
+	// The second capture must check the boundary with the previous one.
+	parts[5] = framed(3, true, []byte{4, 5})
+	r := &Reader{src: bytes.NewReader(bytes.Join(parts, nil))}
+	if _, err = r.Capture(&out, 1, len(want)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Capture(&out, 1, len(want)); err == nil {
+		t.Fatal("ignored discontinuity between samples")
+	}
 	parts[4] = nil
-	if _, err = capture(bytes.NewReader(bytes.Join(parts, nil)), &out, 1, len(want)); err == nil {
+	if _, err = (&Reader{src: bytes.NewReader(bytes.Join(parts, nil))}).Capture(&out, 1, len(want)); err == nil {
 		t.Fatal("accepted sequence gap")
 	}
 }

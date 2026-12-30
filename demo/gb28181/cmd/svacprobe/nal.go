@@ -23,6 +23,7 @@ type report struct {
 	AuthDataBeforeParameters  int              `json:"authDataBeforeParameters"`
 	DetachedSignatureMatched  bool             `json:"detachedSignatureMatched,omitempty"`
 	EmbeddedSignaturesMatched int              `json:"embeddedSignaturesMatched,omitempty"`
+	LabPlaintextMatched       bool             `json:"labPlaintextMatched,omitempty"`
 	MediaVerified             bool             `json:"mediaVerified"`
 }
 
