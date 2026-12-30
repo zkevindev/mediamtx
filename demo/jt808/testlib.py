@@ -77,7 +77,7 @@ def running(work, name, args):
 
 
 @contextlib.contextmanager
-def platform(work, *controller_args, metrics_port=None):
+def platform(work, *controller_args, metrics_port=None, profile_port=None):
     for name, cwd in [("mtx", ROOT), ("jt808", HERE)]:
         subprocess.run(["go", "build", "-race", "-o", work / name, "."], cwd=cwd, check=True)
     a, r, f, s, c, d = ports(6)
@@ -86,6 +86,8 @@ def platform(work, *controller_args, metrics_port=None):
         config = config.replace(f":{original}", f":{port}")
     if metrics_port is not None:
         config += f"\nmetrics: true\nmetricsAddress: 127.0.0.1:{metrics_port}\n"
+    if profile_port is not None:
+        config += f"\npprof: true\npprofAddress: 127.0.0.1:{profile_port}\n"
     (work / "test.yml").write_text(config)
     api = f"http://127.0.0.1:{a}"
     control = f"http://127.0.0.1:{c}"

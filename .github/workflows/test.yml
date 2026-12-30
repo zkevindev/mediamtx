@@ -112,3 +112,4 @@ jobs:
       - run: python3 -B demo/gb28181/controls_test.py
       - run: python3 -B demo/gb28181/smoke_test.py
       - run: python3 -B demo/gb28181/avchange_test.py
+      - run: python3 -B demo/gb28181/resilience_test.py
