@@ -134,16 +134,16 @@ func TestPathRunOnDemand(t *testing.T) {
 				}
 			}()
 
-			for {
+			require.Eventually(t, func() bool {
 				_, err := os.Stat(onUnDemand)
-				if err == nil {
-					break
-				}
-				time.Sleep(100 * time.Millisecond)
-			}
+				return err == nil
+			}, 10*time.Second, 50*time.Millisecond)
 
-			_, err := os.Stat(onDemand)
-			require.NoError(t, err)
+			// runOnDemand is closed asynchronously while runOnUnDemand starts in parallel.
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(onDemand)
+				return err == nil
+			}, 10*time.Second, 50*time.Millisecond)
 		})
 	}
 }
