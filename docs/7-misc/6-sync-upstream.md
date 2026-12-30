@@ -26,3 +26,5 @@ go run ./internal/apidocsgen --check
 git commit --no-edit
 git push origin main
 ```
+
+When syncing media paths, review the [native changes and ownership rules](7-fusion-media-performance.md) and [pinned library patches](8-fusion-media-libraries.md). Use the [Fusion and upstream benchmark](9-fusion-rtsp-performance.md) to repeat the comparison after the merge.
