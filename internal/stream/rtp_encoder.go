@@ -42,7 +42,8 @@ type VideoPacketizer func(*unit.Unit) ([]*rtp.Packet, error)
 
 // NewVideoPacketizer creates a packetizer for a cached RTSP reader.
 // An RTP input can carry only the last fragment alongside a complete AU.
-// Repacketize both replay and live video so that they share a sequence space.
+// Reuse complete packet sets until the first pass-through AU. Once a
+// private encoder is needed, keep its sequence and timestamp space.
 func (s *Stream) NewVideoPacketizer(forma format.Format) VideoPacketizer {
 	var enc rtpEncoder
 	var offset uint32
@@ -51,6 +52,13 @@ func (s *Stream) NewVideoPacketizer(forma format.Format) VideoPacketizer {
 			return nil, nil
 		}
 		if enc == nil {
+			if u.VideoFragments != nil {
+				return nil, nil
+			}
+			if u.VideoPacketized {
+				// The RTSP writer copies the header before assigning the session SSRC.
+				return u.RTPPackets, nil
+			}
 			var err error
 			enc, err = newRTPEncoder(forma, s.rtspRTPMaxPayloadSize, nil, nil)
 			if err != nil {

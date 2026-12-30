@@ -2,6 +2,7 @@ package stream
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
@@ -19,13 +20,42 @@ type OnDataFunc func(*unit.Unit) error
 type Reader struct {
 	CameraSource      bool
 	SkipOutboundBytes bool
+	// FrameVideo consumes complete video frames and accepts VideoFragments
+	// instead of materialized H264/H265 RTP packets during live delivery.
+	FrameVideo bool
+	// AVCCVideo enables shared video marshaling. The reader consumes H264/H265
+	// access units without requiring live or replayed RTP packets.
+	AVCCVideo bool
+	// BatchReplay optionally wraps multi-GOP history on the reader goroutine.
+	// It must call replay synchronously and flush before live delivery starts.
+	BatchReplay func(replay func() error) error
+	// SharedVideoRTP requests complete read-only H264/H265 packet sets.
+	// The RTSP session supplies its own sequence numbers and SSRC.
+	SharedVideoRTP bool
+	// FragmentedVideo accepts deferred fragmentation on the bound playback writer.
+	FragmentedVideo bool
+	// BorrowUnit allows a timeline to reuse its Unit header after OnData returns.
+	// A callback may retain immutable packets, but must not retain the Unit pointer.
+	BorrowUnit bool
+	// BindPlayback optionally moves cached playback to a serial transport
+	// writer. Enqueue must never block the publisher or call consume inline.
+	BindPlayback func(consume func(any) error) func(int, any) bool
 	// Deliver original PS packets to outputs that handle their own RTP size limit.
 	PreserveMPEGPSPackets bool
 	Parent                logger.Writer
 
+	// Frozen before start. Unlike streamFormat.onDatas this is safe to read
+	// from the consumer even while another reader joins or leaves.
+	extraCallbacks          map[*streamFormat]OnDataFunc
+	cbFmt0, cbFmt1          *streamFormat
+	cbFn0, cbFn1            OnDataFunc
 	audioTranscoders        map[format.Format]audioConversion
 	onDatas                 map[*description.Media]map[format.Format]OnDataFunc
 	queueSize               int
+	enqueue                 func(int, any) bool
+	consumeMu               sync.Mutex
+	replayMu                sync.Mutex
+	replayGroups            []cachedGOP
 	buffer                  *ringbuffer.RingBuffer
 	done                    chan struct{}
 	outboundFramesDiscarded *counterdumper.Dumper
@@ -98,12 +128,25 @@ func (r *Reader) Done() <-chan struct{} {
 	return r.done
 }
 
-func (r *Reader) start(replay func() error) {
-	buffer, _ := ringbuffer.New(uint64(r.queueSize))
-	r.buffer = buffer
-	r.done = make(chan struct{})
-	r.err = make(chan error)
+// Most subscribers have just video and audio. Allocate a map only for
+// additional formats, keeping the hot lookups independent of that map.
+func (r *Reader) addLiveCallback(sf *streamFormat, fn OnDataFunc) {
+	switch {
+	case r.cbFmt0 == nil:
+		r.cbFmt0, r.cbFn0 = sf, fn
+	case r.cbFmt1 == nil:
+		r.cbFmt1, r.cbFn1 = sf, fn
+	default:
+		if r.extraCallbacks == nil {
+			r.extraCallbacks = make(map[*streamFormat]OnDataFunc)
+		}
+		r.extraCallbacks[sf] = fn
+	}
+}
 
+func (r *Reader) start(replay func() error) {
+	r.done = make(chan struct{})
+	r.enqueue = nil
 	r.outboundFramesDiscarded = &counterdumper.Dumper{
 		OnReport: func(val uint64) {
 			r.Parent.Log(logger.Warn, "reader is too slow, discarding %d %s",
@@ -118,14 +161,48 @@ func (r *Reader) start(replay func() error) {
 	}
 	r.outboundFramesDiscarded.Start()
 
+	if r.BindPlayback != nil && r.cbFmt0 != nil && len(r.audioTranscoders) == 0 {
+		done := r.done
+		r.enqueue = r.BindPlayback(func(cb any) error {
+			return r.consume(done, cb)
+		})
+		if r.enqueue != nil {
+			r.err = make(chan error, 1)
+			// Registration holds Stream.mutex exclusively until the snapshot
+			// is queued. No live unit can overtake the replay.
+			if replay != nil && !r.enqueue(1, replay) {
+				r.err <- fmt.Errorf("playback writer closed")
+			}
+			return
+		}
+	}
+	r.err = make(chan error)
+	r.buffer, _ = ringbuffer.New(uint64(r.queueSize))
 	go r.run(replay)
+}
+
+func (r *Reader) releaseReplayGroups() {
+	r.replayMu.Lock()
+	groups := r.replayGroups
+	r.replayGroups = nil
+	r.replayMu.Unlock()
+	releaseGroups(groups)
 }
 
 func (r *Reader) stop() {
 	close(r.done)
-	r.buffer.Close()
+	if r.enqueue != nil {
+		// Stop waits only for the active callback. The transport may drop
+		// queued work during shutdown without ever invoking it.
+		r.consumeMu.Lock()
+		close(r.err)
+		r.consumeMu.Unlock()
+	} else {
+		r.buffer.Close()
+	}
 	r.outboundFramesDiscarded.Stop()
 	<-r.err //nolint:errcheck
+	r.releaseReplayGroups()
 }
 
 func (r *Reader) run(replay func() error) {
@@ -141,6 +218,14 @@ func (r *Reader) run(replay func() error) {
 	close(r.err)
 }
 
+// liveDelivery is shared across readers of the same immutable packet set.
+// Each queue still has its own capacity, drop policy and playback timeline.
+type liveDelivery struct {
+	format *streamFormat
+	unit   *unit.Unit
+	size   uint64
+}
+
 func (r *Reader) runInner() error {
 	for {
 		cb, ok := r.buffer.Pull()
@@ -148,15 +233,67 @@ func (r *Reader) runInner() error {
 			return fmt.Errorf("terminated")
 		}
 
-		err := cb.(func() error)()
+		err := r.deliver(cb)
 		if err != nil {
 			return err
 		}
 	}
 }
 
-func (r *Reader) push(cb func() error) {
-	ok := r.buffer.Push(cb)
+func (r *Reader) consume(done <-chan struct{}, cb any) error {
+	r.consumeMu.Lock()
+	defer r.consumeMu.Unlock()
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	err := r.deliver(cb)
+	if err != nil {
+		select {
+		case r.err <- err:
+		default:
+		}
+	}
+	return err
+}
+
+func (r *Reader) deliver(cb any) error {
+	var err error
+	if d, shared := cb.(*liveDelivery); shared {
+		if !r.SkipOutboundBytes {
+			d.format.outboundBytes.Add(d.size)
+		}
+		var fn OnDataFunc
+		switch d.format {
+		case r.cbFmt0:
+			fn = r.cbFn0
+		case r.cbFmt1:
+			fn = r.cbFn1
+		default:
+			fn = r.extraCallbacks[d.format]
+		}
+		err = fn(d.unit)
+	} else {
+		err = cb.(func() error)()
+	}
+	return err
+}
+
+func (r *Reader) push(cb any) {
+	var ok bool
+	if r.enqueue != nil {
+		weight := 1
+		if d, shared := cb.(*liveDelivery); shared {
+			weight = len(d.unit.RTPPackets)
+			if f := d.unit.VideoFragments; f != nil {
+				weight = f.Count
+			}
+		}
+		ok = r.enqueue(weight, cb)
+	} else {
+		ok = r.buffer.Push(cb)
+	}
 	if !ok {
 		r.outboundFramesDiscarded.Increase()
 	}

@@ -2,6 +2,7 @@ package gb28181
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
@@ -226,4 +227,54 @@ func TestSessionWaitingKeyFrame(t *testing.T) {
 		AudioType: gb28181.PCMA, Audio: []gb28181.Frame{{Data: []byte{1}}},
 	}))
 	require.False(t, r.waiting.Load())
+}
+
+func TestSessionSingleAVCC(t *testing.T) {
+	for _, tc := range []struct {
+		codec      byte
+		data, want []byte
+		shared     bool
+	}{
+		{gb28181.H264, []byte{0, 0, 0, 1, 0x41, 3}, []byte{0, 0, 0, 2, 0x41, 3}, true},
+		{gb28181.H265, []byte{0, 0, 0, 1, 2, 1, 7}, []byte{0, 0, 0, 3, 2, 1, 7}, true},
+		{gb28181.H264, []byte{0, 0, 1, 0x41, 2}, []byte{0, 0, 0, 2, 0x41, 2}, false},
+		{gb28181.H265, []byte{0, 0, 0, 1, 2, 1, 0, 0, 1, 2, 3}, []byte{0, 0, 0, 2, 2, 1, 0, 0, 0, 2, 2, 3}, false},
+	} {
+		s := &session{state: &videoState{}, videoType: tc.codec}
+		u, err := s.videoUnit(gb28181.Frame{Data: tc.data})
+		require.NoError(t, err)
+		require.Equal(t, tc.shared, u.HasSingleAVCC())
+		data, err := u.AVCC(0)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, data)
+		if tc.shared {
+			require.Same(t, &tc.data[0], &data[0])
+		}
+	}
+}
+
+func TestSessionClockWhileWaitingForKeyframe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &testParent{t: t, units: make(chan *unit.Unit, 4)}
+		s := &session{state: &videoState{}, setReady: p.SetReady, onError: func(err error) { t.Fatal(err) }}
+		send := func(pts int64, nalu byte) {
+			t.Helper()
+			require.NoError(t, s.write(gb28181.Pack{
+				VideoType: gb28181.H265, AudioType: gb28181.PCMA,
+				Video: gb28181.Frame{PTS: pts, Data: []byte{0, 0, 1, nalu, 1, 2}},
+				Audio: []gb28181.Frame{{PTS: pts, Data: []byte{0xd5}}},
+			}))
+		}
+		send(90000, 2)
+		audio := p.next()
+		require.True(t, s.state.waiting.Load())
+		// Arrival time drifts away from the PES clock before the IRAP.
+		time.Sleep(750 * time.Millisecond)
+		send(90000+57600, 0x26)
+		video, next := p.next(), p.next()
+		require.Equal(t, unit.PayloadH265{{0x26, 1, 2}}, video.Payload)
+		require.Equal(t, unit.PayloadG711{0xd5}, next.Payload)
+		require.Equal(t, 640*time.Millisecond, next.NTP.Sub(audio.NTP))
+		require.Equal(t, next.NTP, video.NTP)
+	})
 }

@@ -8,9 +8,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-	"github.com/google/gopacket/pcapgo"
 	"github.com/google/uuid"
 )
 
@@ -33,7 +30,7 @@ type PacketConn struct {
 	Wrapped net.PacketConn
 
 	f    *os.File
-	pw   *pcapgo.NgWriter
+	pw   *captureWriter
 	once sync.Once
 
 	queue      chan packetDumpEntry
@@ -49,7 +46,7 @@ func (c *PacketConn) Initialize() error {
 		return err
 	}
 
-	c.pw, err = pcapgo.NewNgWriter(c.f, layers.LinkTypeEthernet)
+	c.pw, err = newCaptureWriter(c.f)
 	if err != nil {
 		c.f.Close()
 		return err
@@ -97,36 +94,7 @@ func (c *PacketConn) run() {
 }
 
 func (c *PacketConn) writePacket(ntp time.Time, src, dst *net.UDPAddr, payload []byte) {
-	eth := &layers.Ethernet{
-		SrcMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 0},
-		DstMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 0},
-		EthernetType: layers.EthernetTypeIPv6,
-	}
-
-	ipv6 := &layers.IPv6{
-		Version:    6,
-		SrcIP:      src.IP.To16(),
-		DstIP:      dst.IP.To16(),
-		NextHeader: layers.IPProtocolUDP,
-		HopLimit:   64,
-	}
-
-	udp := &layers.UDP{
-		SrcPort: layers.UDPPort(src.Port),
-		DstPort: layers.UDPPort(dst.Port),
-	}
-	udp.SetNetworkLayerForChecksum(ipv6) //nolint:errcheck
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-	gopacket.SerializeLayers(buf, opts, eth, ipv6, udp, gopacket.Payload(payload)) //nolint:errcheck
-
-	raw := buf.Bytes()
-	c.pw.WritePacket(gopacket.CaptureInfo{ //nolint:errcheck
-		Timestamp:     ntp,
-		CaptureLength: len(raw),
-		Length:        len(raw),
-	}, raw)
+	c.pw.packet(ntp, src.IP, dst.IP, src.Port, dst.Port, nil, payload)
 }
 
 func (c *PacketConn) enqueue(e packetDumpEntry) {

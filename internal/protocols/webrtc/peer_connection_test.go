@@ -1020,13 +1020,15 @@ func TestPeerConnectionFallbackCodecs(t *testing.T) {
 	err = s.Unmarshal([]byte(answer.SDP))
 	require.NoError(t, err)
 
+	require.Contains(t, answer.SDP, "a=rtpmap:108 rtx/90000")
+	require.Contains(t, answer.SDP, "a=fmtp:108 apt=97")
 	require.Equal(t, []*sdp.MediaDescription{
 		{
 			MediaName: sdp.MediaName{
 				Media:   "video",
 				Port:    sdp.RangedPort{Value: 9},
 				Protos:  []string{"UDP", "TLS", "RTP", "SAVPF"},
-				Formats: []string{"97"},
+				Formats: []string{"97", "108"},
 			},
 			ConnectionInformation: s.MediaDescriptions[0].ConnectionInformation,
 			Attributes:            s.MediaDescriptions[0].Attributes,

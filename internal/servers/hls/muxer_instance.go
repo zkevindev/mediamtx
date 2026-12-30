@@ -104,6 +104,7 @@ func (mi *muxerInstance) initialize() error {
 	mi.reader = &stream.Reader{
 		CameraSource:      mi.stream.CameraSource,
 		SkipOutboundBytes: true,
+		FrameVideo:        true,
 		Parent:            mi,
 	}
 

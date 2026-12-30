@@ -171,6 +171,13 @@ const fields = computed<Field[]>(() => {
               initial: inheritedString("gopCacheMaxSize", "16M"),
             },
             {
+              key: "gopCacheMaxGroups",
+              label: "最多保留的 GOP 数（0 不限，1 只保留当前 GOP）",
+              initial: Number(
+                doc.value.getIn(["pathDefaults", "gopCacheMaxGroups"]) ?? 0,
+              ),
+            },
+            {
               key: "gopCacheFastSend",
               label: "起播快发时长（0s 只发当前 GOP）",
               initial: inheritedString("gopCacheFastSend", "0s"),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortmplib/pkg/codecs"
+	"github.com/bluenviron/gortmplib/pkg/message"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/flac"
@@ -964,4 +966,32 @@ func TestFromStreamSkipUnsupportedTracks(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, 1, n)
+}
+
+type avcSink struct{ hevcSink }
+
+func (*avcSink) Read() (message.Message, error) { return nil, io.EOF }
+
+// Detect changes to the single-track gortmplib message layout on upgrades.
+func TestSharedAVCMatchesWriter(t *testing.T) {
+	sink := &avcSink{}
+	track := &gortmplib.Track{Codec: &codecs.H264{SPS: h264DefaultSPS, PPS: h264DefaultPPS}}
+	writer := &gortmplib.Writer{Conn: sink, Tracks: []*gortmplib.Track{track}}
+	require.NoError(t, writer.Initialize())
+	require.ErrorIs(t, writer.Wait(), io.EOF)
+	for _, payload := range []unit.PayloadH264{
+		{h264DefaultSPS, h264DefaultPPS, {0x65, 1}},
+		{{0x41, 1}},
+	} {
+		u := &unit.Unit{Payload: payload}
+		u.ShareAVCC()
+		for _, delta := range []time.Duration{0, 40 * time.Millisecond, -40 * time.Millisecond} {
+			pts, dts := time.Second+delta, time.Second
+			sink.messages = nil
+			require.NoError(t, writer.WriteH264(track, pts, dts, payload))
+			require.NoError(t, writeAVC(sink, u, pts, dts))
+			require.Len(t, sink.messages, 2)
+			require.Equal(t, sink.messages[0], sink.messages[1])
+		}
+	}
 }

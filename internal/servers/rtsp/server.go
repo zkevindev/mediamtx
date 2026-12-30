@@ -203,6 +203,9 @@ func (s *Server) Initialize() error {
 			ln = pl
 		}
 
+		if !s.Encryption {
+			ln = batchListener{ln}
+		}
 		return ln, nil
 	}
 

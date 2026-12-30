@@ -34,6 +34,12 @@ type ReorderCounts struct {
 	Missing, Reordered, Late uint64
 }
 
+// CanBorrow reports whether Push will deliver this packet immediately
+// without retaining it. The caller must consume the result before reuse.
+func (b *Reorderer[T]) CanBorrow(seq uint16) bool {
+	return b.started && b.next == b.end && seq == b.next
+}
+
 // Push appends the packets ready for delivery to dst. In-order packets
 // bypass the queue. A gap expires with the oldest packet behind it.
 func (b *Reorderer[T]) Push(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts) {

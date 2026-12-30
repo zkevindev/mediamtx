@@ -1,10 +1,15 @@
 package conf
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 const uiMaxGridDimension = 6
 
-var reUIViewName = regexp.MustCompile(`^[\p{L}\p{M}\p{N}_ -]+$`)
+var reUIViewName = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[\p{L}\p{M}\p{N}_ -]+$`)
+})
 
 // UIViewPath is a stream tile in a Web UI view.
 type UIViewPath struct {

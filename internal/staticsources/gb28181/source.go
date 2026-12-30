@@ -2,6 +2,7 @@
 package gb28181
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -244,15 +245,34 @@ func (s *Source) readTCP(ctx context.Context, u *gb28181.URL, conn net.Conn) err
 	return s.readConn(ctx, u, conn)
 }
 
-// RFC 4571 uses a two-byte length prefix. A null frame is a keepalive.
-func readTCPPacket(r io.Reader, buf []byte) (int, error) {
+// RFC 4571 frames often arrive in bursts. Buffer the length prefixes
+// and payloads together without waiting for a complete burst.
+type tcpPacketReader struct {
+	reader *bufio.Reader
+	buf    []byte
+}
+
+func newTCPPacketReader(r io.Reader) *tcpPacketReader {
+	return &tcpPacketReader{reader: bufio.NewReaderSize(r, 16*1024), buf: make([]byte, 2048)}
+}
+
+// The returned packet is valid until the next read.
+func (r *tcpPacketReader) read() ([]byte, error) {
 	for {
-		if _, err := io.ReadFull(r, buf[:2]); err != nil {
-			return 0, err
+		if _, err := io.ReadFull(r.reader, r.buf[:2]); err != nil {
+			return nil, err
 		}
-		if size := binary.BigEndian.Uint16(buf); size != 0 {
-			return io.ReadFull(r, buf[:size])
+		size := int(binary.BigEndian.Uint16(r.buf))
+		if size == 0 {
+			continue // null frame (keepalive)
 		}
+		if size > len(r.buf) {
+			r.buf = make([]byte, size)
+		}
+		if _, err := io.ReadFull(r.reader, r.buf[:size]); err != nil {
+			return nil, err
+		}
+		return r.buf[:size], nil
 	}
 }
 
@@ -261,12 +281,15 @@ func (s *Source) readConn(ctx context.Context, u *gb28181.URL, conn net.Conn) er
 		s.Receiver.setRefresh(conn.SetReadDeadline)
 		defer s.Receiver.setRefresh(nil)
 	}
+	if u.TCP {
+		r := newTCPPacketReader(conn)
+		return s.readSession(ctx, u, func() ([]byte, net.Addr, error) {
+			buf, err := r.read()
+			return buf, conn.RemoteAddr(), err
+		}, conn.SetReadDeadline)
+	}
 	buf := make([]byte, 65535)
 	return s.readSession(ctx, u, func() ([]byte, net.Addr, error) {
-		if u.TCP {
-			n, err := readTCPPacket(conn, buf)
-			return buf[:n], conn.RemoteAddr(), err
-		}
 		n, addr, err := conn.(*udp.Listener).ReadFrom(buf)
 		return buf[:n], addr, err
 	}, conn.SetReadDeadline)
@@ -363,6 +386,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		clear(ready)
 		return err
 	}
+	var pkt rtp.Packet
 	for {
 		buf, addr, err := read()
 		if errors.Is(err, os.ErrDeadlineExceeded) && !reorder.Deadline.IsZero() && !time.Now().Before(reorder.Deadline) {
@@ -377,7 +401,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		if len(buf) == 0 {
 			continue
 		}
-		var pkt rtp.Packet
+		pkt = rtp.Packet{}
 		if err = pkt.Unmarshal(buf); err != nil {
 			s.invalid.Add(1)
 			decodeErrors.Add(err)
@@ -414,7 +438,8 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			}
 		}
 
-		if u.TCP {
+		switch {
+		case u.TCP:
 			lost, duplicate := sequence.Observe(pkt.SequenceNumber, pkt.Timestamp)
 			if lost != 0 {
 				s.lost.Add(uint64(lost))
@@ -424,8 +449,11 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 				continue
 			}
 			err = deliver([]*rtp.Packet{&pkt})
-		} else {
-			// Packets may remain queued across reads into the same buffer.
+		case !u.Passthrough && reorder.CanBorrow(pkt.SequenceNumber):
+			// The PS decoder consumes this packet before the next read.
+			err = push(pkt.SequenceNumber, &pkt)
+		default:
+			// Queued packets and asynchronous RTP readers need their own copy.
 			err = push(pkt.SequenceNumber, pkt.Clone())
 		}
 		if err != nil {

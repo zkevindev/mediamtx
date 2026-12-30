@@ -11,9 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
-	"github.com/google/gopacket/pcapgo"
 	"github.com/google/uuid"
 )
 
@@ -80,7 +77,7 @@ type Conn struct {
 
 	expectingSecrets   atomic.Int32
 	f                  *os.File
-	pw                 *pcapgo.NgWriter
+	pw                 *captureWriter
 	once               sync.Once
 	local              *net.TCPAddr
 	remote             *net.TCPAddr
@@ -101,7 +98,7 @@ func (c *Conn) Initialize() error {
 		return err
 	}
 
-	c.pw, err = pcapgo.NewNgWriter(c.f, layers.LinkTypeEthernet)
+	c.pw, err = newCaptureWriter(c.f)
 	if err != nil {
 		c.f.Close()
 		return err
@@ -179,17 +176,17 @@ func (c *Conn) processEntry(e dumpEntry) {
 
 		// SYN (client -> server)
 		c.writePacket(e.ntp, clientAddr, serverAddr,
-			layers.TCP{SYN: true, Window: 65535, Seq: *clientSeq, Ack: 0}, nil)
+			tcpHeader{SYN: true, Window: 65535, Seq: *clientSeq, Ack: 0}, nil)
 		*clientSeq++
 
 		// SYN-ACK (server -> client)
 		c.writePacket(e.ntp, serverAddr, clientAddr,
-			layers.TCP{SYN: true, ACK: true, Window: 65535, Seq: *serverSeq, Ack: *clientSeq}, nil)
+			tcpHeader{SYN: true, ACK: true, Window: 65535, Seq: *serverSeq, Ack: *clientSeq}, nil)
 		*serverSeq++
 
 		// ACK (client -> server)
 		c.writePacket(e.ntp, clientAddr, serverAddr,
-			layers.TCP{ACK: true, Window: 65535, Seq: *clientSeq, Ack: *serverSeq}, nil)
+			tcpHeader{ACK: true, Window: 65535, Seq: *clientSeq, Ack: *serverSeq}, nil)
 
 	case dirSecret:
 		c.pw.Flush() //nolint:errcheck
@@ -203,7 +200,7 @@ func (c *Conn) processEntry(e dumpEntry) {
 		}
 
 	case dirInbound:
-		tcpFlags := layers.TCP{
+		tcpFlags := tcpHeader{
 			PSH:    true,
 			ACK:    true,
 			Window: 14600,
@@ -214,7 +211,7 @@ func (c *Conn) processEntry(e dumpEntry) {
 		c.nextRemoteSequence += uint32(len(e.data))
 
 	case dirOutbound:
-		tcpFlags := layers.TCP{
+		tcpFlags := tcpHeader{
 			PSH:    true,
 			ACK:    true,
 			Window: 14600,
@@ -229,47 +226,20 @@ func (c *Conn) processEntry(e dumpEntry) {
 func (c *Conn) writePacket(
 	ntp time.Time,
 	src, dst *net.TCPAddr,
-	tcpFlags layers.TCP,
+	tcpFlags tcpHeader,
 	payload []byte,
 ) {
-	eth := &layers.Ethernet{
-		SrcMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 0},
-		DstMAC:       net.HardwareAddr{0, 0, 0, 0, 0, 0},
-		EthernetType: layers.EthernetTypeIPv6,
+	// A TCP Write can be larger than an IPv6 payload. Keep the data
+	// contiguous in sequence space and signal PSH only on the last segment.
+	const maxSegment = 65535 - 20
+	for len(payload) > maxSegment {
+		part := tcpFlags
+		part.PSH = false
+		c.pw.packet(ntp, src.IP, dst.IP, src.Port, dst.Port, &part, payload[:maxSegment])
+		payload = payload[maxSegment:]
+		tcpFlags.Seq += maxSegment
 	}
-
-	ipv6 := &layers.IPv6{
-		Version:    6,
-		SrcIP:      src.IP.To16(),
-		DstIP:      dst.IP.To16(),
-		NextHeader: layers.IPProtocolTCP,
-		HopLimit:   64,
-	}
-
-	tcp := &layers.TCP{
-		SrcPort: layers.TCPPort(src.Port),
-		DstPort: layers.TCPPort(dst.Port),
-		Seq:     tcpFlags.Seq,
-		Ack:     tcpFlags.Ack,
-		Window:  tcpFlags.Window,
-		SYN:     tcpFlags.SYN,
-		ACK:     tcpFlags.ACK,
-		PSH:     tcpFlags.PSH,
-		FIN:     tcpFlags.FIN,
-	}
-	tcp.SetNetworkLayerForChecksum(ipv6) //nolint:errcheck
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-	gopacket.SerializeLayers(buf, opts, eth, ipv6, tcp, gopacket.Payload(payload)) //nolint:errcheck
-
-	raw := buf.Bytes()
-
-	c.pw.WritePacket(gopacket.CaptureInfo{ //nolint:errcheck
-		Timestamp:     ntp,
-		CaptureLength: len(raw),
-		Length:        len(raw),
-	}, raw)
+	c.pw.packet(ntp, src.IP, dst.IP, src.Port, dst.Port, &tcpFlags, payload)
 }
 
 func (c *Conn) enqueue(e dumpEntry) {

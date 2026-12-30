@@ -24,12 +24,13 @@ import (
 )
 
 type rtpDecoder interface {
-	decode(*rtp.Packet) (unit.Payload, uint32, error)
+	decode(*unit.Unit) (unit.Payload, uint32, error)
 }
 
 type rtpDecoderAV1 rtpav1.Decoder
 
-func (d *rtpDecoderAV1) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderAV1) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	tu, err := (*rtpav1.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpav1.ErrNonStartingPacketAndNoPrevious) ||
@@ -44,7 +45,8 @@ func (d *rtpDecoderAV1) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderVP9 rtpvp9.Decoder
 
-func (d *rtpDecoderVP9) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderVP9) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frame, err := (*rtpvp9.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpvp9.ErrNonStartingPacketAndNoPrevious) ||
@@ -59,7 +61,8 @@ func (d *rtpDecoderVP9) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderVP8 rtpvp8.Decoder
 
-func (d *rtpDecoderVP8) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderVP8) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frame, err := (*rtpvp8.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpvp8.ErrNonStartingPacketAndNoPrevious) ||
@@ -72,10 +75,31 @@ func (d *rtpDecoderVP8) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 	return unit.PayloadVP8(frame), pkt.Timestamp, nil
 }
 
+// Keep support for builds with upstream gortsplib instead of the local fork.
+type videoDecoder interface {
+	Decode2(*rtp.Packet) ([][]byte, uint32, error)
+}
+
+type avccDecoder interface {
+	DecodeWithAVCC(*rtp.Packet) ([][]byte, uint32, []byte, error)
+}
+
+func decodeVideo(d videoDecoder, u *unit.Unit) ([][]byte, uint32, error) {
+	if fast, ok := d.(avccDecoder); ok {
+		au, ts, avcc, err := fast.DecodeWithAVCC(u.RTPPackets[0])
+		if avcc != nil {
+			u.SetSingleAVCC(avcc)
+		}
+		return au, ts, err
+	}
+	return d.Decode2(u.RTPPackets[0])
+}
+
 type rtpDecoderH265 rtph265.Decoder
 
-func (d *rtpDecoderH265) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
-	au, ts, err := (*rtph265.Decoder)(d).Decode2(pkt)
+func (d *rtpDecoderH265) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
+	au, ts, err := decodeVideo((*rtph265.Decoder)(d), u)
 	if err != nil {
 		if errors.Is(err, rtph265.ErrNonStartingPacketAndNoPrevious) ||
 			errors.Is(err, rtph265.ErrMorePacketsNeeded) {
@@ -89,8 +113,9 @@ func (d *rtpDecoderH265) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderH264 rtph264.Decoder
 
-func (d *rtpDecoderH264) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
-	au, ts, err := (*rtph264.Decoder)(d).Decode2(pkt)
+func (d *rtpDecoderH264) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
+	au, ts, err := decodeVideo((*rtph264.Decoder)(d), u)
 	if err != nil {
 		if errors.Is(err, rtph264.ErrNonStartingPacketAndNoPrevious) ||
 			errors.Is(err, rtph264.ErrMorePacketsNeeded) {
@@ -104,7 +129,8 @@ func (d *rtpDecoderH264) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderMPEG4Video rtpfragmented.Decoder
 
-func (d *rtpDecoderMPEG4Video) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMPEG4Video) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frame, err := (*rtpfragmented.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpfragmented.ErrMorePacketsNeeded) {
@@ -118,7 +144,8 @@ func (d *rtpDecoderMPEG4Video) decode(pkt *rtp.Packet) (unit.Payload, uint32, er
 
 type rtpDecoderMPEG1Video rtpmpeg1video.Decoder
 
-func (d *rtpDecoderMPEG1Video) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMPEG1Video) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frame, err := (*rtpmpeg1video.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpmpeg1video.ErrNonStartingPacketAndNoPrevious) ||
@@ -133,7 +160,8 @@ func (d *rtpDecoderMPEG1Video) decode(pkt *rtp.Packet) (unit.Payload, uint32, er
 
 type rtpDecoderMJPEG rtpmjpeg.Decoder
 
-func (d *rtpDecoderMJPEG) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMJPEG) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frame, err := (*rtpmjpeg.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpmjpeg.ErrNonStartingPacketAndNoPrevious) ||
@@ -148,7 +176,8 @@ func (d *rtpDecoderMJPEG) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) 
 
 type rtpDecoderOpus rtpsimpleaudio.Decoder
 
-func (d *rtpDecoderOpus) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderOpus) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	packet, err := (*rtpsimpleaudio.Decoder)(d).Decode(pkt)
 	if err != nil {
 		return nil, 0, err
@@ -159,7 +188,8 @@ func (d *rtpDecoderOpus) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderMPEG4Audio rtpmpeg4audio.Decoder
 
-func (d *rtpDecoderMPEG4Audio) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMPEG4Audio) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	aus, err := (*rtpmpeg4audio.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpmpeg4audio.ErrMorePacketsNeeded) {
@@ -173,7 +203,8 @@ func (d *rtpDecoderMPEG4Audio) decode(pkt *rtp.Packet) (unit.Payload, uint32, er
 
 type rtpDecoderMPEG4AudioLATM rtpfragmented.Decoder
 
-func (d *rtpDecoderMPEG4AudioLATM) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMPEG4AudioLATM) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	payload, err := (*rtpfragmented.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpfragmented.ErrMorePacketsNeeded) {
@@ -187,7 +218,8 @@ func (d *rtpDecoderMPEG4AudioLATM) decode(pkt *rtp.Packet) (unit.Payload, uint32
 
 type rtpDecoderMPEG1Audio rtpmpeg1audio.Decoder
 
-func (d *rtpDecoderMPEG1Audio) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderMPEG1Audio) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frames, err := (*rtpmpeg1audio.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpmpeg1audio.ErrNonStartingPacketAndNoPrevious) ||
@@ -202,7 +234,8 @@ func (d *rtpDecoderMPEG1Audio) decode(pkt *rtp.Packet) (unit.Payload, uint32, er
 
 type rtpDecoderAC3 rtpac3.Decoder
 
-func (d *rtpDecoderAC3) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderAC3) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	frames, err := (*rtpac3.Decoder)(d).Decode(pkt)
 	if err != nil {
 		if errors.Is(err, rtpac3.ErrMorePacketsNeeded) {
@@ -216,7 +249,8 @@ func (d *rtpDecoderAC3) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderG711 rtplpcm.Decoder
 
-func (d *rtpDecoderG711) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderG711) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	samples, err := (*rtplpcm.Decoder)(d).Decode(pkt)
 	if err != nil {
 		return nil, 0, err
@@ -227,7 +261,8 @@ func (d *rtpDecoderG711) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderLPCM rtplpcm.Decoder
 
-func (d *rtpDecoderLPCM) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderLPCM) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	samples, err := (*rtplpcm.Decoder)(d).Decode(pkt)
 	if err != nil {
 		return nil, 0, err
@@ -238,7 +273,8 @@ func (d *rtpDecoderLPCM) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
 
 type rtpDecoderKLV rtpklv.Decoder
 
-func (d *rtpDecoderKLV) decode(pkt *rtp.Packet) (unit.Payload, uint32, error) {
+func (d *rtpDecoderKLV) decode(u *unit.Unit) (unit.Payload, uint32, error) {
+	pkt := u.RTPPackets[0]
 	payload, err := (*rtpklv.Decoder)(d).Decode(pkt)
 	if err != nil {
 		return nil, 0, err

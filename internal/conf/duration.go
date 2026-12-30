@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"time"
 
@@ -12,11 +11,6 @@ import (
 )
 
 const durationDay = 24 * time.Hour
-
-var (
-	reDays         = regexp.MustCompile("^([0-9]+)d")
-	reDurationPart = regexp.MustCompile("^[0-9.]+[^0-9.]+")
-)
 
 func parseDuration(in string) (time.Duration, error) {
 	switch in {
@@ -30,8 +24,12 @@ func parseDuration(in string) (time.Duration, error) {
 	}
 
 	var total time.Duration
-	if match := reDays.FindStringSubmatch(rest); match != nil {
-		days, err := strconv.ParseUint(match[1], 10, 64)
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i > 0 && i < len(rest) && rest[i] == 'd' {
+		days, err := strconv.ParseUint(rest[:i], 10, 64)
 		if err != nil || days > math.MaxInt64/uint64(durationDay) {
 			return 0, fmt.Errorf("invalid duration %q", in)
 		}
@@ -40,14 +38,22 @@ func parseDuration(in string) (time.Duration, error) {
 		if sign == "-" {
 			total = -total
 		}
-		rest = rest[len(match[0]):]
+		rest = rest[i+1:]
 	}
 
 	for rest != "" {
-		part := reDurationPart.FindString(rest)
-		if part == "" {
+		n := 0
+		for n < len(rest) && ((rest[n] >= '0' && rest[n] <= '9') || rest[n] == '.') {
+			n++
+		}
+		u := n
+		for u < len(rest) && (rest[u] < '0' || rest[u] > '9') && rest[u] != '.' {
+			u++
+		}
+		if n == 0 || u == n {
 			return 0, fmt.Errorf("invalid duration %q", in)
 		}
+		part := rest[:u]
 
 		value, err := time.ParseDuration(sign + part)
 		if err != nil || (value > 0 && total > math.MaxInt64-value) ||

@@ -3,9 +3,11 @@ package conf
 import (
 	"encoding/json"
 	"reflect"
+	"sync"
 )
 
-var globalValuesType = func() reflect.Type {
+// Build the reflected API type only when a global request uses it.
+var globalValuesType = sync.OnceValue(func() reflect.Type {
 	var fields []reflect.StructField
 	rt := reflect.TypeOf(Conf{})
 	nf := rt.NumField()
@@ -24,10 +26,10 @@ var globalValuesType = func() reflect.Type {
 	}
 
 	return reflect.StructOf(fields)
-}()
+})
 
 func newGlobalValues() any {
-	return reflect.New(globalValuesType).Interface()
+	return reflect.New(globalValuesType()).Interface()
 }
 
 // Global is the global part of Conf.

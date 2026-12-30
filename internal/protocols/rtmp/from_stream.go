@@ -55,6 +55,7 @@ func FromStream(
 	fourCcList amf0.StrictArray,
 	hevcMode string,
 ) (*gortmplib.Writer, error) {
+	r.AVCCVideo = true
 	var tracks []*gortmplib.Track
 	var w *gortmplib.Writer
 
@@ -221,11 +222,12 @@ func FromStream(
 							}
 
 							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
-							return (*w).WriteH264(
-								track,
-								timestampToDuration(u.PTS, origFormat.ClockRate()),
-								timestampToDuration(dts, origFormat.ClockRate()),
-								u.Payload.(unit.PayloadH264))
+							ptsTime := timestampToDuration(u.PTS, origFormat.ClockRate())
+							dtsTime := timestampToDuration(dts, origFormat.ClockRate())
+							if isEnhanced {
+								return w.WriteH264(track, ptsTime, dtsTime, u.Payload.(unit.PayloadH264))
+							}
+							return writeAVC(w.Conn, u, ptsTime, dtsTime)
 						})
 				}
 
@@ -546,4 +548,22 @@ func FromStream(
 	}
 
 	return w, nil
+}
+
+// Legacy RTMP has a single AVC track. Keep per-connection timing and let
+// gortmplib handle chunking, while sharing the immutable AU with HTTP readers.
+func writeAVC(conn gortmplib.Conn, u *unit.Unit, pts, dts time.Duration) error {
+	data, err := u.AVCC(0)
+	if err != nil {
+		return err
+	}
+	frameType := message.VideoFrameTypeInterFrame
+	if h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
+		frameType = message.VideoFrameTypeKeyFrame
+	}
+	return conn.Write(&message.Video{
+		ChunkStreamID: message.VideoChunkStreamID, MessageStreamID: 0x1000000,
+		FrameType: frameType, Codec: message.CodecH264, PacketType: message.VideoPacketTypeAU,
+		AU: data, DTS: dts, PTSDelta: pts - dts,
+	})
 }

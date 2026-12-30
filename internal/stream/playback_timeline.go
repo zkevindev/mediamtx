@@ -26,6 +26,10 @@ func (t *playbackTimeline) wrap(r *Reader, sf *streamFormat, cb OnDataFunc) OnDa
 		return cb
 	}
 
+	var scratch *unit.Unit
+	if r.BorrowUnit {
+		scratch = new(unit.Unit)
+	}
 	var initialized bool
 	var last, offset int64
 	step := max(rate/1000, 1)
@@ -66,8 +70,17 @@ func (t *playbackTimeline) wrap(r *Reader, sf *streamFormat, cb OnDataFunc) OnDa
 			return cb(u)
 		}
 
-		out := *u
+		out := scratch
+		if out == nil {
+			out = new(unit.Unit)
+		}
+		*out = *u
 		out.PTS += offset
+		if offset != 0 && u.VideoFragments != nil {
+			f := *u.VideoFragments
+			f.Timestamp += uint32(offset)
+			out.VideoFragments = &f
+		}
 		if offset != 0 && len(u.RTPPackets) != 0 {
 			out.RTPPackets = make([]*rtp.Packet, len(u.RTPPackets))
 			for i, p := range u.RTPPackets {
@@ -85,6 +98,10 @@ func (t *playbackTimeline) wrap(r *Reader, sf *streamFormat, cb OnDataFunc) OnDa
 			}
 			out.NTP = t.ntpOrigin.Add(pts)
 		}
-		return cb(&out)
+		err := cb(out)
+		if scratch != nil {
+			*scratch = unit.Unit{} // release the last payload even when the source stalls
+		}
+		return err
 	}
 }

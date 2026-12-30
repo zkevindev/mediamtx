@@ -1,0 +1,302 @@
+package rtph265
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+
+	"github.com/pion/rtp"
+)
+
+const (
+	rtpVersion            = 2
+	defaultPayloadMaxSize = 1450 // 1500 (UDP MTU) - 20 (IP header) - 8 (UDP header) - 12 (RTP header) - 10 (SRTP overhead)
+)
+
+func randUint32() (uint32, error) {
+	var b [4]byte
+	_, err := rand.Read(b[:])
+	if err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(b[:]), nil
+}
+
+func packetCount(avail, le int) int {
+	n := le / avail
+	if (le % avail) != 0 {
+		n++
+	}
+	return n
+}
+
+// Encoder is a RTP/H265 encoder.
+// Specification: RFC7798
+type Encoder struct {
+	// payload type of packets.
+	PayloadType uint8
+
+	// SSRC of packets (optional).
+	// It defaults to a random value.
+	SSRC *uint32
+
+	// initial sequence number of packets (optional).
+	// It defaults to a random value.
+	InitialSequenceNumber *uint16
+
+	// maximum size of packet payloads (optional).
+	// It defaults to 1450.
+	PayloadMaxSize int
+
+	// indicates that NALUs have an additional field that specifies the decoding order.
+	MaxDONDiff int
+
+	sequenceNumber  uint16
+	borrowedPackets []*rtp.Packet
+	borrowedData    []byte
+}
+
+// Init initializes the encoder.
+func (e *Encoder) Init() error {
+	if e.MaxDONDiff != 0 {
+		return fmt.Errorf("MaxDONDiff != 0 is not supported (yet)")
+	}
+
+	if e.SSRC == nil {
+		v, err := randUint32()
+		if err != nil {
+			return err
+		}
+		e.SSRC = &v
+	}
+	if e.InitialSequenceNumber == nil {
+		v, err := randUint32()
+		if err != nil {
+			return err
+		}
+		e.InitialSequenceNumber = new(uint16(v))
+	}
+	if e.PayloadMaxSize == 0 {
+		e.PayloadMaxSize = defaultPayloadMaxSize
+	}
+
+	e.sequenceNumber = *e.InitialSequenceNumber
+	return nil
+}
+
+// Encode encodes an access unit into RTP/H265 packets.
+// AU must contain at least 1 element, each element must contain at least 1 byte.
+// The method might panic otherwise.
+func (e *Encoder) Encode(au [][]byte) ([]*rtp.Packet, error) {
+	var rets []*rtp.Packet
+	var batch [][]byte
+
+	// split NALUs into batches
+	for _, nalu := range au {
+		if e.lenAggregationUnit(batch, nalu) <= e.PayloadMaxSize {
+			// add to existing batch
+			batch = append(batch, nalu)
+		} else {
+			// write batch
+			if batch != nil {
+				pkts, err := e.writeBatch(batch, false)
+				if err != nil {
+					return nil, err
+				}
+				rets = append(rets, pkts...)
+			}
+
+			// initialize new batch
+			batch = [][]byte{nalu}
+		}
+	}
+
+	// write final batch
+	// marker is used to indicate that the entire access unit has been sent
+	pkts, err := e.writeBatch(batch, true)
+	if err != nil {
+		return nil, err
+	}
+	rets = append(rets, pkts...)
+
+	return rets, nil
+}
+
+func (e *Encoder) writeBatch(nalus [][]byte, marker bool) ([]*rtp.Packet, error) {
+	if len(nalus) == 1 {
+		// the NALU fits into a single RTP packet
+		if len(nalus[0]) < e.PayloadMaxSize {
+			return e.writeSingle(nalus[0], marker)
+		}
+
+		// split the NALU into multiple fragmentation packet
+		return e.writeFragmentationUnits(nalus[0], marker, false)
+	}
+
+	return e.writeAggregationUnit(nalus, marker)
+}
+
+func (e *Encoder) writeSingle(nalu []byte, marker bool) ([]*rtp.Packet, error) {
+	pkt := &rtp.Packet{
+		Header: rtp.Header{
+			Version:        rtpVersion,
+			PayloadType:    e.PayloadType,
+			SequenceNumber: e.sequenceNumber,
+			SSRC:           *e.SSRC,
+			Marker:         marker,
+		},
+		Payload: nalu,
+	}
+
+	e.sequenceNumber++
+
+	return []*rtp.Packet{pkt}, nil
+}
+
+// EncodeBorrowed is for synchronous sinks only. The packet headers and
+// payloads are valid until the next EncodeBorrowed call on this encoder.
+// Encode continues to return independent packets for asynchronous sinks.
+func (e *Encoder) EncodeBorrowed(au [][]byte) ([]*rtp.Packet, error) {
+	if len(au) == 1 && len(au[0]) >= e.PayloadMaxSize {
+		return e.writeFragmentationUnits(au[0], true, true)
+	}
+	return e.Encode(au)
+}
+
+func (e *Encoder) writeFragmentationUnits(nalu []byte, marker, borrow bool) ([]*rtp.Packet, error) {
+	avail := e.PayloadMaxSize - 3
+	le := len(nalu) - 2
+	packetCount := packetCount(avail, le)
+	size := 3*packetCount + le
+	// Do not pin large keyframes or pathological packet counts on a connection.
+	borrow = borrow && size <= 32<<10 && packetCount <= 32
+	var ret []*rtp.Packet
+	var buf []byte
+	if borrow && cap(e.borrowedPackets) >= packetCount && cap(e.borrowedData) >= size {
+		ret = e.borrowedPackets[:packetCount]
+		buf = e.borrowedData[:size]
+	} else {
+		packets := make([]rtp.Packet, packetCount)
+		ret = make([]*rtp.Packet, packetCount)
+		for i := range ret {
+			ret[i] = &packets[i]
+		}
+		buf = make([]byte, size)
+		if borrow {
+			e.borrowedPackets, e.borrowedData = ret, buf
+		}
+	}
+
+	head := nalu[:2]
+	nalu = nalu[2:]
+	le = avail
+	start := uint8(1)
+	end := uint8(0)
+
+	for i := range ret {
+		if i == (packetCount - 1) {
+			le = len(nalu)
+			end = 1
+		}
+
+		data := buf[: 3+le : 3+le]
+		buf = buf[3+le:]
+		data[0] = head[0]&0b10000001 | 49<<1
+		data[1] = head[1]
+		data[2] = (start << 7) | (end << 6) | (head[0]>>1)&0b111111
+		copy(data[3:], nalu)
+		nalu = nalu[le:]
+
+		*ret[i] = rtp.Packet{
+			Header: rtp.Header{
+				Version:        rtpVersion,
+				PayloadType:    e.PayloadType,
+				SequenceNumber: e.sequenceNumber,
+				SSRC:           *e.SSRC,
+				Marker:         (i == (packetCount-1) && marker),
+			},
+			Payload: data,
+		}
+
+		e.sequenceNumber++
+		start = 0
+	}
+
+	return ret, nil
+}
+
+func (e *Encoder) lenAggregationUnit(nalus [][]byte, addNALU []byte) int {
+	ret := 2 // header
+
+	for _, nalu := range nalus {
+		ret += 2         // size
+		ret += len(nalu) // nalu
+	}
+
+	if addNALU != nil {
+		ret += 2            // size
+		ret += len(addNALU) // nalu
+	}
+
+	return ret
+}
+
+func (e *Encoder) writeAggregationUnit(nalus [][]byte, marker bool) ([]*rtp.Packet, error) {
+	payload := make([]byte, e.lenAggregationUnit(nalus, nil))
+
+	layerID := byte(0xFF)
+	temporalID := byte(0xFF)
+	pos := 2
+
+	for _, nalu := range nalus {
+		if len(nalu) < 2 {
+			return nil, fmt.Errorf("invalid NALU")
+		}
+
+		// select lowest layerID & temporalID
+		nalLayerID := uint8((binary.BigEndian.Uint16(nalu) >> 3) & 0x3F)
+		nalTemporalID := nalu[1] & 0x07
+		if nalLayerID < layerID {
+			layerID = nalLayerID
+		}
+		if nalTemporalID < temporalID {
+			temporalID = nalTemporalID
+		}
+
+		// size
+		naluLen := len(nalu)
+		binary.BigEndian.PutUint16(payload[pos:], uint16(naluLen))
+		pos += 2
+
+		// nalu
+		copy(payload[pos:], nalu)
+		pos += naluLen
+	}
+
+	// header
+	payload[0] = (48 << 1) | (layerID & 0x20)
+	payload[1] = ((layerID & 0x1F) << 3) | (temporalID & 0x07)
+
+	pkt := &rtp.Packet{
+		Header: rtp.Header{
+			Version:        rtpVersion,
+			PayloadType:    e.PayloadType,
+			SequenceNumber: e.sequenceNumber,
+			SSRC:           *e.SSRC,
+			Marker:         marker,
+		},
+		Payload: payload,
+	}
+
+	e.sequenceNumber++
+
+	return []*rtp.Packet{pkt}, nil
+}
+
+// ReserveSequenceNumbers advances the encoder for an externally fragmented
+// access unit and returns its first sequence number. Zero only reads it.
+func (e *Encoder) ReserveSequenceNumbers(count uint16) uint16 {
+	first := e.sequenceNumber
+	e.sequenceNumber += count
+	return first
+}

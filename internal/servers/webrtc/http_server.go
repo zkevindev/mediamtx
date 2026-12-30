@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -39,8 +40,12 @@ var readIndex []byte
 var readerJS []byte
 
 var (
-	reWHIPWHEPNoID   = regexp.MustCompile("^/(.+?)/(whip|whep)$")
-	reWHIPWHEPWithID = regexp.MustCompile("^/(.+?)/(whip|whep)/(.+?)$")
+	reWHIPWHEPNoID = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile("^/(.+?)/(whip|whep)$")
+	})
+	reWHIPWHEPWithID = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile("^/(.+?)/(whip|whep)/(.+?)$")
+	})
 )
 
 func isUnsafeLocationPrefix(r rune) bool {
@@ -391,7 +396,7 @@ func (s *httpServer) middlewarePreflightRequests(ctx *gin.Context) {
 
 func (s *httpServer) onRequest(ctx *gin.Context) {
 	// WHIP/WHEP, outside session
-	if m := reWHIPWHEPNoID.FindStringSubmatch(ctx.Request.URL.Path); m != nil {
+	if m := reWHIPWHEPNoID().FindStringSubmatch(ctx.Request.URL.Path); m != nil {
 		switch ctx.Request.Method {
 		case http.MethodOptions:
 			s.onWHIPOptions(ctx, m[1], m[2] == "whip")
@@ -409,7 +414,7 @@ func (s *httpServer) onRequest(ctx *gin.Context) {
 	}
 
 	// WHIP/WHEP, inside session
-	if m := reWHIPWHEPWithID.FindStringSubmatch(ctx.Request.URL.Path); m != nil {
+	if m := reWHIPWHEPWithID().FindStringSubmatch(ctx.Request.URL.Path); m != nil {
 		switch ctx.Request.Method {
 		case http.MethodPatch:
 			s.onWHIPPatch(ctx, m[3])

@@ -1478,12 +1478,14 @@ func TestGOPCache(t *testing.T) {
 	tmpf := createTempFile(t, []byte(`pathDefaults:
   gopCache: true
   gopCacheMaxDuration: 6s
+  gopCacheMaxGroups: 2
   gopCacheMaxSize: 8M
   gopCacheFastSend: 2500ms
 paths:
   cam:
   other:
     gopCache: false
+    gopCacheMaxGroups: 0
 `))
 	cfg, _, err := conf.Load(tmpf, nil, nil)
 	require.NoError(t, err)
@@ -1491,6 +1493,8 @@ paths:
 	require.Equal(t, conf.Duration(6*time.Second), cfg.Paths["cam"].GOPCacheMaxDuration)
 	require.Equal(t, conf.StringSize(8<<20), cfg.Paths["cam"].GOPCacheMaxSize)
 	require.Equal(t, conf.Duration(2500*time.Millisecond), cfg.Paths["cam"].GOPCacheFastSend)
+	require.Equal(t, 2, cfg.Paths["cam"].GOPCacheMaxGroups)
+	require.Zero(t, cfg.Paths["other"].GOPCacheMaxGroups)
 	require.False(t, cfg.Paths["other"].GOPCache)
 }
 
@@ -1504,6 +1508,11 @@ func TestPathDefaultsValidation(t *testing.T) {
 			"invalid GOP cache duration",
 			"pathDefaults:\n  gopCacheMaxDuration: 0s\n",
 			"pathDefaults: 'gopCacheMaxDuration' must be positive",
+		},
+		{
+			"negative GOP count",
+			"pathDefaults:\n  gopCacheMaxGroups: -1\n",
+			"pathDefaults: 'gopCacheMaxGroups' must be non-negative",
 		},
 		{
 			"invalid GOP cache size",

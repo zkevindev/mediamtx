@@ -305,6 +305,20 @@ func (co *PeerConnection) Start() error {
 			if err != nil {
 				return err
 			}
+
+			// Use unused dynamic payload types above the primary tracks. Pion
+			// only negotiates RTX if both peers advertise the matching apt.
+			if rtxPT := 127 - i; tr.isVideo() && rtxPT >= 96+len(co.OutboundTracks) {
+				err = mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+					MimeType:    webrtc.MimeTypeRTX,
+					ClockRate:   tr.Caps.ClockRate,
+					SDPFmtpLine: fmt.Sprintf("apt=%d", 96+i),
+					PayloadType: webrtc.PayloadType(rtxPT),
+				}, webrtc.RTPCodecTypeVideo)
+				if err != nil {
+					return err
+				}
+			}
 		}
 
 		// When video is not used, a track must not be added but a codec has to present.

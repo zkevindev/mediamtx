@@ -29,6 +29,12 @@ type rtspSource interface {
 	OnPacketRTP(*description.Media, format.Format, gortsplib.OnPacketRTPFunc)
 }
 
+// Optional extension of the local gortsplib snapshot. Pull clients and
+// upstream gortsplib retain ordinary packet ownership.
+type bufferedSource interface {
+	OnPacketRTPBuffered(*description.Media, format.Format, func(*rtp.Packet) (bool, bool))
+}
+
 // ToStream maps a RTSP stream to a MediaMTX stream.
 func ToStream(
 	source rtspSource,
@@ -70,23 +76,32 @@ func ToStream(
 				}
 			}
 
-			source.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) {
+			handle := func(pkt *rtp.Packet) (bool, bool) {
 				pts, ok := source.PacketPTS(medi, pkt)
 				if !ok {
-					return
+					return false, false
 				}
 
 				ntp, ok := handleNTP(pkt)
 				if !ok {
-					return
+					return false, false
 				}
 
-				(*subStream).WriteUnit(medi, forma, &unit.Unit{
+				return (*subStream).WriteBufferedRTP(medi, forma, &unit.Unit{
 					PTS:        pts,
 					NTP:        ntp,
 					RTPPackets: []*rtp.Packet{pkt},
 				})
-			})
+			}
+
+			if buffered, ok := source.(bufferedSource); ok {
+				switch forma.(type) {
+				case *format.H264, *format.H265:
+					buffered.OnPacketRTPBuffered(medi, forma, handle)
+					continue
+				}
+			}
+			source.OnPacketRTP(medi, forma, func(pkt *rtp.Packet) { handle(pkt) })
 		}
 	}
 }
