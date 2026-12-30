@@ -30,6 +30,27 @@ func TestSequence(t *testing.T) {
 	check(130, 6, 0, true)
 }
 
+func TestSequenceRestart(t *testing.T) {
+	var s Sequence[uint32]
+	for _, tc := range []struct {
+		seq  uint16
+		lost uint16
+		copy bool
+	}{
+		{5000, 0, false},
+		{0, 0, false},
+		{0, 0, true},
+		{1, 0, false},
+		{0, 0, true},
+		{3, 1, false},
+		{4, 0, false},
+	} {
+		lost, duplicate := s.Observe(tc.seq, 100)
+		require.Equal(t, tc.lost, lost)
+		require.Equal(t, tc.copy, duplicate)
+	}
+}
+
 // One operation observes one framed packet. The duplicate case repeats
 // the first of every three packets after the third one.
 func BenchmarkSequence(b *testing.B) {

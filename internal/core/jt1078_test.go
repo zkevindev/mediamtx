@@ -193,6 +193,58 @@ func TestJT1078Sessions(t *testing.T) {
 	l.Close()
 }
 
+func TestJT1078UDPRebind(t *testing.T) {
+	p, ok := newInstance(t, gbTestConf+"readTimeout: 1s\npaths: {}\n")
+	require.True(t, ok)
+	defer p.Close()
+	pm := p.pathManager
+	req := defs.APIJT1078Open{Stream: "jt/rebind", SIM: "13800000001", Channel: 1, Transport: "udp"}
+	first, err := pm.JT1078Open(t.Context(), req)
+	require.NoError(t, err)
+	target := defs.APIJT1078Target{ID: first.ID, Stream: req.Stream}
+	route, err := jt1078.NewRoute(req.SIM, req.Channel)
+	require.NoError(t, err)
+	packet, err := route.MarshalAudio(8000, 100, jt1078.PCMA, make([]byte, 160))
+	require.NoError(t, err)
+	var old net.Conn
+	for i := range 2 {
+		peer, e := net.Dial("udp", first.Source.LocalAddr)
+		require.NoError(t, e)
+		t.Cleanup(func() { peer.Close() })
+		if old != nil {
+			_, err = peer.Write(packet)
+			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				item, getErr := pm.JT1078List(t.Context(), req.Stream)
+				return getErr == nil && item[0].Source.Listener.FilteredPackets == 1 &&
+					item[0].Source.RemoteAddr == old.LocalAddr().String()
+			}, time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				item, getErr := pm.JT1078List(t.Context(), req.Stream)
+				return getErr == nil && !item[0].Online && item[0].Source.RemoteAddr == ""
+			}, 3*time.Second, 10*time.Millisecond)
+			require.ErrorIs(t, pm.JT1078Audio(t.Context(), target, jt1078.PCMA, []byte{1}), defs.ErrJT1078Conflict)
+		}
+		_, err = peer.Write(packet)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			item, getErr := pm.JT1078List(t.Context(), req.Stream)
+			return getErr == nil && item[0].Online && item[0].ID == first.ID && item[0].Port == first.Port &&
+				item[0].Source.RemoteAddr == peer.LocalAddr().String() && item[0].Source.InboundPackets == uint64(i+1) &&
+				item[0].Source.LatePackets == 0 && item[0].Source.DecodeErrors == 0
+		}, 2*time.Second, 10*time.Millisecond)
+		require.NoError(t, pm.JT1078Audio(t.Context(), target, jt1078.PCMA, []byte{byte(i)}))
+		require.NoError(t, peer.SetReadDeadline(time.Now().Add(time.Second)))
+		var buf [512]byte
+		n, e := peer.Read(buf[:])
+		require.NoError(t, e)
+		reply, e := jt1078.ReadPacket(bytes.NewReader(buf[:n]), 6)
+		require.NoError(t, e)
+		require.Equal(t, []byte{byte(i)}, reply.Body)
+		old = peer
+	}
+}
+
 func TestJT1078StaticSource(t *testing.T) {
 	p, ok := newInstance(t, gbTestConf+"readTimeout: 1s\npaths:\n  cam:\n"+
 		"    source: tcp+jt1078://127.0.0.1:0?sim=13800000001&channel=1\n")

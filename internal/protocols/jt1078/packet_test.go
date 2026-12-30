@@ -56,6 +56,7 @@ func TestRouteValidation(t *testing.T) {
 	const prefix = "tcp+jt1078://127.0.0.1:0?"
 	for _, q := range []string{
 		"", "sim=abc&channel=1", "sim=0&channel=1", "sim=1&channel=256", "sim=1&channel=0",
+		"sim=1&channel=2&sequenceMode=unknown", "sim=1&channel=2&sequenceMode=all&sequenceMode=shared",
 		"sim=1&channel=2&sim=3", "sim=2&channel=1&unknown=0", "sim=123456789012345678901&channel=2",
 	} {
 		_, err := ParseURL(prefix + q)
@@ -64,6 +65,12 @@ func TestRouteValidation(t *testing.T) {
 	u, err := ParseURL(prefix + "sim=1234&channel=2")
 	require.NoError(t, err)
 	require.Equal(t, "000000001234", u.SIM)
+	require.Equal(t, SequenceShared, u.SequenceMode)
+	for _, mode := range []string{SequenceShared, SequenceSeparate, SequenceAll} {
+		v, e := ParseURL(prefix + "sim=1234&channel=2&sequenceMode=" + mode)
+		require.NoError(t, e)
+		require.Equal(t, mode, v.SequenceMode)
+	}
 }
 
 func TestDecoder(t *testing.T) {

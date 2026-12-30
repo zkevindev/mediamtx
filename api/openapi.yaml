@@ -391,6 +391,9 @@ components:
           description: Zero allocates a dedicated port. Fixed ports can be shared by SIM and channel.
         record:
           type: boolean
+        sequenceMode:
+          type: string
+          description: Packet numbering. shared (default) for audio and video, separate per track, or all including transparent data.
         sim:
           type: string
           description: Decimal SIM. Up to 12 digits uses six BCD bytes, 13..20 uses ten.
@@ -497,6 +500,9 @@ components:
           type: integer
           format: uint64
           description: Buffered UDP packets recovered in order.
+        sequenceMode:
+          type: string
+          description: Effective packet numbering mode (shared, separate or all).
         sim:
           type: string
         skippedVideoFrames:

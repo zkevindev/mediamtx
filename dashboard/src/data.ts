@@ -25,6 +25,7 @@ export type MediaListener = {
   bytes: number;
 };
 export type JT1078 = {
+  sequenceMode: "shared" | "separate" | "all";
   sim: string;
   channel: number;
   waitingKeyFrame: boolean;
@@ -49,7 +50,13 @@ export function videoRecovery(source: GB | JT1078) {
   return [waiting, skipped].filter(Boolean).join(" · ");
 }
 export function jtRoute(j: JT1078) {
-  return "SIM 尾号 " + j.sim.slice(-4) + " · 通道 " + j.channel;
+  const mode =
+    j.sequenceMode === "separate"
+      ? " · 音视频独立编号"
+      : j.sequenceMode === "all"
+        ? " · 透明数据参与编号"
+        : "";
+  return "SIM 尾号 " + j.sim.slice(-4) + " · 通道 " + j.channel + mode;
 }
 export type GB = {
   ssrc: number | null;

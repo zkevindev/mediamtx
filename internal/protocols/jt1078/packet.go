@@ -29,6 +29,13 @@ const (
 	maxBody = 950
 )
 
+// Sequence modes for terminals that number distinct kinds of data differently.
+const (
+	SequenceShared   = "shared"   // video and audio
+	SequenceSeparate = "separate" // video and audio independently
+	SequenceAll      = "all"      // video, audio and transparent data
+)
+
 // Route identifies a stream on a listener. SIM is left-padded to the wire width.
 type Route struct {
 	SIM     string
@@ -50,8 +57,9 @@ func NewRoute(sim string, channel uint8) (Route, error) {
 
 // URL describes a passive JT/T 1078 listener and route.
 type URL struct {
-	Network string
-	Address netip.AddrPort
+	Network      string
+	Address      netip.AddrPort
+	SequenceMode string
 	Route
 }
 
@@ -67,8 +75,18 @@ func ParseURL(raw string) (*URL, error) {
 		return nil, errors.New("expected a JT1078 listener IP and port")
 	}
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q) != 2 || len(q["sim"]) != 1 || len(q["channel"]) != 1 {
+	if err != nil || len(q["sim"]) != 1 || len(q["channel"]) != 1 ||
+		len(q["sequenceMode"]) > 1 || len(q) != 2+len(q["sequenceMode"]) {
 		return nil, errors.New("expected sim and channel parameters")
+	}
+	mode := SequenceShared
+	if q.Has("sequenceMode") {
+		mode = q.Get("sequenceMode")
+		switch mode {
+		case SequenceShared, SequenceSeparate, SequenceAll:
+		default:
+			return nil, errors.New("invalid JT1078 sequenceMode")
+		}
 	}
 	channel, err := strconv.ParseUint(q.Get("channel"), 10, 8)
 	if err != nil {
@@ -78,7 +96,7 @@ func ParseURL(raw string) (*URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &URL{u.Scheme[:3], addr, route}, nil
+	return &URL{Network: u.Scheme[:3], Address: addr, Route: route, SequenceMode: mode}, nil
 }
 
 // Packet contains one JT/T 1078 fragment. Timestamp is in milliseconds.
@@ -180,10 +198,10 @@ func (r Route) MarshalAudio(seq uint16, timestamp uint64, pt byte, samples []byt
 	return append(b, samples...), nil
 }
 
-// ErrSequenceDiscontinuity signals a gap that can affect both tracks.
+// ErrSequenceDiscontinuity signals a gap in this decoder's sequence space.
 var ErrSequenceDiscontinuity = errors.New("JT1078 sequence discontinuity")
 
-// Decoder reassembles one route. Packet sequences are shared by audio and video.
+// Decoder reassembles frames within one sequence space.
 type Decoder struct {
 	seen    bool
 	last    uint16

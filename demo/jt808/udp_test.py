@@ -63,7 +63,11 @@ def samples(work):
     return v, a
 
 
-def send_frame(sock, seq, ts, kind, payload, *, scramble=False, repeat=False, first_only=False):
+def transparent(seq):
+    return struct.pack(">4sBBH6sBBHB", b"01cd", 0x81, 0x80, seq, BCD, 2, 0x40, 1, 7)
+
+
+def send_frame(sock, seq, ts, kind, payload, *, scramble=False, repeat=False, first_only=False, interleave=False):
     batch = []
     for offset in range(0, len(payload), 950):
         part = payload[offset:offset+950]
@@ -76,6 +80,10 @@ def send_frame(sock, seq, ts, kind, payload, *, scramble=False, repeat=False, fi
             data += struct.pack(">HH", ts % 1000, 100)
         batch.append(data + struct.pack(">H", len(part)) + part)
         seq = (seq + 1) & 65535
+        if interleave and offset == 0:
+            assert not last
+            batch.append(transparent(seq))
+            seq = (seq+1) & 65535
         if first_only:
             assert not last
             break
@@ -112,7 +120,7 @@ def exercise(control, api, rtsp, port, v, a):
         send(conn, 0x0102, 2, registration[3:])
         assert receive(conn, 0x8001)[1] == bytes.fromhex("0002010200")
         url = f"{control}/devices/{SIM}/live/2"
-        opened = task.submit(request, url + "?transport=udp&streamType=sub", {})
+        opened = task.submit(request, url + "?transport=udp&streamType=sub&sequenceMode=all", {})
         seq, body = receive(conn, 0x9101)
         assert body[1:body[0]+1].decode() == HOST
         tcp, udp, ch, kind, sub = struct.unpack(">HHBBB", body[body[0]+1:])
@@ -122,6 +130,7 @@ def exercise(control, api, rtsp, port, v, a):
         assert session["transport"] == "udp" and session["port"] == udp
         stream = session["stream"]
         pending = request(url)
+        assert pending["source"]["sequenceMode"] == "all"
         assert pending["id"] == session["id"] and pending["state"] == "waitingMedia" and not pending["online"]
         expect_error(404, url.replace("/live/", "/talk/"), None)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -135,7 +144,7 @@ def exercise(control, api, rtsp, port, v, a):
                 time.sleep(max(0, start + ts/1000 - time.monotonic()))
                 if ts == i * 100:
                     data, key = v[i % len(v)]
-                    seq = send_frame(sock, seq, ts, 0 if key else 1, data, scramble=i == 0)
+                    seq = send_frame(sock, seq, ts, 0 if key else 1, data, scramble=i == 0, interleave=i == 10)
                     i += 1
                 else:
                     seq = send_frame(sock, seq, ts, 3, a[j % len(a)][0])
@@ -248,9 +257,66 @@ def exercise(control, api, rtsp, port, v, a):
         print("PASS UDP talk PCMA/PCMU to the pinned peer")
 
 
+def test_numbering(api, network, mode, v, a):
+    stream = "jt/numbering"
+    source = request(api + "/jt1078/open", {"stream": stream, "sim": SIM, "channel": 2,
+                                           "transport": network, "sequenceMode": mode})["data"]
+    url = api + "/paths/get/" + stream
+
+    def stats():
+        return request(url)["source"]["jt1078"]
+
+    with socket.socket(type=socket.SOCK_DGRAM if network == "udp" else socket.SOCK_STREAM) as sock:
+        sock.connect((HOST, source["port"]))
+        # Transparent traffic cannot claim a route or start a sequence.
+        sock.sendall(transparent(123))
+        wait_for(lambda: stats()["listener"]["filteredPackets"] == 1)
+        assert not stats()["remoteAddr"] and not stats()["inboundPackets"]
+        seq = send_frame(sock, 65535, 100, 0, v[0][0], interleave=mode == "all")
+        audio_seq = seq
+        if mode == "separate":
+            audio_seq = 5000 if network == "tcp" else 65535
+        audio_seq = send_frame(sock, audio_seq, 100, 3, a[0][0])
+        wait_for(lambda: request(url)["inboundVideoFrames"] == 1)
+        info = stats()
+        assert info["sequenceMode"] == mode and info["decodeErrors"] == info["missingPackets"] == 0, info
+        if mode == "separate":
+            # Loss on the audio counter must not suppress the next P picture.
+            send_frame(sock, (audio_seq+1) & 65535, 200, 3, a[1][0])
+            wait_for(lambda: stats()["missingPackets"] == 1)
+            seq = send_frame(sock, seq, 200, 1, v[1][0])
+            wait_for(lambda: request(url)["inboundVideoFrames"] == 2)
+            assert not stats()["waitingKeyFrame"]
+            seq = send_frame(sock, (seq+1) & 65535, 300, 1, v[2][0])
+            wait_for(lambda: stats()["skippedVideoFrames"] == 1)
+            assert stats()["missingPackets"] == 2 and stats()["waitingKeyFrame"]
+            seq = send_frame(sock, seq, 400, 0, v[0][0])
+            wait_for(lambda: request(url)["inboundVideoFrames"] == 3)
+            if network == "tcp":
+                # Reset only audio on the same socket. Its next gap must be
+                # measured from the new baseline, without stalling video.
+                audio_seq = send_frame(sock, 0, 400, 3, a[0][0])
+                audio_seq = send_frame(sock, audio_seq, 500, 3, a[1][0])
+                send_frame(sock, audio_seq+1, 600, 3, a[2][0])
+                send_frame(sock, seq, 500, 1, v[1][0])
+                wait_for(lambda: request(url)["inboundVideoFrames"] == 4)
+                info = stats()
+                assert info["missingPackets"] == 3 and not info["waitingKeyFrame"], info
+        else:
+            assert info["listener"]["filteredPackets"] == 2
+            send_frame(sock, audio_seq, 200, 1, v[1][0])
+            wait_for(lambda: request(url)["inboundVideoFrames"] == 2)
+            assert stats()["latePackets"] == stats()["decodeErrors"] == 0
+    request(api + "/jt1078/close", {"stream": stream, "id": source["id"]})
+    print("PASS", network, mode, "sequence mode")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="mtx-udp-") as temp:
         work = Path(temp)
         video, audio = samples(work)
         with platform(work) as (http, api, rtsp, _, port, _):
             exercise(http, api, rtsp, port, video, audio)
+            for network in ("udp", "tcp"):
+                for mode in ("separate", "all"):
+                    test_numbering(api, network, mode, video, audio)

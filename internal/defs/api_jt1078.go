@@ -20,6 +20,8 @@ type APIJT1078Open struct {
 	Port uint16 `json:"port"`
 	// tcp (passive, default) or udp.
 	Transport string `json:"transport"`
+	// Packet numbering. shared (default) for audio and video, separate per track, or all including transparent data.
+	SequenceMode string `json:"sequenceMode"`
 	// Seconds without matching media or keepalive. Zero disables idle expiry.
 	Timeout uint32 `json:"timeout"`
 	Record  bool   `json:"record"`
@@ -57,6 +59,8 @@ type APIJT1078Listener struct {
 
 // APIJT1078Source reports wire counters for one SIM and logical channel.
 type APIJT1078Source struct {
+	// Effective packet numbering mode (shared, separate or all).
+	SequenceMode   string `json:"sequenceMode"`
 	LocalAddr      string `json:"localAddr"`
 	RemoteAddr     string `json:"remoteAddr"`
 	Transport      string `json:"transport"`
