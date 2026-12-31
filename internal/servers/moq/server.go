@@ -219,6 +219,11 @@ func (s *Server) Log(level logger.Level, format string, args ...any) {
 	s.Parent.Log(level, "[MoQ] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (s *Server) LogParent() logger.Writer {
+	return s.Parent
+}
+
 // Close closes the server.
 func (s *Server) Close() {
 	s.Log(logger.Info, "closing")

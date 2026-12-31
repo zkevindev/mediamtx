@@ -1301,7 +1301,7 @@ func (c *Client) connOpen(u *base.URL) error {
 	c.propsMutex.Unlock()
 
 	bc := bytecounter.New(c.nconn, &c.bytesReceived, &c.bytesSent)
-	c.conn = conn.NewConn(bufio.NewReader(bc), bc)
+	c.conn = conn.NewConn(bufio.NewReaderSize(bc, 32<<10), bc)
 	c.reader = &clientReader{
 		c: c,
 	}

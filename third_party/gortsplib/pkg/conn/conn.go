@@ -25,11 +25,11 @@ func NewConn(br *bufio.Reader, w io.Writer) *Conn {
 	}
 }
 
-// PrepareForRecord restores the default read-ahead size for a publisher.
+// PrepareForRecord restores a larger read-ahead buffer for a publisher.
 // Wrapping the existing reader preserves pipelined bytes after RECORD.
 // Call only from the reader goroutine, between requests.
 func (c *Conn) PrepareForRecord() {
-	c.br = bufio.NewReader(c.br)
+	c.br = bufio.NewReaderSize(c.br, 32<<10)
 }
 
 // Read reads a Request, a Response or an Interleaved frame.

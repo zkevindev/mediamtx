@@ -79,6 +79,11 @@ type handlerLogger struct {
 }
 
 func (h *handlerLogger) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !logger.Enabled(h.log, logger.Debug) {
+		h.h.ServeHTTP(w, r)
+		return
+	}
+
 	h.log.Log(logger.Debug, "[conn %v] [c->s] %s", r.RemoteAddr, RequestForLog(r))
 
 	resRecorder := &responseRecorder{w: w}

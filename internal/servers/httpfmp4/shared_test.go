@@ -126,3 +126,171 @@ func TestSharedHubMultiViewerAndCleanup(t *testing.T) {
 	require.Empty(t, sharedHubs)
 	sharedHubsMu.Unlock()
 }
+
+func TestSharedHubSlowViewerResumesWithNewInitAndKeyframe(t *testing.T) {
+	desc := &description.Session{Medias: []*description.Media{test.MediaH264}}
+	strm := &stream.Stream{
+		OrigDesc:          desc,
+		WriteQueueSize:    512,
+		UDPMaxPayloadSize: 1462,
+		Parent:            test.NilLogger,
+	}
+	require.NoError(t, strm.Initialize())
+	defer strm.Close()
+
+	ss := &stream.SubStream{Stream: strm, UseRTPPackets: false}
+	require.NoError(t, ss.Initialize())
+
+	s, err := subscribeShared(strm, test.NilLogger)
+	require.NoError(t, err)
+	defer s.Close()
+	sub := s.(*sharedSubscriber)
+
+	write := func(pts int64, au unit.PayloadH264) {
+		ss.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0], &unit.Unit{PTS: pts, Payload: au})
+		time.Sleep(200 * time.Microsecond)
+	}
+
+	pps2 := []byte{0x68, 0xee, 0x3c, 0x81}
+	pts := int64(90000)
+	gop := func(pps []byte, n int) {
+		write(pts, unit.PayloadH264{test.FormatH264.SPS, pps, {0x65, 1}})
+		pts += 3600
+		for range n {
+			write(pts, unit.PayloadH264{{0x41, 3}})
+			pts += 3600
+		}
+	}
+
+	// Stall viewer until channel overflows and codec parameters change.
+	for range 4 {
+		gop(test.FormatH264.PPS, 49)
+	}
+	gop(pps2, 49)
+
+	require.Eventually(t, func() bool {
+		return sub.Dropped() > 0
+	}, time.Second, 5*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &syncRecorder{ResponseRecorder: httptest.NewRecorder()}
+	done := make(chan error, 1)
+	go func() { done <- sub.Serve(ctx, w) }()
+
+	require.Eventually(t, func() bool {
+		return len(w.bytes()) > 0
+	}, time.Second, 5*time.Millisecond)
+
+	// Recover and feed fresh GOPs with the updated PPS.
+	for range 3 {
+		gop(pps2, 49)
+	}
+	require.Eventually(t, func() bool {
+		return bytes.Contains(w.bytes(), pps2)
+	}, 2*time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+
+	raw := w.bytes()
+	require.GreaterOrEqual(t, bytes.Count(raw, []byte("ftyp")), 2)
+	require.True(t, bytes.Contains(raw, pps2))
+
+	// Split the stream by ftyp boundaries and verify each segment's fragments
+	// resume strictly on a sync sample after any timestamp gap.
+	var parts fmp4.Parts
+	moofOff := bytes.Index(raw, []byte("moof"))
+	require.Greater(t, moofOff, 4)
+	rest := raw[moofOff-4:]
+	for len(rest) > 0 {
+		ftypIdx := bytes.Index(rest, []byte("ftyp"))
+		var chunk []byte
+		if ftypIdx >= 4 {
+			chunk = rest[:ftypIdx-4]
+			nextMoof := bytes.Index(rest[ftypIdx:], []byte("moof"))
+			if nextMoof >= 4 {
+				rest = rest[ftypIdx+nextMoof-4:]
+			} else {
+				rest = nil
+			}
+		} else {
+			chunk = rest
+			rest = nil
+		}
+		if len(chunk) > 0 {
+			var p fmp4.Parts
+			require.NoError(t, p.Unmarshal(chunk))
+			parts = append(parts, p...)
+		}
+	}
+	require.NotEmpty(t, parts)
+
+	var end uint64
+	for i, p := range parts {
+		tr := p.Tracks[0]
+		if i > 0 && tr.BaseTime != end {
+			require.False(t, tr.Samples[0].IsNonSyncSample, "resumed mid-GOP after drop")
+		}
+		end = tr.BaseTime
+		for _, sample := range tr.Samples {
+			end += uint64(sample.Duration)
+		}
+	}
+}
+
+func TestSharedHubDetachesOnError(t *testing.T) {
+	desc := &description.Session{Medias: []*description.Media{test.MediaH264}}
+	strm := &stream.Stream{
+		OrigDesc:          desc,
+		WriteQueueSize:    512,
+		UDPMaxPayloadSize: 1462,
+		Parent:            test.NilLogger,
+	}
+	require.NoError(t, strm.Initialize())
+	defer strm.Close()
+
+	ss := &stream.SubStream{Stream: strm, UseRTPPackets: false}
+	require.NoError(t, ss.Initialize())
+
+	write := func(pts int64, au unit.PayloadH264) {
+		ss.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0], &unit.Unit{PTS: pts, Payload: au})
+		time.Sleep(200 * time.Microsecond)
+	}
+
+	s1, err := subscribeShared(strm, test.NilLogger)
+	require.NoError(t, err)
+
+	key := unit.PayloadH264{test.FormatH264.SPS, test.FormatH264.PPS, {0x65, 1}}
+	write(90000, key)
+	write(93600, unit.PayloadH264{{0x41, 3}})
+	write(93600, unit.PayloadH264{{0x41, 3}}) // duplicate timestamp triggers hub error
+
+	select {
+	case err = <-s1.(*sharedSubscriber).errCh:
+		require.Error(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("hub did not report error")
+	}
+
+	// New viewer joining before viewer 1 closes must attach to a fresh healthy hub.
+	s2, err := subscribeShared(strm, test.NilLogger)
+	require.NoError(t, err)
+	defer s2.Close()
+	s1.Close()
+
+	pts := int64(180000)
+	for range 3 {
+		write(pts, key)
+		pts += 3600
+		for range 5 {
+			write(pts, unit.PayloadH264{{0x41, 3}})
+			pts += 3600
+		}
+	}
+
+	sub2 := s2.(*sharedSubscriber)
+	require.Eventually(t, func() bool {
+		return len(sub2.ch) > 0
+	}, time.Second, 10*time.Millisecond)
+	require.Empty(t, sub2.errCh)
+}

@@ -54,7 +54,19 @@ func (p *muxerPart) finalize(endDTS time.Duration) error {
 		}
 	}
 
-	err := part.Marshal(p.storage.Writer())
+	w := p.storage.Writer()
+	if g, ok := w.(interface{ Grow(int) }); ok {
+		n := 256
+		for _, t := range part.Tracks {
+			n += 128
+			for _, sample := range t.Samples {
+				n += 16 + len(sample.Payload)
+			}
+		}
+		g.Grow(n)
+	}
+
+	err := part.Marshal(w)
 	if err != nil {
 		return err
 	}

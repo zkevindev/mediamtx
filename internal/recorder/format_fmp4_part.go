@@ -3,6 +3,7 @@ package recorder
 import (
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -10,6 +11,14 @@ import (
 
 	"github.com/bluenviron/mediamtx/internal/conf"
 )
+
+const maxPooledPartBufCap = 4 << 20
+
+var partBufPool = sync.Pool{
+	New: func() any {
+		return new(seekablebuffer.Buffer)
+	},
+}
 
 func writePart(
 	f io.Writer,
@@ -28,8 +37,16 @@ func writePart(
 		Tracks:         fmp4PartTracks,
 	}
 
-	var buf seekablebuffer.Buffer
-	err := part.Marshal(&buf)
+	buf := partBufPool.Get().(*seekablebuffer.Buffer)
+	buf.Reset()
+	defer func() {
+		buf.Reset()
+		if cap(buf.Bytes()) <= maxPooledPartBufCap {
+			partBufPool.Put(buf)
+		}
+	}()
+
+	err := part.Marshal(buf)
 	if err != nil {
 		return err
 	}

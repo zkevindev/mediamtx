@@ -1,6 +1,7 @@
 package srt
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,4 +137,76 @@ func TestSharedMuxerMultiReaderAndCleanup(t *testing.T) {
 		defer s.muxersMu.Unlock()
 		return len(s.muxers) == 0
 	}, 3*time.Second, 20*time.Millisecond)
+}
+
+type countSRTConn struct {
+	srt.Conn
+	n atomic.Int64
+}
+
+func (c *countSRTConn) Write(p []byte) (int, error) {
+	c.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+func (c *countSRTConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func TestSharedMuxerDetachesOnError(t *testing.T) {
+	desc := &description.Session{Medias: []*description.Media{test.MediaH264}}
+	strm := &stream.Stream{
+		OrigDesc:          desc,
+		WriteQueueSize:    512,
+		UDPMaxPayloadSize: 1462,
+		Parent:            test.NilLogger,
+	}
+	require.NoError(t, strm.Initialize())
+	defer strm.Close()
+
+	ss := &stream.SubStream{Stream: strm, UseRTPPackets: false}
+	require.NoError(t, ss.Initialize())
+
+	write := func(pts int64, au unit.PayloadH264) {
+		ss.WriteUnit(desc.Medias[0], desc.Medias[0].Formats[0], &unit.Unit{PTS: pts, Payload: au})
+		time.Sleep(200 * time.Microsecond)
+	}
+
+	s := &Server{
+		Parent: test.NilLogger,
+		muxers: make(map[*stream.Stream]*sharedMuxer),
+	}
+	c1, c2 := &countSRTConn{}, &countSRTConn{}
+
+	s1, err := s.subscribeSharedMuxer(strm, c1, time.Second)
+	require.NoError(t, err)
+
+	key := unit.PayloadH264{{5, 1}}
+	write(90000, key)
+	write(93600, unit.PayloadH264{{1, 2}})
+	write(90000, unit.PayloadH264{{1, 2}}) // non-monotonic DTS triggers muxer error
+
+	select {
+	case err = <-s1.Error():
+		require.Error(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("muxer did not report error")
+	}
+
+	// New viewer joining before viewer 1 closes must attach to a fresh healthy muxer.
+	s2, err := s.subscribeSharedMuxer(strm, c2, time.Second)
+	require.NoError(t, err)
+	defer s2.Close()
+	s1.Close()
+
+	pts := int64(180000)
+	for range 5 {
+		write(pts, key)
+		pts += 3600
+	}
+
+	require.Eventually(t, func() bool {
+		return c2.n.Load() > 0
+	}, time.Second, 10*time.Millisecond)
+	require.Empty(t, s2.Error())
 }

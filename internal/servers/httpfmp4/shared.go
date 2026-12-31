@@ -115,8 +115,14 @@ func (sub *sharedSubscriber) Close() {
 		sharedHubsMu.Unlock()
 
 		if empty {
-			h.strm.RemoveReader(h.reader)
+			h.removeReader()
 		}
+	})
+}
+
+func (h *sharedHub) removeReader() {
+	h.removeOnce.Do(func() {
+		h.strm.RemoveReader(h.reader)
 	})
 }
 
@@ -137,8 +143,9 @@ type sharedHub struct {
 	initBytes    []byte
 	buf          seekablebuffer.Buffer
 
-	mu   sync.Mutex
-	subs map[*sharedSubscriber]struct{}
+	mu         sync.Mutex
+	subs       map[*sharedSubscriber]struct{}
+	removeOnce sync.Once
 }
 
 func (h *sharedHub) Log(level logger.Level, msg string, args ...any) {
@@ -180,6 +187,7 @@ func (h *sharedHub) broadcastInit() {
 	init := h.initBytes
 	h.mu.Lock()
 	for sub := range h.subs {
+		sub.needInit = true
 		if sub.waitingKey {
 			continue
 		}
@@ -188,6 +196,9 @@ func (h *sharedHub) broadcastInit() {
 			sub.needInit = false
 		default:
 			sub.dropped.Add(1)
+			if h.video != nil {
+				sub.waitingKey = true
+			}
 		}
 	}
 	h.mu.Unlock()
@@ -226,11 +237,8 @@ func (h *sharedHub) flush() error {
 	init := h.initBytes
 	h.mu.Lock()
 	for sub := range h.subs {
-		if sub.waitingKey {
-			if !isKeyPart {
-				continue
-			}
-			sub.waitingKey = false
+		if sub.waitingKey && !isKeyPart {
+			continue
 		}
 		chunk := sharedChunk{data: data}
 		if sub.needInit {
@@ -239,9 +247,13 @@ func (h *sharedHub) flush() error {
 		}
 		select {
 		case sub.ch <- chunk:
+			sub.waitingKey = false
 			sub.needInit = false
 		default:
 			sub.dropped.Add(1)
+			if h.video != nil {
+				sub.waitingKey = true
+			}
 		}
 	}
 	h.mu.Unlock()
@@ -424,11 +436,17 @@ func subscribeShared(strm *stream.Stream, parent logger.Writer) (httplive.Shared
 			if err == nil {
 				return
 			}
+			sharedHubsMu.Lock()
 			h.mu.Lock()
+			if sharedHubs[h.strm] == h {
+				delete(sharedHubs, h.strm)
+			}
 			for active := range h.subs {
 				active.fail(err)
 			}
 			h.mu.Unlock()
+			sharedHubsMu.Unlock()
+			h.removeReader()
 		}()
 
 		return sub, nil

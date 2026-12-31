@@ -436,6 +436,11 @@ func (p *Core) Log(level logger.Level, format string, args ...any) {
 	p.logger.Log(level, format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (p *Core) LogParent() logger.Writer {
+	return p.logger
+}
+
 func (p *Core) run() {
 	defer close(p.done)
 

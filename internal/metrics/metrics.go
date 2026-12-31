@@ -189,6 +189,11 @@ func (m *Metrics) Log(level logger.Level, format string, args ...any) {
 	m.Parent.Log(level, "[metrics] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (m *Metrics) LogParent() logger.Writer {
+	return m.Parent
+}
+
 func (m *Metrics) middlewarePreflightRequests(ctx *gin.Context) {
 	if ctx.Request.Method == http.MethodOptions &&
 		ctx.Request.Header.Get("Access-Control-Request-Method") != "" {

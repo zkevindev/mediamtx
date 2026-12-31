@@ -263,6 +263,11 @@ func (s *Server) Log(level logger.Level, format string, args ...any) {
 	s.Parent.Log(level, "[UI] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (s *Server) LogParent() logger.Writer {
+	return s.Parent
+}
+
 func (s *Server) onRequest(w http.ResponseWriter, r *http.Request) {
 	creds := &auth.Credentials{}
 	creds.FromHTTP(r)

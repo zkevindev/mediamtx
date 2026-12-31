@@ -35,15 +35,35 @@ func initFilePath(prefix string, streamID string) string {
 }
 
 func filterOutHLSParams(rawQuery string) string {
-	if rawQuery != "" {
-		if q, err := url.ParseQuery(rawQuery); err == nil {
-			for k := range q {
-				if strings.HasPrefix(k, "_HLS_") {
-					delete(q, k)
-				}
+	if rawQuery == "" {
+		return ""
+	}
+	if !strings.ContainsAny(rawQuery, ";%") {
+		hasOther := false
+		for rest := rawQuery; rest != ""; {
+			part := rest
+			if i := strings.IndexByte(rest, '&'); i >= 0 {
+				part = rest[:i]
+				rest = rest[i+1:]
+			} else {
+				rest = ""
 			}
-			rawQuery = q.Encode()
+			if part != "" && !strings.HasPrefix(part, "_HLS_") {
+				hasOther = true
+				break
+			}
 		}
+		if !hasOther {
+			return ""
+		}
+	}
+	if q, err := url.ParseQuery(rawQuery); err == nil {
+		for k := range q {
+			if strings.HasPrefix(k, "_HLS_") {
+				delete(q, k)
+			}
+		}
+		rawQuery = q.Encode()
 	}
 	return rawQuery
 }
@@ -91,6 +111,22 @@ func partTargetDuration(
 	return time.Millisecond * time.Duration(math.Ceil(float64(ret)/float64(time.Millisecond)))
 }
 
+const maxMediaPlaylistCacheEntries = 16
+
+type mediaPlaylistState struct {
+	nextSegmentID      uint64
+	nextPartID         uint64
+	segmentDeleteCount int
+	segmentCount       int
+	targetDuration     int
+	partTargetDuration time.Duration
+}
+
+type mediaPlaylistCacheKey struct {
+	isDeltaUpdate bool
+	rawQuery      string
+}
+
 type generateMediaPlaylistFunc func(
 	isDeltaUpdate bool,
 	rawQuery string,
@@ -126,6 +162,8 @@ type muxerStream struct {
 	segmentDeleteCount     int
 	targetDuration         int
 	partTargetDuration     time.Duration
+	mediaPlaylistState     mediaPlaylistState
+	mediaPlaylistCache     map[mediaPlaylistCacheKey][]byte
 }
 
 func (s *muxerStream) initialize() error {
@@ -354,7 +392,7 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 				}
 
 				var byts []byte
-				byts, err = s.generateMediaPlaylist(
+				byts, err = s.cachedMediaPlaylist(
 					isDeltaUpdate,
 					r.URL.RawQuery,
 				)
@@ -400,7 +438,7 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 			}
 		}
 
-		byts, err := s.generateMediaPlaylist(
+		byts, err := s.cachedMediaPlaylist(
 			isDeltaUpdate,
 			r.URL.RawQuery,
 		)
@@ -420,6 +458,49 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
 	w.WriteHeader(http.StatusOK)
 	w.Write(content)
+}
+
+func (s *muxerStream) cachedMediaPlaylist(
+	isDeltaUpdate bool,
+	rawQuery string,
+) ([]byte, error) {
+	state := mediaPlaylistState{
+		nextSegmentID:      s.nextSegmentID,
+		nextPartID:         s.nextPartID,
+		segmentDeleteCount: s.segmentDeleteCount,
+		segmentCount:       len(s.segments),
+		targetDuration:     s.targetDuration,
+		partTargetDuration: s.partTargetDuration,
+	}
+	if s.mediaPlaylistState != state {
+		clear(s.mediaPlaylistCache)
+		s.mediaPlaylistState = state
+	}
+
+	cacheQuery := rawQuery
+	if s.variant != MuxerVariantMPEGTS && rawQuery != "" {
+		cacheQuery = filterOutHLSParams(rawQuery)
+	}
+	key := mediaPlaylistCacheKey{
+		isDeltaUpdate: isDeltaUpdate,
+		rawQuery:      cacheQuery,
+	}
+	if byts, ok := s.mediaPlaylistCache[key]; ok {
+		return byts, nil
+	}
+
+	byts, err := s.generateMediaPlaylist(isDeltaUpdate, cacheQuery)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.mediaPlaylistCache == nil {
+		s.mediaPlaylistCache = make(map[mediaPlaylistCacheKey][]byte, 4)
+	}
+	if len(s.mediaPlaylistCache) < maxMediaPlaylistCacheEntries {
+		s.mediaPlaylistCache[key] = byts
+	}
+	return byts, nil
 }
 
 func (s *muxerStream) generateMediaPlaylistMPEGTS(

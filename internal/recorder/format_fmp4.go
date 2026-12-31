@@ -374,7 +374,7 @@ func (f *formatFMP4) initialize() bool {
 							return err
 						}
 
-						payload, err := h264.AVCC(u.Payload.(unit.PayloadH265)).Marshal()
+						payload, err := u.AVCC(0)
 						if err != nil {
 							return err
 						}
@@ -454,7 +454,7 @@ func (f *formatFMP4) initialize() bool {
 							return err
 						}
 
-						payload, err := h264.AVCC(u.Payload.(unit.PayloadH264)).Marshal()
+						payload, err := u.AVCC(0)
 						if err != nil {
 							return err
 						}

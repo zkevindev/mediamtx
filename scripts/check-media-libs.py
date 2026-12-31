@@ -15,7 +15,7 @@ MODULES = {
         "github.com/bluenviron/gohlslib/v2",
         "v2.4.10",
         "h1:b+RIf6bxV7OOgB91Svqghe483A25ESb5a3mSsh/gUsY=",
-        {"pkg/storage/ram_file_reader.go", "muxer_segment_mpegts.go", "muxer_stream.go"},
+        {"pkg/storage/ram_file_reader.go", "muxer_part.go", "muxer_segment_mpegts.go", "muxer_stream.go"},
     ),
     "gosrt": (
         "github.com/datarhei/gosrt",
@@ -46,6 +46,7 @@ MODULES = {
         "v5.8.0",
         "h1:4r6jgbu6x74Pc34Oi9jS04KOs/Y4YP3ZslEQ8z3JsFE=",
         {
+            "client.go",
             "server_session_format.go",
             "server_session.go",
             "server_session_media.go",
