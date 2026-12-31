@@ -116,7 +116,7 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 	for _, value := range []uint32{100000001, 42} {
-		pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SSRC: value}, Payload: []byte{1}}
+		pkt := rtp.Packet{Version: 2, PayloadType: 96, SSRC: value, Payload: []byte{1}}
 		raw, e := pkt.Marshal()
 		require.NoError(t, e)
 		_, e = conn.Write(raw)

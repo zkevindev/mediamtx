@@ -63,7 +63,7 @@ func (pm *pathManager) snapshotJPEG(parent context.Context, access defs.PathAcce
 	switch {
 	case sel.videoH264 != nil:
 		f := sel.videoH264
-		sps, pps := f.SafeParams()
+		sps, pps := f.SPS, f.PPS
 		r.OnData(sel.videoMedia, f, func(u *unit.Unit) error {
 			if !u.NilPayload() {
 				au := u.Payload.(unit.PayloadH264)
@@ -76,7 +76,7 @@ func (pm *pathManager) snapshotJPEG(parent context.Context, access defs.PathAcce
 	case sel.videoH265 != nil:
 		codec = "hevc"
 		f := sel.videoH265
-		vps, sps, pps := f.SafeParams()
+		vps, sps, pps := f.VPS, f.SPS, f.PPS
 		r.OnData(sel.videoMedia, f, func(u *unit.Unit) error {
 			if !u.NilPayload() {
 				au := u.Payload.(unit.PayloadH265)
@@ -94,8 +94,8 @@ func (pm *pathManager) snapshotJPEG(parent context.Context, access defs.PathAcce
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case err := <-r.Error():
-		return nil, err
+	case readErr := <-r.Error():
+		return nil, readErr
 	case frame := <-frames:
 		cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error",
 			"-threads", "1", "-f", codec, "-i", "pipe:0", "-frames:v", "1",

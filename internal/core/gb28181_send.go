@@ -743,12 +743,13 @@ func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
 				for off := 0; off < len(payload); {
 					end := min(len(payload), off+min(160, s.maxPayload))
 					pkt := &rtp.Packet{
-						Header: rtp.Header{
-							Version: 2, Marker: !started, PayloadType: s.req.PayloadType,
-							SSRC: s.ssrc, Timestamp: uint32(u.PTS) + uint32(off),
-							SequenceNumber: s.rawSequence,
-						},
-						Payload: payload[off:end],
+						Version:        2,
+						Marker:         !started,
+						PayloadType:    s.req.PayloadType,
+						SSRC:           s.ssrc,
+						Timestamp:      uint32(u.PTS) + uint32(off),
+						SequenceNumber: s.rawSequence,
+						Payload:        payload[off:end],
 					}
 					s.rawSequence++
 					started = true
@@ -1226,8 +1227,10 @@ func (s *gbSender) sendReport(pkt *rtp.Packet) {
 	}
 	s.nextReport = now.Add(time.Second)
 	ntp := uint64(now.Unix()+2208988800)<<32 | (uint64(now.Nanosecond())<<32)/1_000_000_000
-	sr := rtcp.SenderReport{SSRC: s.ssrc, NTPTime: ntp, RTPTime: pkt.Timestamp,
-		PacketCount: uint32(s.outboundPackets.Load()), OctetCount: s.rtcpOctets}
+	sr := rtcp.SenderReport{
+		SSRC: s.ssrc, NTPTime: ntp, RTPTime: pkt.Timestamp,
+		PacketCount: uint32(s.outboundPackets.Load()), OctetCount: s.rtcpOctets,
+	}
 	raw, err := sr.Marshal()
 	if err != nil {
 		return

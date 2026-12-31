@@ -60,7 +60,7 @@ func (e *mediaEvents) run(ctx context.Context, log logger.Writer) {
 			body, _ := json.Marshal(ev)
 			mac := hmac.New(sha256.New, []byte(e.secret))
 			mac.Write(body)
-			for attempt := 0; attempt < 3; attempt++ {
+			for attempt := range 3 {
 				if attempt > 0 {
 					select {
 					case <-ctx.Done():

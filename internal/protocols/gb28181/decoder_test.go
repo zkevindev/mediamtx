@@ -3,6 +3,7 @@ package gb28181
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/pion/rtp"
@@ -384,11 +385,18 @@ func TestDecoderDirectVideoPESStreaming(t *testing.T) {
 func TestDecoderTimestampRepairs(t *testing.T) {
 	var d Decoder
 	for i, tc := range []struct{ raw, want int64 }{
-		{900000, 900000}, {0, 903600}, {3600, 907200}, {1800, 905400}, {-1, 909000},
-		{9000000, 912600}, {9003600, 916200},
+		{900000, 900000},
+		{0, 903600},
+		{3600, 907200},
+		{1800, 905400},
+		{-1, 909000},
+		{9000000, 912600},
+		{9003600, 916200},
 	} {
-		p, err := d.Decode(&rtp.Packet{SequenceNumber: uint16(i), Timestamp: uint32(i * 3600), Marker: true,
-			Payload: bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, tc.raw, []byte{1})}, nil)})
+		p, err := d.Decode(&rtp.Packet{
+			SequenceNumber: uint16(i), Timestamp: uint32(i * 3600), Marker: true,
+			Payload: bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, tc.raw, []byte{1})}, nil),
+		})
 		require.NoError(t, err)
 		require.Len(t, p, 1)
 		require.Equal(t, tc.want, p[0].Video.PTS)
@@ -411,7 +419,7 @@ func TestDecoderMultipleAccessUnits(t *testing.T) {
 			require.NoError(t, err)
 			b, err := d.Decode(&rtp.Packet{SequenceNumber: 1, Payload: data[i:], Marker: true})
 			require.NoError(t, err)
-			p := append(a, b...)
+			p := slices.Concat(a, b)
 			require.Len(t, p, 2)
 			require.Equal(t, Frame{PTS: 3600, Data: aud}, p[1].Video)
 		}

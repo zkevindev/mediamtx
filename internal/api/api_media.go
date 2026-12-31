@@ -30,7 +30,7 @@ func (a *API) onSnapshot(ctx *gin.Context) {
 		UserAgent:   ctx.Request.UserAgent(),
 	})
 	if err != nil {
-		if _, ok := errors.AsType[*auth.Error](err); ok {
+		if _, isAuthErr := errors.AsType[*auth.Error](err); isAuthErr {
 			ctx.Status(http.StatusForbidden)
 			return
 		}

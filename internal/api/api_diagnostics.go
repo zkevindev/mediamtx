@@ -38,8 +38,15 @@ func packetStats(p *defs.APIPath) *packetSample {
 }
 
 func pathDiagnostics(a, b *defs.APIPath, elapsed time.Duration) defs.APIPathDiagnostics {
-	d := defs.APIPathDiagnostics{Name: b.Name, Online: b.Online, Readers: b.ReaderCount, SampleSeconds: elapsed.Seconds(),
-		Status: "healthy", Issues: []string{}, Codecs: []string{}}
+	d := defs.APIPathDiagnostics{
+		Name:          b.Name,
+		Online:        b.Online,
+		Readers:       b.ReaderCount,
+		SampleSeconds: elapsed.Seconds(),
+		Status:        "healthy",
+		Issues:        []string{},
+		Codecs:        []string{},
+	}
 	if b.Source != nil {
 		d.Source = string(b.Source.Type)
 	}
@@ -67,13 +74,16 @@ func pathDiagnostics(a, b *defs.APIPath, elapsed time.Duration) defs.APIPathDiag
 		return y - x
 	}
 	in, out := delta(a.InboundBytes, b.InboundBytes), delta(a.OutboundBytes, b.OutboundBytes)
-	frames, errors := delta(a.InboundVideoFrames, b.InboundVideoFrames), delta(a.InboundFramesInError, b.InboundFramesInError)
+	frames := delta(a.InboundVideoFrames, b.InboundVideoFrames)
+	frameErrors := delta(a.InboundFramesInError, b.InboundFramesInError)
 	var diff packetSample
 	if first != nil && last != nil {
-		diff = packetSample{count: delta(first.count, last.count), lost: delta(first.lost, last.lost),
+		diff = packetSample{
+			count: delta(first.count, last.count), lost: delta(first.lost, last.lost),
 			late: delta(first.late, last.late), reordered: delta(first.reordered, last.reordered),
 			invalid: delta(first.invalid, last.invalid), errors: delta(first.errors, last.errors),
-			drops: delta(first.drops, last.drops), repairs: delta(first.repairs, last.repairs)}
+			drops: delta(first.drops, last.drops), repairs: delta(first.repairs, last.repairs),
+		}
 	}
 	if changed || elapsed <= 0 {
 		d.Status = "sampling"
@@ -82,7 +92,7 @@ func pathDiagnostics(a, b *defs.APIPath, elapsed time.Duration) defs.APIPathDiag
 	}
 	d.Bitrate = float64(in) * 8 / d.SampleSeconds
 	d.OutboundBitrate = float64(out) * 8 / d.SampleSeconds
-	d.FrameErrors = errors
+	d.FrameErrors = frameErrors
 	if video {
 		d.FPS = new(float64(frames) / d.SampleSeconds)
 	}
@@ -95,7 +105,8 @@ func pathDiagnostics(a, b *defs.APIPath, elapsed time.Duration) defs.APIPathDiag
 		d.Packets = &diff.count
 		d.Transport, d.WaitingKeyFrame = last.transport, last.waiting
 		d.Lost, d.Reordered, d.Late = diff.lost, diff.reordered, diff.late
-		d.DecodeErrors, d.QueueDrops, d.InvalidPackets, d.TimestampRepairs = diff.errors, diff.drops, diff.invalid, diff.repairs
+		d.DecodeErrors, d.QueueDrops = diff.errors, diff.drops
+		d.InvalidPackets, d.TimestampRepairs = diff.invalid, diff.repairs
 		if total := float64(diff.count) + float64(diff.lost); total > 0 {
 			d.PacketLossRate = new(float64(diff.lost) / total)
 		}
@@ -113,7 +124,7 @@ func pathDiagnostics(a, b *defs.APIPath, elapsed time.Duration) defs.APIPathDiag
 	}
 	issue(b.Online && in == 0, "noInboundBytes")
 	issue(b.Online && video && frames == 0, "noVideoFrames")
-	issue(errors != 0, "frameErrors")
+	issue(frameErrors != 0, "frameErrors")
 	if !b.Online {
 		d.Status = "offline"
 	} else if len(d.Issues) > 0 {

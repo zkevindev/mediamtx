@@ -42,7 +42,7 @@
 | **HTTP-FLV / HEVC** | 独立 HTTP-FLV 直播输出；RTMP/FLV 同时支持传统 **CodecID 12** 与 Enhanced RTMP (`hvc1`)，无转码重封装                | [HTTP-FLV 文档](docs/4-read/15-http-flv.md)                   |
 | **HTTP-fMP4**       | 连续分片 MP4 直播流，无需录制或 HLS 切片，适配浏览器 MSE 低延迟播放                                                 | [HTTP-fMP4 文档](docs/4-read/16-http-fmp4.md)                 |
 | **统一 HTTP 入口**  | 可选 `httpLive` 单端口聚合 HTTP-FLV、HTTP-fMP4、HLS 与 WebRTC/WHEP 播放地址                                         | [统一 HTTP 播放文档](docs/2-features/31-unified-http-live.md) |
-| **中文控制台**      | 实时概览、国标收发、1/4/9/16 分屏、快照、录像选段与下载、连接管理、配置热重载                  | [控制台与配置编辑文档](docs/2-features/32-dashboard.md)       |
+| **中文控制台**      | 实时概览、国标收发、1/4/9/16 分屏、快照、录像选段与下载、连接管理、配置热重载                                       | [控制台与配置编辑文档](docs/2-features/32-dashboard.md)       |
 
 ## 与原生 MediaMTX 的压测对比
 

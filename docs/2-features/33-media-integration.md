@@ -16,16 +16,16 @@ Set `MTX_MEDIAWEBHOOKSECRET` in the server environment to a shared random secret
 
 Each POST contains a JSON object with `event`, `eventId` (UUID), `time` (UTC), `stream` and, when available, `sessionId`. With `mediaWebhookSecret` set, verify `X-MTX-Signature` against the lowercase hex HMAC-SHA256 of the exact request body before decoding it. Deduplicate by event ID and return a 2xx response promptly.
 
-| Event | Meaning |
-| --- | --- |
-| `stream.notFound` | An authorized reader requested a missing path under the demand prefix. |
-| `stream.online`, `stream.offline` | A source went online or offline. |
-| `stream.noReaders` | The last reader detached. A new reader can arrive before delivery. |
-| `stream.trackChanged` | A camera source replaced its track description. |
-| `stream.waitingKeyFrame` | A dynamic GB receiver entered a sampled keyframe wait. |
-| `receiver.expired` | A dynamic GB receiver reached its idle timeout. |
-| `sender.stopped` | A GB sender stopped. The session ID identifies the sender. |
-| `record.segmentCompleted` | A segment closed. Includes the local `segment` path and `duration` in seconds. |
+| Event                             | Meaning                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `stream.notFound`                 | An authorized reader requested a missing path under the demand prefix.         |
+| `stream.online`, `stream.offline` | A source went online or offline.                                               |
+| `stream.noReaders`                | The last reader detached. A new reader can arrive before delivery.             |
+| `stream.trackChanged`             | A camera source replaced its track description.                                |
+| `stream.waitingKeyFrame`          | A dynamic GB receiver entered a sampled keyframe wait.                         |
+| `receiver.expired`                | A dynamic GB receiver reached its idle timeout.                                |
+| `sender.stopped`                  | A GB sender stopped. The session ID identifies the sender.                     |
+| `record.segmentCompleted`         | A segment closed. Includes the local `segment` path and `duration` in seconds. |
 
 Delivery uses a bounded in-memory queue of 1024 events, with up to three attempts per event and a two-second timeout per attempt. Redirects are disabled. Events can be lost on overload or shutdown. Use the Control API to reconcile current state before taking action.
 
@@ -33,7 +33,7 @@ Delivery uses a bounded in-memory queue of 1024 events, with up to three attempt
 
 Only missing publisher paths matched by a regular expression under the configured prefix participate. An existing path, a static source or a path with its own `runOnDemand` command uses normal path handling. Grant read access only to callers allowed to trigger this operation.
 
-Concurrent lookups share a wait until the path becomes available or `runOnDemandStartTimeout` expires. At most 1024 different paths can be pending. The server leaves the name free for the controller. A timeout or full queue returns a stream-unavailable error. The controller owns idle policy and cleanup. See the [independent SIP demo](../../demo/gb28181/README.md#按需点播) for one implementation.
+Concurrent lookups share a wait until the path becomes available or `runOnDemandStartTimeout` expires. At most 1024 different paths can be pending. The server leaves the name free for the controller. A timeout or full queue returns a stream-unavailable error. The controller owns idle policy and cleanup. See the [independent SIP demo](https://github.com/zkevindev/mediamtx-fusion/blob/main/demo/gb28181/README.md#按需点播) for one implementation.
 
 ## URLs and snapshots
 

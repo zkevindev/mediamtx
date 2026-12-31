@@ -186,7 +186,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.Control.ServeHTTP(w, r)
 		return
 	}
-	if r.URL.Path == "/playback/get" && r.Method == "GET" && s.Playback != nil {
+	if r.URL.Path == "/playback/get" && r.Method == http.MethodGet && s.Playback != nil {
 		http.StripPrefix("/playback", s.Playback).ServeHTTP(w, r)
 		return
 	}

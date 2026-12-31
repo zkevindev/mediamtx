@@ -4,15 +4,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/formatlabel"
-	"github.com/stretchr/testify/require"
 )
 
 func TestPathDiagnostics(t *testing.T) {
 	path := func(n uint64) *defs.APIPath {
-		return &defs.APIPath{Online: true, Tracks: []defs.APIPathTrackCodec{formatlabel.H264}, InboundBytes: 100 * n, InboundVideoFrames: n,
-			Source: &defs.APIPathSource{Type: defs.APIPathSourceTypeGB28181Source, GB28181: &defs.APIStaticSourceTypeSpecificGB28181{InboundRTPPackets: n}}}
+		return &defs.APIPath{
+			Online:             true,
+			Tracks:             []defs.APIPathTrackCodec{formatlabel.H264},
+			InboundBytes:       100 * n,
+			InboundVideoFrames: n,
+			Source: &defs.APIPathSource{
+				Type:    defs.APIPathSourceTypeGB28181Source,
+				GB28181: &defs.APIStaticSourceTypeSpecificGB28181{InboundRTPPackets: n},
+			},
+		}
 	}
 	a, b := path(11), path(61)
 	report := pathDiagnostics(a, b, 2*time.Second)

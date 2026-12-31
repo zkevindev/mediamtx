@@ -142,8 +142,10 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 		return nil, fmt.Errorf("%w: stream already exists", defs.ErrGB28181Conflict)
 	}
 	c := pm.receiverConfig()
-	r := &gbsource.Receiver{Ready: make(chan struct{}), RTCPMux: req.RTCPMux,
-		ReorderDelay: time.Duration(req.ReorderDelayMS) * time.Millisecond}
+	r := &gbsource.Receiver{
+		Ready: make(chan struct{}), RTCPMux: req.RTCPMux,
+		ReorderDelay: time.Duration(req.ReorderDelayMS) * time.Millisecond,
+	}
 	if req.Port == 0 && req.Transport != "tcp-active" {
 		r.First, r.Last, _ = c.GB28181Ports()
 	}
@@ -383,8 +385,8 @@ func (pm *pathManager) GB28181Update(ctx context.Context, req defs.APIGB28181Upd
 		if req.ID != s.id {
 			return fmt.Errorf("%w: session ID changed", defs.ErrGB28181Conflict)
 		}
-		if err := s.receiver.UpdateSSRC(uint32(v)); err != nil {
-			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+		if updateErr := s.receiver.UpdateSSRC(uint32(v)); updateErr != nil {
+			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, updateErr)
 		}
 		s.ssrc = fmt.Sprintf("%010d", v)
 		s.request.SSRC = s.ssrc

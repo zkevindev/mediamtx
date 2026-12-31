@@ -30,11 +30,11 @@ For persistent settings, set `dashboard: true` in [mediamtx.yml](../../mediamtx.
 
 These browser captures use four local FFmpeg test patterns with H.264 video and AAC audio. Three paths receive PS over UDP and one receives PS over passive TCP. All addresses are loopback addresses. No camera, SIP account or recording is required.
 
-| [Receiver details and SDP](gb-receivers.png) | [Four live HTTP-FLV previews](gb-preview.png) |
-| --- | --- |
-| ![Receiver list](gb-receivers.png) | ![Synthetic color patterns](gb-preview.png) |
-| [Healthy media](gb-diag.png) | [Listening without RTP](gb-offline.png) |
-| ![One second of live traffic](gb-diag.png) | ![Receiver with no matching packets](gb-offline.png) |
+| [Receiver details and SDP](gb-receivers.png) | [Four live HTTP-FLV previews](gb-preview.png)        |
+| -------------------------------------------- | ---------------------------------------------------- |
+| ![Receiver list](gb-receivers.png)           | ![Synthetic color patterns](gb-preview.png)          |
+| [Healthy media](gb-diag.png)                 | [Listening without RTP](gb-offline.png)              |
+| ![One second of live traffic](gb-diag.png)   | ![Receiver with no matching packets](gb-offline.png) |
 
 [View the cascade senders and their RTCP feedback](gb-senders.png)
 

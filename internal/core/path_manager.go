@@ -456,7 +456,7 @@ func (pm *pathManager) doDescribe(req defs.PathDescribeReq) {
 		}
 	}
 
-	if err := pm.demand(req.AccessRequest.Name, pathConf); err != nil {
+	if err = pm.demand(req.AccessRequest.Name, pathConf); err != nil {
 		req.Res <- defs.PathDescribeRes{Err: err}
 		return
 	}
@@ -490,7 +490,7 @@ func (pm *pathManager) doAddReader(req defs.PathAddReaderReq) {
 		}
 	}
 
-	if err := pm.demand(req.AccessRequest.Name, pathConf); err != nil {
+	if err = pm.demand(req.AccessRequest.Name, pathConf); err != nil {
 		req.Res <- defs.PathAddReaderRes{Err: err}
 		return
 	}
@@ -707,7 +707,7 @@ retry:
 	select {
 	case pm.chDescribe <- req:
 		res1 := <-req.Res
-		if d, ok := res1.Err.(*demandWait); ok {
+		if d, ok := errors.AsType[*demandWait](res1.Err); ok {
 			if !waited && d.wait(pm.ctx) {
 				waited = true
 				goto retry
@@ -770,7 +770,7 @@ retry:
 	select {
 	case pm.chAddReader <- req:
 		res1 := <-req.Res
-		if d, ok := res1.Err.(*demandWait); ok {
+		if d, ok := errors.AsType[*demandWait](res1.Err); ok {
 			if !waited && d.wait(pm.ctx) {
 				waited = true
 				goto retry
