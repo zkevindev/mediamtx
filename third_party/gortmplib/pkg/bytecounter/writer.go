@@ -2,6 +2,7 @@ package bytecounter
 
 import (
 	"io"
+	"net"
 	"sync/atomic"
 )
 
@@ -21,6 +22,14 @@ func NewWriter(w io.Writer) *Writer {
 // Write implements io.Writer.
 func (w *Writer) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
+	w.count.Add(uint64(n))
+	return n, err
+}
+
+// WriteBuffers writes multiple slices using writev when supported by the
+// underlying writer (such as *net.TCPConn).
+func (w *Writer) WriteBuffers(bufs *net.Buffers) (int64, error) {
+	n, err := bufs.WriteTo(w.w)
 	w.count.Add(uint64(n))
 	return n, err
 }

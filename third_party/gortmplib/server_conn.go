@@ -581,3 +581,13 @@ func (c *ServerConn) Read() (message.Message, error) {
 func (c *ServerConn) Write(msg message.Message) error {
 	return c.mrw.Write(msg)
 }
+
+// SetAutoFlush controls whether media AU writes flush immediately.
+func (c *ServerConn) SetAutoFlush(v bool) {
+	c.mrw.SetAutoFlush(v)
+}
+
+// Flush writes any buffered media data to the underlying writer.
+func (c *ServerConn) Flush() error {
+	return c.mrw.Flush()
+}

@@ -76,6 +76,9 @@ func (t *playbackTimeline) wrap(r *Reader, sf *streamFormat, cb OnDataFunc) OnDa
 		}
 		*out = *u
 		out.PTS += offset
+		if out.HasVideoMeta {
+			out.DTS += offset
+		}
 		if offset != 0 && u.VideoFragments != nil {
 			f := *u.VideoFragments
 			f.Timestamp += uint32(offset)

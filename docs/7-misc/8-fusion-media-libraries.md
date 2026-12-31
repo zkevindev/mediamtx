@@ -9,11 +9,11 @@
 | 上游版本                                                       | 本地改动                                          |
 | -------------------------------------------------------------- | ------------------------------------------------- |
 | [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、加权队列、RTCP、RTP 分片复用 |
-| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、消息前缀与分块写入、接收缓冲            |
+| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲 |
 | [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                 |
 | [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                           |
-| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | NACK 缓存与重复重传                               |
-| [gosrt v0.14.0](../../third_party/gosrt/go.mod)                | UDP 控制信息与发送分片                            |
+| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传       |
+| [gosrt v0.14.0](../../third_party/gosrt/go.mod)                | UDP 控制信息、零二次拷贝发送、共享定时器、环形发送队列与 Linux 批写 |
 | [gohlslib/v2 v2.4.10](../../third_party/gohlslib/go.mod)       | 内存分片写出与 TS 存储                            |
 
 ### RTSP 缓冲区所有权
@@ -28,9 +28,9 @@
 
 [接收缓冲](../../third_party/gortmplib/pkg/rawmessage/reader.go)从 4 KiB 改为 1 KiB，影响发布、播放与客户端。大块可由 bufio 直接读入目标。升级时复测小块推流、扩展时间戳、ACK 与混合读写。
 
-普通 Video AU 的消息前缀沿用库原有编码逻辑，视频数据在 Write 返回前按只读方式借用。原有消息锁覆盖整个写入。分块时支持前缀被拆开，保留消息总长、时间戳压缩、扩展时间戳和 ACK 检查。配置、命令和增强消息沿用原封装。
+普通 Video/Audio AU 的消息前缀直接在栈上编码，媒体数据在 Write 返回前按只读方式借用，原有消息锁覆盖整个写入。分块时支持前缀被拆开，保留消息总长、时间戳压缩、扩展时间戳和 ACK 检查。配置、命令和增强消息沿用原封装并始终立即刷写。
 
-底层写入缓冲为空、完整块超过 bufio 容量且不超过 32 KiB 时，借用临时缓冲把块头和数据集中写出。该策略适用于满足条件的所有块。其他块使用原有缓冲写入并在消息末尾刷新。每次合并仍会拷贝数据，不会为每个连接常驻 32 KiB，也不会跨消息等待定时器。
+底层写入器改用 4 KiB 缓冲并透传 [bytecounter.Writer.WriteBuffers](../../third_party/gortmplib/pkg/bytecounter/writer.go)。明文 TCP 上超过 4 KiB 的块直接将缓冲音频、块头、前缀与载荷通过 `net.Buffers`（`writev`）零拷贝写出；TLS 等不支持 `writev` 的连接仍借用 32 KiB 临时缓冲合并写出。服务端连接支持关闭媒体 AU 自动刷写并由上层排空队列后显式 `Flush()`，移除 replace 后自动回退为逐消息刷写。
 
 ### MP4 字段初始化
 
@@ -44,9 +44,10 @@
 
 ### SRT 与 WebRTC 重传
 
-- github.com/datarhei/gosrt v0.14.0 的 [Write](../../third_party/gosrt/connection.go) 按协商后的有效载荷大小切片，保留 v4 的 188 字节对齐与 FEC 预留。SetData 复制后再入队，拒绝的包立即释放。队列满时仍返回原来的错误，已入队的分片不会撤销，未入队的尾部不会混入下一次写入。升级时复核 SetData 所有权和重传引用。
-- [UDP 收发](../../third_party/gosrt/packet_conn.go)在绑定单一单播 IP 时由内核选择已绑定的源地址。通配监听仍从每个数据报读取目的地址。Linux 和 macOS 的标准 UDP 套接字复用最近一个源 IP 的控制信息，通过 WriteMsgUDP 指定回包地址，失败后仍尝试普通写入。该缓存只用于发送，依赖 listener.send 的 sndMutex 串行保护。升级时检查所有写入调用方是否持锁。其他套接字保留 x/net 的路径。[回归用例](../../third_party/gosrt/fusion_test.go)覆盖分片、队列拒绝、地址切换及回包。
-- github.com/pion/interceptor v0.1.53 的 [NACK 缓存](../../third_party/interceptor/internal/rtpbuffer/packet_factory.go)仍复制包头和媒体载荷，仍保留默认 1024 包历史。按包含 RTX 原序号的长度选用 512、1200 或 1462 字节的池，原始载荷上限仍为 1460。最大档多留两个字节，避免重传时截断末尾。最后一个引用释放时清除包头引用，按实际容量归还。[回归用例](../../third_party/interceptor/internal/rtpbuffer/packet_fusion_test.go)覆盖分档边界、原始数据被改写、序号回绕和窗口淘汰。
+- github.com/datarhei/gosrt v0.14.0 的 [Write](../../third_party/gosrt/connection.go) 按协商后的有效载荷大小切片，保留 v4 的 188 字节对齐与 FEC 预留。`newSRTConn` 创建的连接直接推入发送队列，省去每连接 `writeQueueReader` 协程切换；[listener](../../third_party/gosrt/listen.go) 使用单一 10 ms 共享定时器驱动所有服务端连接（客户端拨号仍保持独立定时器），收包对端地址直接比对 `UDPAddr` 避免每包 `ResolveUDPAddr`，关闭日志主题时跳过 dump 闭包分配。
+- [包存储](../../third_party/gosrt/packet/packet.go)在池化切片前预留 16 字节 SRT 包头，发送时通过 `MarshalBytes` 原地写头，省去 `listener.send` 的二次拷贝；[发送拥塞控制](../../third_party/gosrt/congestion/live/send.go)用环形队列替换 `container/list` 和每次 `Tick`/`ACK` 的临时切片分配。
+- [UDP 收发](../../third_party/gosrt/packet_conn.go)在绑定单一单播 IP 时由内核选择已绑定的源地址。通配监听仍从每个数据报读取目的地址。Linux 和 macOS 的标准 UDP 套接字复用最近一个源 IP 的控制信息，通过 WriteMsgUDP 指定回包地址，失败后仍尝试普通写入；Linux 下在单次共享 tick 内额外通过 `WriteBatch`（`sendmmsg`）批量发送最多 64 个数据包。该缓存只用于发送，依赖 listener.send 的 sndMutex 串行保护。升级时检查所有写入调用方是否持锁。其他套接字保留 x/net 的路径。[回归用例](../../third_party/gosrt/fusion_test.go)覆盖分片、队列拒绝、地址切换及回包。
+- github.com/pion/interceptor v0.1.53 的默认 [NACK 缓存](../../third_party/interceptor/internal/rtpbuffer/packet_factory.go)仍复制包头和媒体载荷，保留上游 1024 包历史与 `DisableCopy` 语义；按包含 RTX 原序号的长度选用 512、1200 或 1462 字节的池。新增 `ResponderInterceptorFactory.UseSharedPayloads()` 可选路径：克隆池化 `rtp.Header`（复用 `Extensions`/`CSRC` 切片）并直接引用上层不可变载荷切片，仅在真正触发重传时于 [responder_interceptor.go](../../third_party/interceptor/pkg/nack/responder_interceptor.go) 延迟封装 2 字节 RTX 原序号。移除 replace 后通过可选接口回退为标准拷贝工厂。[回归用例](../../third_party/interceptor/internal/rtpbuffer/packet_fusion_test.go)覆盖分档边界、原始数据被改写、序号回绕和窗口淘汰。
 
 [重传间隔](../../third_party/interceptor/internal/rtpbuffer/retainable_packet.go)按包记录。首次重传和第一次重试沿用原规则。成功发送两次后，后续间隔下限依次为 50、100、200 ms，始终取与原 RTT 规则中较大的值。写入失败不增加次数。该策略适用于 NACK 应答器，持续丢包时可能推迟后续补发。
 

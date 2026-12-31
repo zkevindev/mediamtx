@@ -14,6 +14,7 @@ import (
 
 	srtnet "github.com/datarhei/gosrt/net"
 	"github.com/datarhei/gosrt/packet"
+	"golang.org/x/net/ipv4"
 )
 
 // ConnType represents the kind of connection as returned
@@ -132,8 +133,12 @@ type listener struct {
 
 	rcvQueue chan packet.Packet
 
-	sndMutex sync.Mutex
-	sndData  bytes.Buffer
+	sndMutex  sync.Mutex
+	sndData   bytes.Buffer
+	batching  bool
+	batchMsgs []ipv4.Message
+	batchBufs [][]byte
+	batchSlab []byte
 
 	syncookie *srtnet.SYNCookie
 
@@ -242,6 +247,7 @@ func Listen(network, address string, config Config) (Listener, error) {
 	var readerCtx context.Context
 	readerCtx, ln.stopReader = context.WithCancel(context.Background())
 	go ln.reader(readerCtx)
+	go ln.tickerLoop(readerCtx)
 
 	go func() {
 		buffer := make([]byte, config.MSS) // MTU size
@@ -425,7 +431,9 @@ func (ln *listener) reader(ctx context.Context) {
 				break
 			}
 
-			ln.log("packet:recv:dump", func() string { return p.Dump() })
+			if ln.hasTopic("packet:recv:dump") {
+				ln.log("packet:recv:dump", func() string { return p.Dump() })
+			}
 
 			if p.Header().DestinationSocketId == 0 {
 				if p.Header().IsControlPacket && p.Header().ControlType == packet.CTRLTYPE_HANDSHAKE {
@@ -448,7 +456,7 @@ func (ln *listener) reader(ctx context.Context) {
 			}
 
 			if !ln.config.AllowPeerIpChange {
-				if p.Header().Addr.String() != conn.RemoteAddr().String() {
+				if !samePeerAddr(p.Header().Addr, conn.remoteAddr) {
 					// ignore the packet, it's not from the expected peer
 					// https://haivision.github.io/srt-rfc/draft-sharabayko-srt.html#name-security-considerations
 					break
@@ -465,20 +473,46 @@ func (ln *listener) send(p packet.Packet) {
 	ln.sndMutex.Lock()
 	defer ln.sndMutex.Unlock()
 
-	ln.sndData.Reset()
+	var buffer []byte
+	if mb, ok := p.(interface{ MarshalBytes() ([]byte, error) }); ok {
+		var err error
+		buffer, err = mb.MarshalBytes()
+		if err != nil {
+			p.Decommission()
+			ln.log("packet:send:error", func() string { return "marshalling packet failed" })
+			return
+		}
+	} else {
+		ln.sndData.Reset()
 
-	if err := p.Marshal(&ln.sndData); err != nil {
-		p.Decommission()
-		ln.log("packet:send:error", func() string { return "marshalling packet failed" })
-		return
+		if err := p.Marshal(&ln.sndData); err != nil {
+			p.Decommission()
+			ln.log("packet:send:error", func() string { return "marshalling packet failed" })
+			return
+		}
+
+		buffer = ln.sndData.Bytes()
 	}
 
-	buffer := ln.sndData.Bytes()
-
-	ln.log("packet:send:dump", func() string { return p.Dump() })
+	if ln.hasTopic("packet:send:dump") {
+		ln.log("packet:send:dump", func() string { return p.Dump() })
+	}
 
 	// Write the packet's contents to the wire
-	if err := ln.pc.writeToFrom(buffer, p.Header().Addr, p.Header().LocalAddr); err != nil {
+	if ln.batching && !p.Header().IsControlPacket && len(buffer) <= 1500 {
+		if len(ln.batchMsgs) >= maxUDPSendBatch {
+			ln.flushSendBatchLocked()
+		}
+		idx := len(ln.batchMsgs)
+		off := len(ln.batchSlab)
+		ln.batchSlab = append(ln.batchSlab, buffer...)
+		ln.batchBufs[idx] = ln.batchSlab[off : off+len(buffer)]
+		ln.batchMsgs = append(ln.batchMsgs, ipv4.Message{
+			Buffers: ln.batchBufs[idx : idx+1],
+			Addr:    p.Header().Addr,
+			OOB:     ln.pc.oobFor(p.Header().LocalAddr),
+		})
+	} else if err := ln.pc.writeToFrom(buffer, p.Header().Addr, p.Header().LocalAddr); err != nil {
 		// Previously discarded. A send that fails here is invisible on both
 		// sides: the peer simply never hears back, and the handshake times out
 		// with nothing logged to explain it.
@@ -489,6 +523,86 @@ func (ln *listener) send(p packet.Packet) {
 		// Control packets can be decommissioned because they will not be sent again (data packets might be retransferred)
 		p.Decommission()
 	}
+}
+
+func (ln *listener) beginSendBatch() {
+	if !ln.pc.supportsBatch() {
+		return
+	}
+	ln.sndMutex.Lock()
+	if ln.batchBufs == nil {
+		ln.batchBufs = make([][]byte, maxUDPSendBatch)
+		ln.batchMsgs = make([]ipv4.Message, 0, maxUDPSendBatch)
+		ln.batchSlab = make([]byte, 0, maxUDPSendBatch*1500)
+	}
+	ln.batching = true
+	ln.sndMutex.Unlock()
+}
+
+func (ln *listener) flushSendBatchLocked() {
+	if len(ln.batchMsgs) == 0 {
+		return
+	}
+	ln.pc.writeBatch(ln.batchMsgs)
+	ln.batchMsgs = ln.batchMsgs[:0]
+	ln.batchSlab = ln.batchSlab[:0]
+}
+
+func (ln *listener) flushSendBatch() {
+	if !ln.pc.supportsBatch() {
+		return
+	}
+	ln.sndMutex.Lock()
+	ln.flushSendBatchLocked()
+	ln.batching = false
+	ln.sndMutex.Unlock()
+}
+
+func (ln *listener) tickerLoop(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	var snap []*srtConn
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			ln.lock.RLock()
+			snap = snap[:0]
+			for _, c := range ln.conns {
+				if c != nil {
+					snap = append(snap, c)
+				}
+			}
+			ln.lock.RUnlock()
+			if len(snap) == 0 {
+				continue
+			}
+			ln.beginSendBatch()
+			for _, c := range snap {
+				c.tickOnce(now)
+			}
+			ln.flushSendBatch()
+			clear(snap)
+		}
+	}
+}
+
+func (ln *listener) hasTopic(topic string) bool {
+	return ln.config.Logger != nil && ln.config.Logger.HasTopic(topic)
+}
+
+func samePeerAddr(a, b net.Addr) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ua, aok := a.(*net.UDPAddr)
+	ub, bok := b.(*net.UDPAddr)
+	if aok && bok {
+		return ua.Port == ub.Port && ua.Zone == ub.Zone && ua.IP.Equal(ub.IP)
+	}
+	return a.String() == b.String()
 }
 
 func (ln *listener) log(topic string, message func() string) {

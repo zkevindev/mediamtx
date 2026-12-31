@@ -69,6 +69,11 @@ func (p *RetainablePacket) Payload() []byte {
 	return p.payload
 }
 
+// SequenceNumber returns the original RTP sequence number of the packet.
+func (p *RetainablePacket) SequenceNumber() uint16 {
+	return p.sequenceNumber
+}
+
 // Retain increases the reference count of the RetainablePacket.
 func (p *RetainablePacket) Retain() error {
 	p.countMu.Lock()

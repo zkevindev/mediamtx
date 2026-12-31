@@ -191,18 +191,15 @@ func copyWithoutExtensions(orig *rtp.Packet) *rtp.Packet {
 	return pkt
 }
 
-// The Pion track writes synchronously and its NACK responder copies packets.
-// Keep the standard encoder path when building without the local replacement.
-func videoEncode(e interface {
-	Encode([][]byte) ([]*rtp.Packet, error)
-},
-) func([][]byte) ([]*rtp.Packet, error) {
-	if b, ok := e.(interface {
-		EncodeBorrowed([][]byte) ([]*rtp.Packet, error)
-	}); ok {
-		return b.EncodeBorrowed
+func packetizeToFragments(pkts []*rtp.Packet) []unit.WebRTCRTPPacket {
+	out := make([]unit.WebRTCRTPPacket, len(pkts))
+	for i, pkt := range pkts {
+		out[i] = unit.WebRTCRTPPacket{
+			Payload: pkt.Payload,
+			Marker:  pkt.Marker,
+		}
 	}
-	return e.Encode
+	return out
 }
 
 func videoTimestamp(u *unit.Unit) uint32 {
@@ -406,8 +403,13 @@ func setupVideoTrack(
 			return nil, err
 		}
 
+		startSeq, err := randUint32()
+		if err != nil {
+			return nil, err
+		}
+		seq := uint16(startSeq)
+
 		r.FrameVideo = true
-		encode := videoEncode(encoder)
 		firstReceived := false
 		var lastPTS int64
 
@@ -429,16 +431,31 @@ func setupVideoTrack(
 				}
 				lastPTS = u.PTS
 
-				packets, err2 := encode(u.Payload.(unit.PayloadH265))
+				frags, err2 := u.WebRTCRTP(payloadMaxSize, func() ([]unit.WebRTCRTPPacket, error) {
+					pkts, encErr := encoder.Encode(u.Payload.(unit.PayloadH265))
+					if encErr != nil {
+						return nil, encErr
+					}
+					return packetizeToFragments(pkts), nil
+				})
 				if err2 != nil {
 					return nil //nolint:nilerr
 				}
 
-				for _, pkt := range packets {
-					ntp := u.NTP.Add(timestampToDuration(int64(pkt.Timestamp), 90000))
-					pkt.Timestamp += videoTimestamp(u)
+				ts := videoTimestamp(u)
+				var pkt rtp.Packet
+				for _, frag := range frags {
+					pkt = rtp.Packet{
+						Version:        2,
+						PayloadType:    96,
+						SequenceNumber: seq,
+						Timestamp:      ts,
+						Marker:         frag.Marker,
+						Payload:        frag.Payload,
+					}
+					seq++
 
-					err2 = track.WriteRTPWithNTP(pkt, ntp)
+					err2 = track.WriteRTPWithNTP(&pkt, u.NTP)
 					if err2 != nil {
 						return err2
 					}
@@ -472,8 +489,13 @@ func setupVideoTrack(
 			return nil, err
 		}
 
+		startSeq, err := randUint32()
+		if err != nil {
+			return nil, err
+		}
+		seq := uint16(startSeq)
+
 		r.FrameVideo = true
-		encode := videoEncode(encoder)
 		firstReceived := false
 		var lastPTS int64
 
@@ -495,23 +517,37 @@ func setupVideoTrack(
 				}
 				lastPTS = u.PTS
 
-				// filter out SEI NALUs with DJI user data that cause browser decoding to get stuck.
-				// https://github.com/bluenviron/mediamtx/issues/5221
-				filteredAU := filterH264SEI(u.Payload.(unit.PayloadH264))
-				if len(filteredAU) == 0 {
-					return nil
-				}
-
-				packets, err2 := encode(filteredAU)
-				if err2 != nil {
+				frags, err2 := u.WebRTCRTP(payloadMaxSize, func() ([]unit.WebRTCRTPPacket, error) {
+					// filter out SEI NALUs with DJI user data that cause browser decoding to get stuck.
+					// https://github.com/bluenviron/mediamtx/issues/5221
+					filteredAU := filterH264SEI(u.Payload.(unit.PayloadH264))
+					if len(filteredAU) == 0 {
+						return nil, nil
+					}
+					pkts, encErr := encoder.Encode(filteredAU)
+					if encErr != nil {
+						return nil, encErr
+					}
+					return packetizeToFragments(pkts), nil
+				})
+				if err2 != nil || len(frags) == 0 {
 					return nil //nolint:nilerr
 				}
 
-				for _, pkt := range packets {
-					ntp := u.NTP.Add(timestampToDuration(int64(pkt.Timestamp), 90000))
-					pkt.Timestamp += videoTimestamp(u)
+				ts := videoTimestamp(u)
+				var pkt rtp.Packet
+				for _, frag := range frags {
+					pkt = rtp.Packet{
+						Version:        2,
+						PayloadType:    96,
+						SequenceNumber: seq,
+						Timestamp:      ts,
+						Marker:         frag.Marker,
+						Payload:        frag.Payload,
+					}
+					seq++
 
-					err2 = track.WriteRTPWithNTP(pkt, ntp)
+					err2 = track.WriteRTPWithNTP(&pkt, u.NTP)
 					if err2 != nil {
 						return err2
 					}

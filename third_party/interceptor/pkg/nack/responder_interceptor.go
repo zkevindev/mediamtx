@@ -4,6 +4,7 @@
 package nack
 
 import (
+	"encoding/binary"
 	"math"
 	"sync"
 	"time"
@@ -21,6 +22,16 @@ import (
 // ResponderInterceptorFactory is a interceptor.Factory for a ResponderInterceptor.
 type ResponderInterceptorFactory struct {
 	opts []ResponderOption
+}
+
+// UseSharedPayloads configures the responder to clone headers only and share
+// immutable RTP payload slices across readers, performing RTX framing on resend.
+func (r *ResponderInterceptorFactory) UseSharedPayloads() {
+	r.opts = append(r.opts, func(s *ResponderInterceptor) error {
+		s.packetFactory = rtpbuffer.NewPacketFactorySharedPayload()
+		s.lazyRTX = true
+		return nil
+	})
 }
 
 // NewInterceptor constructs a new ResponderInterceptor.
@@ -64,6 +75,7 @@ type ResponderInterceptor struct {
 	log           logging.LeveledLogger
 	loggerFactory logging.LoggerFactory
 	packetFactory rtpbuffer.PacketFactory
+	lazyRTX       bool
 	now           func() time.Time
 	rate          retransmissionRate
 
@@ -79,6 +91,7 @@ type localStream struct {
 	rtpBufferMutex sync.RWMutex
 	rtpWriter      interceptor.RTPWriter
 	rtxSSRC        uint32
+	rtxPayloadType uint8
 	rtxSequencer   rtp.Sequencer
 	rtt            time.Duration
 	rttSamples     int64
@@ -143,6 +156,7 @@ func (n *ResponderInterceptor) BindLocalStream(
 	n.streamsMu.Lock()
 	if info.SSRCRetransmission != 0 && info.PayloadTypeRetransmission != 0 {
 		stream.rtxSSRC = info.SSRCRetransmission
+		stream.rtxPayloadType = info.PayloadTypeRetransmission
 		stream.rtxSequencer = n.rtxSequencers[stream.rtxSSRC]
 		if stream.rtxSequencer == nil {
 			stream.rtxSequencer = rtp.NewRandomSequencer()
@@ -247,19 +261,43 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack, targ
 
 func (n *ResponderInterceptor) resendPacket(stream *localStream, packet *rtpbuffer.RetainablePacket) {
 	header := packet.Header()
-	if stream.rtxSequencer != nil && header.SSRC == stream.rtxSSRC {
-		// SRTP derives the rollover counter from the sequence numbers it encrypts,
-		// so number each RTX packet as it is sent, not when it was stored.
-		rtxHeader := header.Clone()
-		rtxHeader.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
-		header = &rtxHeader
+	payload := packet.Payload()
+	if stream.rtxSequencer != nil {
+		if header.SSRC == stream.rtxSSRC {
+			// SRTP derives the rollover counter from the sequence numbers it encrypts,
+			// so number each RTX packet as it is sent, not when it was stored.
+			rtxHeader := header.Clone()
+			rtxHeader.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
+			header = &rtxHeader
+		} else if n.lazyRTX && stream.rtxSSRC != 0 && stream.rtxPayloadType != 0 {
+			// Lazy RTX framing for shared immutable payloads.
+			rtxHeader := header.Clone()
+			rtxHeader.SSRC = stream.rtxSSRC
+			rtxHeader.PayloadType = stream.rtxPayloadType
+			rtxHeader.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
+			if rtxHeader.Padding {
+				if rtxHeader.PaddingSize == 0 && len(payload) > 0 {
+					padLen := int(payload[len(payload)-1])
+					if padLen <= len(payload) {
+						payload = payload[:len(payload)-padLen]
+					}
+				}
+				rtxHeader.Padding = false
+				rtxHeader.PaddingSize = 0
+			}
+			header = &rtxHeader
+			rtxPayload := make([]byte, 2+len(payload))
+			binary.BigEndian.PutUint16(rtxPayload, packet.SequenceNumber())
+			copy(rtxPayload[2:], payload)
+			payload = rtxPayload
+		}
 	}
 	resend := rtpbuffer.NewResend(func(sent bool) {
 		packet.EndResend(n.now(), sent)
 		packet.Release()
 	})
 	attributes := interceptor.Attributes{rtpbuffer.ResendKey{}: resend}
-	_, err := stream.rtpWriter.Write(header, packet.Payload(), attributes)
+	_, err := stream.rtpWriter.Write(header, payload, attributes)
 	if err != nil {
 		n.log.Warnf("failed resending nacked packet: %+v", err)
 	}

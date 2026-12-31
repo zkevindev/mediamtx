@@ -36,7 +36,14 @@ type Unit struct {
 	// codec-dependent payload
 	Payload Payload
 
-	avcc *sharedAVCC
+	// Optional stream-computed H264/H265 timing and random-access metadata
+	// shared across downstream muxers.
+	HasVideoMeta bool
+	RandomAccess bool
+	DTS          int64
+
+	avcc      *sharedAVCC
+	webrtcRTP *sharedWebRTCRTP
 }
 
 // NilPayload checks whether the payload is nil.

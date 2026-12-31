@@ -69,3 +69,13 @@ func (rw *ReadWriter) Read() (Message, error) {
 func (rw *ReadWriter) Write(msg Message) error {
 	return rw.w.Write(msg)
 }
+
+// SetAutoFlush controls whether media AU writes flush immediately.
+func (rw *ReadWriter) SetAutoFlush(v bool) {
+	rw.w.SetAutoFlush(v)
+}
+
+// Flush writes any buffered media data to the underlying writer.
+func (rw *ReadWriter) Flush() error {
+	return rw.w.Flush()
+}

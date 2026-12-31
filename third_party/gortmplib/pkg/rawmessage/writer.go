@@ -1,9 +1,9 @@
 package rawmessage
 
 import (
-	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"time"
 
@@ -24,11 +24,30 @@ type writerChunkStream struct {
 	extendedTimestamp    uint32
 }
 
-// A typical video chunk is larger than bufio's 4 KiB buffer. Coalesce its
-// header, video prefix and data without retaining a large buffer per writer.
-const maxChunkBuffer = 32 * 1024
+// A typical video chunk is larger than the 4 KiB write buffer. On plain TCP
+// connections writev avoids copying; on non-writev writers (e.g. TLS), coalesce
+// chunks up to 32 KiB without retaining a large buffer per writer.
+const (
+	defaultWriteBufSize = 4 * 1024
+	maxChunkBuffer      = 32 * 1024
+)
 
 var chunkBufferPool = sync.Pool{New: func() any { return new([maxChunkBuffer]byte) }}
+
+type buffersWriter interface {
+	WriteBuffers(*net.Buffers) (int64, error)
+}
+
+func writeFull(w io.Writer, p []byte) error {
+	n, err := w.Write(p)
+	if err != nil {
+		return err
+	}
+	if n != len(p) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
 
 func (wc *writerChunkStream) writeChunk(n int, prefix, body []byte) error {
 	// check if we received an acknowledge
@@ -40,28 +59,68 @@ func (wc *writerChunkStream) writeChunk(n int, prefix, body []byte) error {
 		}
 	}
 
+	mw := wc.mw
 	size := n + len(prefix) + len(body)
-	w := wc.mw.bufw
-	if size > w.Size() && size <= maxChunkBuffer && w.Buffered() == 0 {
+
+	if len(mw.buf)+size <= defaultWriteBufSize {
+		mw.buf = append(mw.buf, mw.headerBuf[:n]...)
+		if len(prefix) != 0 {
+			mw.buf = append(mw.buf, prefix...)
+		}
+		if len(body) != 0 {
+			mw.buf = append(mw.buf, body...)
+		}
+		return nil
+	}
+
+	// On writers that support writev (plain TCP *net.TCPConn via bytecounter),
+	// flush any buffered bytes together with header, prefix and body in one
+	// vectored syscall without copying the media payload.
+	if mw.bwv != nil {
+		var vec [4][]byte
+		bufs := net.Buffers(vec[:0])
+		if len(mw.buf) != 0 {
+			bufs = append(bufs, mw.buf)
+		}
+		bufs = append(bufs, mw.headerBuf[:n])
+		if len(prefix) != 0 {
+			bufs = append(bufs, prefix)
+		}
+		if len(body) != 0 {
+			bufs = append(bufs, body)
+		}
+		_, err := mw.bwv.WriteBuffers(&bufs)
+		mw.buf = mw.buf[:0]
+		return err
+	}
+
+	if len(mw.buf) != 0 {
+		if err := writeFull(mw.BW, mw.buf); err != nil {
+			mw.buf = mw.buf[:0]
+			return err
+		}
+		mw.buf = mw.buf[:0]
+	}
+
+	if size > defaultWriteBufSize && size <= maxChunkBuffer {
 		buf := chunkBufferPool.Get().(*[maxChunkBuffer]byte)
-		copy(buf[:], wc.mw.headerBuf[:n])
+		copy(buf[:], mw.headerBuf[:n])
 		copy(buf[n:], prefix)
 		copy(buf[n+len(prefix):], body)
-		_, err := w.Write(buf[:size])
+		err := writeFull(mw.BW, buf[:size])
 		chunkBufferPool.Put(buf)
 		return err
 	}
 
-	if _, err := w.Write(wc.mw.headerBuf[:n]); err != nil {
+	if err := writeFull(mw.BW, mw.headerBuf[:n]); err != nil {
 		return err
 	}
 	if len(prefix) != 0 {
-		if _, err := w.Write(prefix); err != nil {
+		if err := writeFull(mw.BW, prefix); err != nil {
 			return err
 		}
 	}
-	_, err := w.Write(body)
-	return err
+	return writeFull(mw.BW, body)
 }
 
 func (wc *writerChunkStream) writeMessage(msg *Message, payload []byte) error {
@@ -178,7 +237,9 @@ type Writer struct {
 	AckValue         uint32
 
 	mutex         sync.Mutex
-	bufw          *bufio.Writer
+	buf           []byte
+	bwv           buffersWriter
+	autoFlush     bool
 	headerBuf     [16]byte
 	chunkSize     uint32
 	ackWindowSize uint32
@@ -187,7 +248,11 @@ type Writer struct {
 
 // Initialize initializes the Writer.
 func (w *Writer) Initialize() {
-	w.bufw = bufio.NewWriter(w.BW)
+	w.buf = make([]byte, 0, defaultWriteBufSize)
+	if bwv, ok := w.BW.(buffersWriter); ok {
+		w.bwv = bwv
+	}
+	w.autoFlush = true
 	w.chunkSize = 128
 	w.chunkStreams = make(map[byte]*writerChunkStream)
 }
@@ -233,15 +298,56 @@ func (w *Writer) SetAcknowledgeValue(v uint32) {
 	w.AckValue = v
 }
 
+// SetAutoFlush controls whether WriteWithPayload flushes buffered bytes
+// immediately. Control messages written via Write always flush.
+func (w *Writer) SetAutoFlush(v bool) {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	w.autoFlush = v
+}
+
+// Flush writes any buffered bytes to the underlying writer.
+func (w *Writer) Flush() error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	return w.flushLocked()
+}
+
+func (w *Writer) flushLocked() error {
+	if len(w.buf) == 0 {
+		return nil
+	}
+	err := writeFull(w.BW, w.buf)
+	w.buf = w.buf[:0]
+	return err
+}
+
 // Write writes a Message. It is safe to call it concurrently.
 func (w *Writer) Write(msg *Message) error {
-	return w.WriteWithPayload(msg, nil)
+	return w.write(msg, nil, true)
 }
 
 // WriteWithPayload writes msg.Body followed by payload as a single message.
 // Both slices are borrowed for the duration of this call only.
 func (w *Writer) WriteWithPayload(msg *Message, payload []byte) error {
-	return w.write(msg, payload, true)
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	wc, ok := w.chunkStreams[msg.ChunkStreamID]
+	if !ok {
+		wc = &writerChunkStream{mw: w}
+		w.chunkStreams[msg.ChunkStreamID] = wc
+	}
+
+	if err := wc.writeMessage(msg, payload); err != nil {
+		return err
+	}
+	if w.autoFlush {
+		return w.flushLocked()
+	}
+	return nil
 }
 
 // WriteBuffered appends a control message without forcing a flush. The caller
@@ -264,7 +370,7 @@ func (w *Writer) write(msg *Message, payload []byte, flush bool) error {
 		return err
 	}
 	if flush {
-		return w.bufw.Flush()
+		return w.flushLocked()
 	}
 	return nil
 }

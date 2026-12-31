@@ -7,6 +7,8 @@ import (
 	"weak"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/logger"
@@ -277,9 +279,42 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		ssf.streamFormat.pushAudio(u, size)
 	}
 
+	// Compute H264/H265 random-access and DTS once per video unit when
+	// non-RTSP readers are attached, avoiding N-way bitstream parsing.
+	if sf := ssf.streamFormat; sf.video && !u.NilPayload() && len(sf.onDatas) != 0 && !u.HasVideoMeta {
+		switch au := u.Payload.(type) {
+		case unit.PayloadH264:
+			ra := h264.IsRandomAccess(au)
+			if sf.dtsH264 == nil && ra {
+				sf.dtsH264 = &h264.DTSExtractor{}
+				sf.dtsH264.Initialize()
+			}
+			if sf.dtsH264 != nil {
+				if dts, dtsErr := sf.dtsH264.Extract(au, u.PTS); dtsErr == nil {
+					u.HasVideoMeta = true
+					u.RandomAccess = ra
+					u.DTS = dts
+				}
+			}
+		case unit.PayloadH265:
+			ra := h265.IsRandomAccess(au)
+			if sf.dtsH265 == nil && ra {
+				sf.dtsH265 = &h265.DTSExtractor{}
+				sf.dtsH265.Initialize()
+			}
+			if sf.dtsH265 != nil {
+				if dts, dtsErr := sf.dtsH265.Extract(au, u.PTS); dtsErr == nil {
+					u.HasVideoMeta = true
+					u.RandomAccess = ra
+					u.DTS = dts
+				}
+			}
+		}
+	}
+
 	// Only opt-in readers share a derived representation. Recorders and raw
 	// RTP readers must continue receiving the original unit and all fragments.
-	var shared, packetized *unit.Unit
+	var shared, frameShared, packetized *unit.Unit
 	if original != nil && fragments != nil {
 		live := *u
 		live.VideoPacketized = true
@@ -290,7 +325,8 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 	var delivery, avccDelivery, frameDelivery *liveDelivery
 	for sr, onData := range ssf.streamFormat.onDatas {
 		out := u
-		if sr.SharedVideoRTP && ssf.streamFormat.video {
+		switch {
+		case sr.SharedVideoRTP && ssf.streamFormat.video:
 			if u.NilPayload() {
 				// Partial fragments have no playable AU for this reader.
 				if !sr.SkipOutboundBytes {
@@ -310,7 +346,7 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 				}
 				out = packetized
 			}
-		} else if sr.AVCCVideo && len(ssf.streamFormat.onDatas) > 1 && ssf.streamFormat.video && !u.NilPayload() {
+		case sr.AVCCVideo && len(ssf.streamFormat.onDatas) > 1 && ssf.streamFormat.video && !u.NilPayload():
 			if shared == nil {
 				if u.HasSingleAVCC() {
 					shared = u
@@ -321,6 +357,13 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 				}
 			}
 			out = shared
+		case sr.FrameVideo && len(ssf.streamFormat.onDatas) > 1 && ssf.streamFormat.video && !u.NilPayload():
+			if frameShared == nil {
+				live := *u
+				live.ShareWebRTCRTP()
+				frameShared = &live
+			}
+			out = frameShared
 		}
 		if sr.cbFmt0 != nil {
 			// AVCC and RTP subscribers may see different copies of the same

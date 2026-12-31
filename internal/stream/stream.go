@@ -589,6 +589,13 @@ func (s *Stream) RTSPSPlaybackStream(server *gortsplib.Server) (*gortsplib.Serve
 	return s.rtspsPlaybackStream, nil
 }
 
+// HasGOPCache reports whether the stream currently has GOP cache enabled.
+func (s *Stream) HasGOPCache() bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return s.gopCache != nil
+}
+
 // TrackMuxerViewer accounts for one viewer of a shared muxer on the
 // formats selected by its reader. Call the returned function on disconnect.
 // The reader itself handles media delivery and must skip outbound accounting.

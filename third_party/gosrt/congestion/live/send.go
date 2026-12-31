@@ -1,7 +1,6 @@
 package live
 
 import (
-	"container/list"
 	"sync"
 	"time"
 
@@ -21,13 +20,73 @@ type SendConfig struct {
 	OnDeliver             func(p packet.Packet)
 }
 
+type pktQueue struct {
+	items []packet.Packet
+	head  int
+	count int
+}
+
+func (q *pktQueue) len() int {
+	return q.count
+}
+
+func (q *pktQueue) front() packet.Packet {
+	if q.count == 0 {
+		return nil
+	}
+	return q.items[q.head]
+}
+
+func (q *pktQueue) back() packet.Packet {
+	if q.count == 0 {
+		return nil
+	}
+	return q.items[(q.head+q.count-1)&(len(q.items)-1)]
+}
+
+func (q *pktQueue) at(i int) packet.Packet {
+	return q.items[(q.head+i)&(len(q.items)-1)]
+}
+
+func (q *pktQueue) pushBack(p packet.Packet) {
+	if q.count == len(q.items) {
+		newCap := len(q.items) * 2
+		if newCap < 16 {
+			newCap = 16
+		}
+		nb := make([]packet.Packet, newCap)
+		if q.count > 0 {
+			n := copy(nb, q.items[q.head:])
+			copy(nb[n:], q.items[:q.head])
+		}
+		q.items = nb
+		q.head = 0
+	}
+	q.items[(q.head+q.count)&(len(q.items)-1)] = p
+	q.count++
+}
+
+func (q *pktQueue) popFront() packet.Packet {
+	p := q.items[q.head]
+	q.items[q.head] = nil
+	q.head = (q.head + 1) & (len(q.items) - 1)
+	q.count--
+	return p
+}
+
+func (q *pktQueue) reset() {
+	clear(q.items)
+	q.head = 0
+	q.count = 0
+}
+
 // sender implements the Sender interface
 type sender struct {
 	nextSequenceNumber circular.Number
 	dropThreshold      uint64
 
-	packetList *list.List
-	lossList   *list.List
+	packetList pktQueue
+	lossList   pktQueue
 	lock       sync.RWMutex
 
 	avgPayloadSize float64 // bytes
@@ -62,8 +121,6 @@ func NewSender(config SendConfig) congestion.Sender {
 	s := &sender{
 		nextSequenceNumber: config.InitialSequenceNumber,
 		dropThreshold:      config.DropThreshold,
-		packetList:         list.New(),
-		lossList:           list.New(),
 
 		avgPayloadSize: packet.MAX_PAYLOAD_SIZE, //  5.1.2. SRT's Default LiveCC Algorithm
 		maxBW:          float64(config.MaxBW),
@@ -94,11 +151,8 @@ func (s *sender) Stats() congestion.SendStats {
 	s.statistics.BytePayload = uint64(s.avgPayloadSize)
 	s.statistics.MsBuf = 0
 
-	max := s.lossList.Back()
-	min := s.lossList.Front()
-
-	if max != nil && min != nil {
-		s.statistics.MsBuf = (max.Value.(packet.Packet).Header().PktTsbpdTime - min.Value.(packet.Packet).Header().PktTsbpdTime) / 1_000
+	if s.lossList.len() > 0 {
+		s.statistics.MsBuf = (s.lossList.back().Header().PktTsbpdTime - s.lossList.front().Header().PktTsbpdTime) / 1_000
 	}
 
 	s.statistics.MbpsEstimatedInputBandwidth = s.rate.estimatedInputBW * 8 / 1024 / 1024
@@ -113,8 +167,8 @@ func (s *sender) Flush() {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	s.packetList = s.packetList.Init()
-	s.lossList = s.lossList.Init()
+	s.packetList.reset()
+	s.lossList.reset()
 }
 
 func (s *sender) Push(p packet.Packet) {
@@ -156,77 +210,61 @@ func (s *sender) Push(p packet.Packet) {
 		p.Header().PktTsbpdTime = s.probeTime
 	}
 
-	s.packetList.PushBack(p)
+	s.packetList.pushBack(p)
 
-	s.statistics.PktFlightSize = uint64(s.packetList.Len())
+	s.statistics.PktFlightSize = uint64(s.packetList.len())
 }
 
 func (s *sender) Tick(now uint64) {
 	// Deliver packets whose PktTsbpdTime is ripe
 	s.lock.Lock()
-	removeList := make([]*list.Element, 0, s.packetList.Len())
-	for e := s.packetList.Front(); e != nil; e = e.Next() {
-		p := e.Value.(packet.Packet)
-		if p.Header().PktTsbpdTime <= now {
-			s.statistics.Pkt++
-			s.statistics.PktUnique++
+	defer s.lock.Unlock()
 
-			pktLen := p.Len()
-
-			s.statistics.Byte += pktLen
-			s.statistics.ByteUnique += pktLen
-
-			s.statistics.UsSndDuration += uint64(s.pktSndPeriod)
-
-			//  5.1.2. SRT's Default LiveCC Algorithm
-			s.avgPayloadSize = 0.875*s.avgPayloadSize + 0.125*float64(pktLen)
-
-			s.rate.bytesSent += pktLen
-
-			s.deliver(p)
-			removeList = append(removeList, e)
-		} else {
+	for s.packetList.len() > 0 {
+		p := s.packetList.front()
+		if p.Header().PktTsbpdTime > now {
 			break
 		}
+		s.statistics.Pkt++
+		s.statistics.PktUnique++
+
+		pktLen := p.Len()
+
+		s.statistics.Byte += pktLen
+		s.statistics.ByteUnique += pktLen
+
+		s.statistics.UsSndDuration += uint64(s.pktSndPeriod)
+
+		//  5.1.2. SRT's Default LiveCC Algorithm
+		s.avgPayloadSize = 0.875*s.avgPayloadSize + 0.125*float64(pktLen)
+
+		s.rate.bytesSent += pktLen
+
+		s.deliver(p)
+		s.lossList.pushBack(s.packetList.popFront())
 	}
 
-	for _, e := range removeList {
-		s.lossList.PushBack(e.Value)
-		s.packetList.Remove(e)
-	}
-	s.lock.Unlock()
-
-	s.lock.Lock()
-	removeList = make([]*list.Element, 0, s.lossList.Len())
-	for e := s.lossList.Front(); e != nil; e = e.Next() {
-		p := e.Value.(packet.Packet)
-
-		if p.Header().PktTsbpdTime+s.dropThreshold <= now {
-			// Dropped packet because too old
-			s.statistics.PktDrop++
-			s.statistics.PktLoss++
-			s.statistics.ByteDrop += p.Len()
-			s.statistics.ByteLoss += p.Len()
-
-			removeList = append(removeList, e)
+	for s.lossList.len() > 0 {
+		p := s.lossList.front()
+		if p.Header().PktTsbpdTime+s.dropThreshold > now {
+			break
 		}
-	}
-
-	// These packets are not needed anymore (too late)
-	for _, e := range removeList {
-		p := e.Value.(packet.Packet)
+		pktLen := p.Len()
+		// Dropped packet because too old
+		s.statistics.PktDrop++
+		s.statistics.PktLoss++
+		s.statistics.ByteDrop += pktLen
+		s.statistics.ByteLoss += pktLen
 
 		s.statistics.PktBuf--
-		s.statistics.ByteBuf -= p.Len()
+		s.statistics.ByteBuf -= pktLen
 
-		s.lossList.Remove(e)
+		s.lossList.popFront()
 
-		// This packet has been ACK'd and we don't need it anymore
+		// This packet has been dropped and we don't need it anymore
 		p.Decommission()
 	}
-	s.lock.Unlock()
 
-	s.lock.Lock()
 	tdiff := now - s.rate.last
 
 	if tdiff > s.rate.period {
@@ -244,32 +282,22 @@ func (s *sender) Tick(now uint64) {
 
 		s.rate.last = now
 	}
-	s.lock.Unlock()
 }
 
 func (s *sender) ACK(sequenceNumber circular.Number) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	removeList := make([]*list.Element, 0, s.lossList.Len())
-	for e := s.lossList.Front(); e != nil; e = e.Next() {
-		p := e.Value.(packet.Packet)
-		if p.Header().PacketSequenceNumber.Lt(sequenceNumber) {
-			// Remove packet from buffer because it has been successfully transmitted
-			removeList = append(removeList, e)
-		} else {
+	for s.lossList.len() > 0 {
+		p := s.lossList.front()
+		if !p.Header().PacketSequenceNumber.Lt(sequenceNumber) {
 			break
 		}
-	}
-
-	// These packets are not needed anymore (ACK'd)
-	for _, e := range removeList {
-		p := e.Value.(packet.Packet)
 
 		s.statistics.PktBuf--
 		s.statistics.ByteBuf -= p.Len()
 
-		s.lossList.Remove(e)
+		s.lossList.popFront()
 
 		// This packet has been ACK'd and we don't need it anymore
 		p.Decommission()
@@ -286,8 +314,8 @@ func (s *sender) NAK(sequenceNumbers []circular.Number) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 
-	for e := s.lossList.Back(); e != nil; e = e.Prev() {
-		p := e.Value.(packet.Packet)
+	for idx := s.lossList.len() - 1; idx >= 0; idx-- {
+		p := s.lossList.at(idx)
 
 		for i := 0; i < len(sequenceNumbers); i += 2 {
 			if p.Header().PacketSequenceNumber.Gte(sequenceNumbers[i]) && p.Header().PacketSequenceNumber.Lte(sequenceNumbers[i+1]) {

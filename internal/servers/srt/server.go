@@ -19,6 +19,7 @@ import (
 	"github.com/bluenviron/mediamtx/internal/defs"
 	"github.com/bluenviron/mediamtx/internal/externalcmd"
 	"github.com/bluenviron/mediamtx/internal/logger"
+	"github.com/bluenviron/mediamtx/internal/stream"
 )
 
 // ErrConnNotFound is returned when a connection is not found.
@@ -100,6 +101,8 @@ type Server struct {
 	wg        sync.WaitGroup
 	ln        srt.Listener
 	conns     map[*conn]struct{}
+	muxersMu  sync.Mutex
+	muxers    map[*stream.Stream]*sharedMuxer
 
 	// in
 	chNewConnRequest chan srt.ConnRequest
@@ -144,6 +147,7 @@ func (s *Server) Initialize() error {
 	s.ctx, s.ctxCancel = context.WithCancel(context.Background())
 
 	s.conns = make(map[*conn]struct{})
+	s.muxers = make(map[*stream.Stream]*sharedMuxer)
 	s.chNewConnRequest = make(chan srt.ConnRequest)
 	s.chListenError = make(chan error)
 	s.chCloseConn = make(chan *conn)

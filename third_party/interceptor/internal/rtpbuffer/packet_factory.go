@@ -170,3 +170,67 @@ func (f *PacketFactoryNoOp) NewPacket(
 func (f *PacketFactoryNoOp) releasePacket(_ *rtp.Header, _ *[]byte) {
 	// no-op
 }
+
+// PacketFactorySharedPayload clones only the RTP header and retains the
+// caller's immutable payload slice without copying. RTX encapsulation is
+// deferred to actual retransmissions.
+type PacketFactorySharedPayload struct {
+	headerPool *sync.Pool
+	release    func(*rtp.Header, *[]byte)
+}
+
+// NewPacketFactorySharedPayload constructs a PacketFactory for immutable payloads.
+func NewPacketFactorySharedPayload() *PacketFactorySharedPayload {
+	m := &PacketFactorySharedPayload{
+		headerPool: &sync.Pool{New: func() any { return &rtp.Header{} }},
+	}
+	m.release = m.releasePacket
+	return m
+}
+
+// NewPacket retains the immutable payload slice and copies the RTP header
+// while reusing the pooled header's Extensions backing array.
+func (m *PacketFactorySharedPayload) NewPacket(
+	header *rtp.Header, payload []byte, _ uint32, _ uint8,
+) (*RetainablePacket, error) {
+	if len(payload) > maxPayloadLen {
+		return nil, io.ErrShortBuffer
+	}
+
+	hdr, ok := m.headerPool.Get().(*rtp.Header)
+	if !ok {
+		return nil, errFailedToCastHeaderPool
+	}
+	exts := hdr.Extensions[:0]
+	csrc := hdr.CSRC[:0]
+	*hdr = *header
+	if len(header.CSRC) != 0 {
+		hdr.CSRC = append(csrc, header.CSRC...)
+	} else {
+		hdr.CSRC = csrc
+	}
+	if len(header.Extensions) != 0 {
+		hdr.Extensions = append(exts, header.Extensions...)
+	} else {
+		hdr.Extensions = exts
+	}
+
+	return &RetainablePacket{
+		onRelease:      m.release,
+		count:          1,
+		header:         hdr,
+		payload:        payload,
+		sequenceNumber: header.SequenceNumber,
+	}, nil
+}
+
+func (m *PacketFactorySharedPayload) releasePacket(header *rtp.Header, _ *[]byte) {
+	clear(header.Extensions)
+	exts := header.Extensions[:0]
+	csrc := header.CSRC[:0]
+	*header = rtp.Header{
+		CSRC:       csrc,
+		Extensions: exts,
+	}
+	m.headerPool.Put(header)
+}

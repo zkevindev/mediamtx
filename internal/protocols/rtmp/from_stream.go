@@ -56,8 +56,31 @@ func FromStream(
 	hevcMode string,
 ) (*gortmplib.Writer, error) {
 	r.AVCCVideo = true
+	origConn := conn
 	var tracks []*gortmplib.Track
 	var w *gortmplib.Writer
+	var lastDeadline time.Time
+	var lastFlush time.Time
+	hasVideo := false
+	needFlush := false
+	setDeadline := func() {
+		if writeTimeout <= 0 {
+			return
+		}
+		now := time.Now()
+		if lastDeadline.IsZero() || now.Sub(lastDeadline) >= 500*time.Millisecond {
+			nconn.SetWriteDeadline(now.Add(writeTimeout))
+			lastDeadline = now
+		}
+	}
+	onVideoWritten := func() {
+		needFlush = true
+	}
+	onAudioWritten := func() {
+		if !hasVideo || lastFlush.IsZero() || time.Since(lastFlush) >= 60*time.Millisecond {
+			needFlush = true
+		}
+	}
 
 	legacyHEVC, enhancedHEVC := hevcOutput(origDesc, fourCcList, hevcMode)
 	sendHEVC := legacyHEVC || enhancedHEVC
@@ -87,7 +110,8 @@ func FromStream(
 								return nil
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onVideoWritten()
 							return (*w).WriteAV1(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -110,7 +134,8 @@ func FromStream(
 								return nil
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onVideoWritten()
 							return (*w).WriteVP9(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -143,6 +168,7 @@ func FromStream(
 						conn = legacy
 					}
 					var videoDTSExtractor *h265.DTSExtractor
+					videoStarted := false
 
 					r.OnData(
 						origMedia,
@@ -153,24 +179,38 @@ func FromStream(
 							}
 
 							au := u.Payload.(unit.PayloadH265)
-							if videoDTSExtractor == nil {
-								if !h265.IsRandomAccess(au) {
-									return nil
+							var dts int64
+							if u.HasVideoMeta {
+								if !videoStarted {
+									if !u.RandomAccess {
+										return nil
+									}
+									videoStarted = true
+								}
+								dts = u.DTS
+							} else {
+								if videoDTSExtractor == nil {
+									if !h265.IsRandomAccess(au) {
+										return nil
+									}
+
+									videoDTSExtractor = &h265.DTSExtractor{}
+									videoDTSExtractor.Initialize()
 								}
 
-								videoDTSExtractor = &h265.DTSExtractor{}
-								videoDTSExtractor.Initialize()
+								var err error
+								dts, err = videoDTSExtractor.Extract(au, u.PTS)
+								if err != nil {
+									return err
+								}
+								videoStarted = true
 							}
 
-							dts, err := videoDTSExtractor.Extract(au, u.PTS)
-							if err != nil {
-								return err
-							}
-
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onVideoWritten()
 							decodeTime := timestampToDuration(dts, origFormat.ClockRate())
 							if legacy != nil {
-								if err = legacy.updateConfig(au, decodeTime); err != nil {
+								if err := legacy.updateConfig(au, decodeTime); err != nil {
 									return err
 								}
 							}
@@ -197,6 +237,13 @@ func FromStream(
 					tracks = append(tracks, track)
 
 					var videoDTSExtractor *h264.DTSExtractor
+					videoStarted := false
+					avcMsg := message.Video{
+						ChunkStreamID:   message.VideoChunkStreamID,
+						MessageStreamID: 0x1000000,
+						Codec:           message.CodecH264,
+						PacketType:      message.VideoPacketTypeAU,
+					}
 
 					r.OnData(
 						origMedia,
@@ -206,28 +253,46 @@ func FromStream(
 								return nil
 							}
 
-							// wait until we receive a random access frame
-							if videoDTSExtractor == nil {
-								if !h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
-									return nil
+							var dts int64
+							var randomAccess bool
+							if u.HasVideoMeta {
+								randomAccess = u.RandomAccess
+								if !videoStarted {
+									if !randomAccess {
+										return nil
+									}
+									videoStarted = true
+								}
+								dts = u.DTS
+							} else {
+								au := u.Payload.(unit.PayloadH264)
+								randomAccess = h264.IsRandomAccess(au)
+								// wait until we receive a random access frame
+								if videoDTSExtractor == nil {
+									if !randomAccess {
+										return nil
+									}
+
+									videoDTSExtractor = &h264.DTSExtractor{}
+									videoDTSExtractor.Initialize()
 								}
 
-								videoDTSExtractor = &h264.DTSExtractor{}
-								videoDTSExtractor.Initialize()
+								var err error
+								dts, err = videoDTSExtractor.Extract(au, u.PTS)
+								if err != nil {
+									return err
+								}
+								videoStarted = true
 							}
 
-							dts, err := videoDTSExtractor.Extract(u.Payload.(unit.PayloadH264), u.PTS)
-							if err != nil {
-								return err
-							}
-
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onVideoWritten()
 							ptsTime := timestampToDuration(u.PTS, origFormat.ClockRate())
 							dtsTime := timestampToDuration(dts, origFormat.ClockRate())
 							if isEnhanced {
 								return w.WriteH264(track, ptsTime, dtsTime, u.Payload.(unit.PayloadH264))
 							}
-							return writeAVC(w.Conn, u, ptsTime, dtsTime)
+							return writeAVCTo(w.Conn, &avcMsg, u, randomAccess, ptsTime, dtsTime)
 						})
 				}
 
@@ -255,7 +320,7 @@ func FromStream(
 							pts := u.PTS
 
 							for _, pkt := range u.Payload.(unit.PayloadOpus) {
-								nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+								setDeadline()
 								err := (*w).WriteOpus(
 									track,
 									timestampToDuration(pts, origFormat.ClockRate()),
@@ -267,6 +332,7 @@ func FromStream(
 
 								pts += opus.PacketDuration2(pkt)
 							}
+							onAudioWritten()
 
 							return nil
 						})
@@ -293,7 +359,7 @@ func FromStream(
 							for i, au := range u.Payload.(unit.PayloadMPEG4Audio) {
 								pts := u.PTS + int64(i)*mpeg4audio.SamplesPerAccessUnit
 
-								nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+								setDeadline()
 								err := (*w).WriteMPEG4Audio(
 									track,
 									timestampToDuration(pts, origFormat.ClockRate()),
@@ -303,6 +369,7 @@ func FromStream(
 									return err
 								}
 							}
+							onAudioWritten()
 
 							return nil
 						})
@@ -333,7 +400,8 @@ func FromStream(
 								return err
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onAudioWritten()
 							return (*w).WriteMPEG4Audio(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -367,7 +435,7 @@ func FromStream(
 									return err
 								}
 
-								nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+								setDeadline()
 								err = (*w).WriteMPEG1Audio(
 									track,
 									timestampToDuration(pts, origFormat.ClockRate()),
@@ -379,6 +447,7 @@ func FromStream(
 								pts += int64(h.SampleCount()) *
 									int64(origFormat.ClockRate()) / int64(h.SampleRate)
 							}
+							onAudioWritten()
 
 							return nil
 						})
@@ -405,7 +474,7 @@ func FromStream(
 							for i, frame := range u.Payload.(unit.PayloadAC3) {
 								pts := u.PTS + int64(i)*ac3.SamplesPerFrame
 
-								nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+								setDeadline()
 								err := (*w).WriteAC3(
 									track,
 									timestampToDuration(pts, origFormat.ClockRate()),
@@ -414,6 +483,7 @@ func FromStream(
 									return err
 								}
 							}
+							onAudioWritten()
 
 							return nil
 						})
@@ -438,7 +508,8 @@ func FromStream(
 								return nil
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onAudioWritten()
 							return (*w).WriteG711(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -472,7 +543,8 @@ func FromStream(
 								return nil
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onAudioWritten()
 							return (*w).WriteLPCM(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -510,7 +582,8 @@ func FromStream(
 								return nil
 							}
 
-							nconn.SetWriteDeadline(time.Now().Add(writeTimeout))
+							setDeadline()
+							onAudioWritten()
 							return (*w).WriteFLAC(
 								track,
 								timestampToDuration(u.PTS, origFormat.ClockRate()),
@@ -535,6 +608,28 @@ func FromStream(
 		return nil, err
 	}
 
+	if batchConn, ok := any(origConn).(interface {
+		SetAutoFlush(bool)
+		Flush() error
+	}); ok {
+		batchConn.SetAutoFlush(false)
+		for _, tr := range tracks {
+			if tr.Codec.IsVideo() {
+				hasVideo = true
+				break
+			}
+		}
+		r.Flush = func() error {
+			if !needFlush {
+				return nil
+			}
+			needFlush = false
+			lastFlush = time.Now()
+			setDeadline()
+			return batchConn.Flush()
+		}
+	}
+
 	setuppedFormats := r.Formats()
 
 	n := 1
@@ -553,17 +648,36 @@ func FromStream(
 // Legacy RTMP has a single AVC track. Keep per-connection timing and let
 // gortmplib handle chunking, while sharing the immutable AU with HTTP readers.
 func writeAVC(conn gortmplib.Conn, u *unit.Unit, pts, dts time.Duration) error {
+	var msg message.Video
+	msg.ChunkStreamID = message.VideoChunkStreamID
+	msg.MessageStreamID = 0x1000000
+	msg.Codec = message.CodecH264
+	msg.PacketType = message.VideoPacketTypeAU
+	ra := u.RandomAccess
+	if !u.HasVideoMeta {
+		ra = h264.IsRandomAccess(u.Payload.(unit.PayloadH264))
+	}
+	return writeAVCTo(conn, &msg, u, ra, pts, dts)
+}
+
+func writeAVCTo(
+	conn gortmplib.Conn,
+	msg *message.Video,
+	u *unit.Unit,
+	randomAccess bool,
+	pts, dts time.Duration,
+) error {
 	data, err := u.AVCC(0)
 	if err != nil {
 		return err
 	}
 	frameType := message.VideoFrameTypeInterFrame
-	if h264.IsRandomAccess(u.Payload.(unit.PayloadH264)) {
+	if randomAccess {
 		frameType = message.VideoFrameTypeKeyFrame
 	}
-	return conn.Write(&message.Video{
-		ChunkStreamID: message.VideoChunkStreamID, MessageStreamID: 0x1000000,
-		FrameType: frameType, Codec: message.CodecH264, PacketType: message.VideoPacketTypeAU,
-		AU: data, DTS: dts, PTSDelta: pts - dts,
-	})
+	msg.FrameType = frameType
+	msg.AU = data
+	msg.DTS = dts
+	msg.PTSDelta = pts - dts
+	return conn.Write(msg)
 }

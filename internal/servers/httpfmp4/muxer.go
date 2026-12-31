@@ -34,6 +34,7 @@ var Format = httplive.Format{
 	Protocol:   auth.ProtocolHTTPFMP4,
 	ReaderType: defs.APIPathReaderTypeHTTPFMP4Conn,
 	NewMuxer:   func(w http.ResponseWriter) httplive.Muxer { return &muxer{w: w} },
+	NewShared:  subscribeShared,
 }
 
 type track struct {
@@ -193,49 +194,72 @@ func (m *muxer) push(t *track, dts int64, sample *fmp4.Sample) error {
 	return nil
 }
 
-func (m *muxer) writeVideo(u *unit.Unit) error {
-	if u.NilPayload() {
-		return nil
-	}
-	var au [][]byte
-	var key bool
-	var config codecs.Codec
-	var skip int
+func parseVideoUnit(
+	current codecs.Codec,
+	u *unit.Unit,
+) (au [][]byte, key bool, skip int, config codecs.Codec, ok bool) {
 	// The stream remuxer prepends parameter sets to each random access unit.
 	switch v := u.Payload.(type) {
 	case unit.PayloadH264:
-		au, key = v, h264.IsRandomAccess(v)
+		au = v
+		if u.HasVideoMeta {
+			key = u.RandomAccess
+		} else {
+			key = h264.IsRandomAccess(v)
+		}
 		if key {
 			if len(v) < 3 || h264.NALUType(v[0][0]&31) != h264.NALUTypeSPS || h264.NALUType(v[1][0]&31) != h264.NALUTypePPS {
-				return nil
+				return nil, false, 0, nil, false
 			}
 			skip = 2
-			c, _ := m.video.init.Codec.(*codecs.H264)
+			c, _ := current.(*codecs.H264)
 			if c == nil || !bytes.Equal(c.SPS, v[0]) || !bytes.Equal(c.PPS, v[1]) {
 				config = &codecs.H264{SPS: v[0], PPS: v[1]}
 			}
 		}
+		return au, key, skip, config, true
 	case unit.PayloadH265:
-		au, key = v, h265.IsRandomAccess(v)
+		au = v
+		if u.HasVideoMeta {
+			key = u.RandomAccess
+		} else {
+			key = h265.IsRandomAccess(v)
+		}
 		if key {
 			if len(v) < 4 || h265.NALUType((v[0][0]>>1)&63) != h265.NALUType_VPS_NUT ||
 				h265.NALUType((v[1][0]>>1)&63) != h265.NALUType_SPS_NUT ||
 				h265.NALUType((v[2][0]>>1)&63) != h265.NALUType_PPS_NUT {
-				return nil
+				return nil, false, 0, nil, false
 			}
 			skip = 3
-			c, _ := m.video.init.Codec.(*codecs.H265)
+			c, _ := current.(*codecs.H265)
 			if c == nil || !bytes.Equal(c.VPS, v[0]) || !bytes.Equal(c.SPS, v[1]) || !bytes.Equal(c.PPS, v[2]) {
 				config = &codecs.H265{VPS: v[0], SPS: v[1], PPS: v[2]}
 			}
 		}
+		return au, key, skip, config, true
+	default:
+		return nil, false, 0, nil, true
 	}
-	if !m.started && !key {
+}
+
+func (m *muxer) writeVideo(u *unit.Unit) error {
+	if u.NilPayload() {
 		return nil
 	}
-	dts, err := m.extract(au, u.PTS)
-	if err != nil {
-		return err
+	au, key, skip, config, ok := parseVideoUnit(m.video.init.Codec, u)
+	if !ok || (!m.started && !key) {
+		return nil
+	}
+	var dts int64
+	if u.HasVideoMeta {
+		dts = u.DTS
+	} else {
+		var err error
+		dts, err = m.extract(au, u.PTS)
+		if err != nil {
+			return err
+		}
 	}
 	payload, err := u.AVCC(skip)
 	if err != nil {
