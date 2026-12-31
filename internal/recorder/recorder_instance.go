@@ -49,6 +49,8 @@ func (ri *recorderInstance) initialize() {
 	)
 	ri.reader = &stream.Reader{
 		SkipOutboundBytes: true,
+		AVCCVideo:         ri.format != conf.RecordFormatMPEGTS,
+		FrameVideo:        ri.format == conf.RecordFormatMPEGTS,
 		Parent:            ri,
 	}
 

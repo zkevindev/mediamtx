@@ -351,6 +351,11 @@ func (a *API) Log(level logger.Level, format string, args ...any) {
 	a.Parent.Log(level, "[API] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (a *API) LogParent() logger.Writer {
+	return a.Parent
+}
+
 func (a *API) writeError(ctx *gin.Context, status int, err error) {
 	// show error in logs
 	a.Log(logger.Error, err.Error())

@@ -46,6 +46,10 @@ func (t *LoggerTransport) responseForLog(res *http.Response) string {
 
 // RoundTrip implements http.RoundTripper.
 func (t *LoggerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !logger.Enabled(t.Log, logger.Debug) {
+		return t.Transport.RoundTrip(req)
+	}
+
 	// RoundTrippers must not modify the request
 	req = req.Clone(req.Context())
 

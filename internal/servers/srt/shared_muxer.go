@@ -83,8 +83,14 @@ func (sub *sharedSubscriber) Close() {
 		s.muxersMu.Unlock()
 
 		if empty {
-			m.strm.RemoveReader(m.reader)
+			m.removeReader()
 		}
+	})
+}
+
+func (m *sharedMuxer) removeReader() {
+	m.removeOnce.Do(func() {
+		m.strm.RemoveReader(m.reader)
 	})
 }
 
@@ -100,10 +106,11 @@ type sharedMuxer struct {
 	tables   []byte
 	writer   sliceWriter
 
-	mu   sync.Mutex
-	subs map[*sharedSubscriber]struct{}
-	snap []*sharedSubscriber
-	dead bool
+	mu         sync.Mutex
+	subs       map[*sharedSubscriber]struct{}
+	snap       []*sharedSubscriber
+	dead       bool
+	removeOnce sync.Once
 }
 
 // Log implements logger.Writer.
@@ -214,11 +221,18 @@ func (s *Server) subscribeSharedMuxer(
 			if readErr == nil {
 				return
 			}
+			s.muxersMu.Lock()
 			m.mu.Lock()
+			m.dead = true
+			if s.muxers[m.strm] == m {
+				delete(s.muxers, m.strm)
+			}
 			for active := range m.subs {
 				active.fail(readErr)
 			}
 			m.mu.Unlock()
+			s.muxersMu.Unlock()
+			m.removeReader()
 		}()
 
 		return sub, nil

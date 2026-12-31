@@ -6,15 +6,15 @@
 
 根目录 [go.mod](../../go.mod) 对指定版本做本地替换。七个目录保留对应发行版的库源文件、go.mod、go.sum、MIT 许可证和新增的回归测试，排除命令行工具、示例、脚本和上游测试素材。Go 模块缓存保持原样。原模块校验值固定在[检查脚本](../../scripts/check-media-libs.py)中。
 
-| 上游版本                                                       | 本地改动                                                            |
-| -------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、加权队列、RTCP、RTP 分片复用                   |
-| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲           |
-| [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                                   |
-| [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                                             |
-| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传                         |
-| [gosrt v0.14.0](../../third_party/gosrt/go.mod)                | UDP 控制信息、零二次拷贝发送、共享定时器、环形发送队列与 Linux 批写 |
-| [gohlslib/v2 v2.4.10](../../third_party/gohlslib/go.mod)       | 内存分片写出与 TS 存储                                              |
+| 上游版本                                                       | 本地改动                                                                  |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、32 KiB 拉流/推流读缓冲、加权队列、RTCP、RTP 分片复用 |
+| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲                 |
+| [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                                         |
+| [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                                                   |
+| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传                               |
+| [gosrt v0.14.0](../../third_party/gosrt/go.mod)                | UDP 控制信息、零二次拷贝发送、共享定时器、环形发送队列与 Linux 批写       |
+| [gohlslib/v2 v2.4.10](../../third_party/gohlslib/go.mod)       | 内存分片写出、LL-HLS 分片容量预分配、媒体播放列表缓存与 TS 存储           |
 
 ### RTSP 缓冲区所有权
 
@@ -53,11 +53,13 @@
 
 ### HLS 内存切片
 
-根模块固定 github.com/bluenviron/gohlslib/v2 v2.4.10，修改三个文件。回退替换后仍可使用原生 HLS 会话计数优化。
+根模块固定 github.com/bluenviron/gohlslib/v2 v2.4.10，修改四个文件。回退替换后仍可使用原生 HLS 会话计数优化。
 
 - [内存读者](../../third_party/gohlslib/pkg/storage/ram_file_reader.go)实现 io.WriterTo。io.NopCloser 保留该接口，io.Copy 可将已完成切片的各部分直接写入同步 HTTP writer。每个读者独立推进游标，短写返回 io.ErrShortWrite，写入部分数据后出错时保留实际进度。仅使用已 Finalize 的不可变数据，存储和读者都不回收在途缓冲。适用于内存中的完整 TS 或 MP4 分片。升级时核对存储删除、切片不可变性、HTTP 写入器的引用周期及计数。
+- [LL-HLS 分片封装](../../third_party/gohlslib/muxer_part.go)在 `finalize` 写入内存缓冲前按样本长度精确预估容量并调用 `Grow`，消除 `seekablebuffer.Buffer` 倍增扩容带来的尾部常驻内存空洞。
+- [媒体播放列表](../../third_party/gohlslib/muxer_stream.go)在持有 muxer 锁期间按分段/分片状态快照与过滤后查询参数缓存序列化后的 M3U8 字节（上限 16 项），同时为纯 `_HLS_*` 查询提供零分配过滤快速路径；任何分片轮换、分段轮换或目标时长变化均自动失效缓存。
 - [切片轮换](../../third_party/gohlslib/muxer_stream.go)把上一片实际长度传给 [MPEG-TS 初始化](../../third_party/gohlslib/muxer_segment_mpegts.go)。首块参考上一片大小，最低 64 KiB，最高 1 MiB，并受配置上限约束。写满后追加独立的 64 KiB 块，避免整片扩容复制。所有块在 Finalize 后一起只读，移除切片不回收在途读取的数据。磁盘双写器仍使用原写入路径。切片时长、保留数量及超限判定均不变。
-- [短写与续读测试](../../third_party/gohlslib/pkg/storage/ram_file_reader_fusion_test.go)和[容量测试](../../third_party/gohlslib/muxer_segment_mpegts_fusion_test.go)随 make test-internal 执行。检查脚本另在临时副本运行上游 TestMuxer、TestStorage 系列。
+- [短写与续读测试](../../third_party/gohlslib/pkg/storage/ram_file_reader_fusion_test.go)、[播放列表缓存测试](../../third_party/gohlslib/muxer_stream_fusion_test.go)和[容量测试](../../third_party/gohlslib/muxer_segment_mpegts_fusion_test.go)随 make test-internal 执行。检查脚本另在临时副本运行上游 TestMuxer、TestStorage 系列。
 
 ## 构建与验证
 

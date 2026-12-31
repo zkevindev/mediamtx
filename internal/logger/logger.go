@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,7 @@ type Logger struct {
 
 	instance *instance
 	mutex    sync.Mutex
+	level    atomic.Int32
 }
 
 // Initialize initializes Logger.
@@ -52,6 +54,7 @@ func (l *Logger) createInstance() error {
 	}
 
 	l.instance = i
+	l.level.Store(int32(i.Level))
 	return nil
 }
 
@@ -166,6 +169,11 @@ func writeLevel(buf *bytes.Buffer, level Level, useColor bool) {
 			buf.WriteString("ERR")
 		}
 	}
+}
+
+// LogLevelEnabled reports whether entries at level will be logged.
+func (l *Logger) LogLevelEnabled(level Level) bool {
+	return int32(level) >= l.level.Load()
 }
 
 // Log writes a log entry.

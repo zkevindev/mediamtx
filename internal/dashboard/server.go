@@ -147,6 +147,11 @@ func (s *Server) Log(level logger.Level, format string, args ...any) {
 	s.Parent.Log(level, "[dashboard] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (s *Server) LogParent() logger.Writer {
+	return s.Parent
+}
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")

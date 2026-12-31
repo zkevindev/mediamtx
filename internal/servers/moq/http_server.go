@@ -180,6 +180,11 @@ func (s *httpServer) Log(level logger.Level, format string, args ...any) {
 	s.parent.Log(level, format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (s *httpServer) LogParent() logger.Writer {
+	return s.parent
+}
+
 func (s *httpServer) close() {
 	if s.innerHTTP3 != nil {
 		s.innerHTTP3.Close()

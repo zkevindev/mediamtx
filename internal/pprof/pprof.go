@@ -107,6 +107,11 @@ func (pp *PPROF) Log(level logger.Level, format string, args ...any) {
 	pp.Parent.Log(level, "[pprof] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (pp *PPROF) LogParent() logger.Writer {
+	return pp.Parent
+}
+
 func (pp *PPROF) middlewarePreflightRequests(ctx *gin.Context) {
 	if ctx.Request.Method == http.MethodOptions &&
 		ctx.Request.Header.Get("Access-Control-Request-Method") != "" {

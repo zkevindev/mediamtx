@@ -109,6 +109,11 @@ func (s *Server) Log(level logger.Level, format string, args ...any) {
 	s.Parent.Log(level, "[playback] "+format, args...)
 }
 
+// LogParent implements logger.ParentProvider.
+func (s *Server) LogParent() logger.Writer {
+	return s.Parent
+}
+
 // ReloadPathConfs is called by core.Core.
 func (s *Server) ReloadPathConfs(pathConfs map[string]*conf.Path) {
 	s.mutex.Lock()
