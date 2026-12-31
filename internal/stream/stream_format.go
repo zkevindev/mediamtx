@@ -72,10 +72,13 @@ type streamFormat struct {
 	fragmentReaders int
 	// Readers that only consume complete video frames, disjoint from fragmentReaders.
 	frameReaders int
+	// Only AVCC readers can also dispense with RTP timestamps.
+	avccReaders int
 	// Frame consumers that leave byte accounting to their downstream sessions.
 	uncountedFrameReaders int
 	// Sessions consuming a shared muxer, without individual media queues.
 	muxerViewers int
+	batches      [batchKinds]*audioVideoBatch
 	audio        *sharedAudio
 	gopCache     *gopCache
 	dtsH264      *h264.DTSExtractor

@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
@@ -251,4 +252,67 @@ func TestSealGOPRoundTrip(t *testing.T) {
 	require.Equal(t, uTail.RTPPackets, gotTailRaw.RTPPackets)
 	require.Equal(t, uAAC, gotAAC)
 	require.Equal(t, uG711, gotG711)
+}
+
+func TestSingleGOPBlocks(t *testing.T) {
+	f := &format.H264{SPS: []byte{0x67}, PPS: []byte{0x68}}
+	v := &streamFormat{origFormat: f, outFormat: f, video: true}
+	c := &gopCache{
+		video: v, maxDuration: time.Minute, maxSize: 4 * gopBlockSize,
+		maxGroups: 1, clocks: make(map[*streamFormat]gopClock),
+	}
+	defer c.reset()
+	write := func(pts int64, key bool, size int) {
+		nalu := bytes.Repeat([]byte{byte(pts)}, size)
+		nalu[0] = 0x41
+		if key {
+			nalu[0] = 0x65
+		}
+		c.write(v, &unit.Unit{
+			Payload: unit.PayloadH264{nalu}, PTS: pts, DTS: pts - 10,
+			HasVideoMeta: true, RandomAccess: key,
+		}, uint64(size), nil)
+	}
+	write(1, true, gopBlockSize)
+	write(2, false, 5)
+	first := c.snapshot(0)
+	defer releaseGroups(first)
+	require.Len(t, first, 1)
+	require.Len(t, first[0].sealed, 1)
+	block := first[0].sealed[0]
+	require.EqualValues(t, 2, block.refs.Load())
+	write(3, false, gopBlockSize)
+	write(4, false, 5)
+	// Changing the limit must keep the previous prefix and seal just its tail.
+	c.maxGroups = 2
+	write(5, true, 5)
+	both := c.snapshot(time.Minute)
+	defer releaseGroups(both)
+	require.Len(t, both, 2)
+	require.Equal(t, 4, both[0].entryCount())
+	require.EqualValues(t, 3, block.refs.Load())
+	c.maxGroups = 1
+	c.trim()
+	require.Equal(t, 1, c.count)
+	require.EqualValues(t, 5, c.size)
+	c.reset()
+	require.EqualValues(t, 2, block.refs.Load())
+
+	check := func(groups []cachedGOP, want []int64) {
+		var got []int64
+		r := &Reader{AVCCVideo: true, SkipOutboundBytes: true, done: make(chan struct{}), replayGroups: groups}
+		require.NoError(t, r.replay(c, groups, map[*streamFormat]OnDataFunc{v: func(u *unit.Unit) error {
+			got = append(got, u.PTS)
+			require.True(t, u.HasVideoMeta)
+			require.Equal(t, u.PTS-10, u.DTS)
+			require.Equal(t, u.PTS == 1 || u.PTS == 5, u.RandomAccess)
+			require.Equal(t, byte(u.PTS), u.Payload.(unit.PayloadH264)[0][1])
+			return nil
+		}}))
+		require.Equal(t, want, got)
+	}
+	check(first, []int64{1, 2})
+	require.EqualValues(t, 1, block.refs.Load())
+	check(both, []int64{1, 2, 3, 4, 5})
+	require.Zero(t, block.refs.Load())
 }

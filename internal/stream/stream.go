@@ -699,6 +699,7 @@ func (s *Stream) addReader(r *Reader, live bool, rawQuery string) {
 func (s *Stream) RemoveReader(r *Reader) {
 	s.mutex.Lock()
 
+	r.stopBatching()
 	r.trackVideoReaders(-1)
 	for medi, formats := range r.onDatas {
 		sm := s.medias[medi]

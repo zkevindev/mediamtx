@@ -22,6 +22,8 @@ import (
 const (
 	// Bound metadata even on a stream of tiny packets with a frozen clock.
 	maxGOPCacheUnits = 16384
+	// Bound the live heap without allocating one mapping per frame.
+	gopBlockSize     = 128 << 10
 	gopMaxGap        = 5 * time.Second
 	gopReorderWindow = 500 * time.Millisecond
 )
@@ -138,17 +140,29 @@ func (e gopEntry) restore(r *Reader) (*unit.Unit, error) {
 }
 
 type cachedGOP struct {
-	start   time.Duration
-	size    uint64
-	entries []gopEntry
-	sealed  *sealedGOP
+	start time.Duration
+	size  uint64
+	// Both slices are append-only. Snapshots retain their own slice headers.
+	sealed   []*sealedGOP
+	entries  []gopEntry
+	tailSize uint64
 }
 
-func (g cachedGOP) entryCount() int {
-	if g.sealed != nil {
-		return len(g.sealed.entries)
+func (g *cachedGOP) sealTail() {
+	if len(g.entries) == 0 {
+		return
 	}
-	return len(g.entries)
+	g.sealed = append(g.sealed, sealGOP(g.entries))
+	g.entries = nil
+	g.tailSize = 0
+}
+
+func (g *cachedGOP) entryCount() int {
+	n := len(g.entries)
+	for _, block := range g.sealed {
+		n += len(block.entries)
+	}
+	return n
 }
 
 type gopClock struct {
@@ -259,7 +273,7 @@ func (c *gopCache) trim() {
 		c.clocks[c.video].pts-c.groups[0].start > c.maxDuration) {
 		c.size -= c.groups[0].size
 		c.count -= c.groups[0].entryCount()
-		c.groups[0].sealed.release()
+		releaseGroups(c.groups[:1])
 		copy(c.groups, c.groups[1:])
 		c.groups[len(c.groups)-1] = cachedGOP{}
 		c.groups = c.groups[:len(c.groups)-1]
@@ -346,16 +360,7 @@ func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64, fragments 
 			}
 		}
 		if c.maxGroups != 1 && len(c.groups) != 0 {
-			prev := &c.groups[len(c.groups)-1]
-			if prev.sealed == nil && len(prev.entries) != 0 {
-				// Replace with a compacted descriptor without mutating prev.entries,
-				// so any snapshot already taken before sealing stays race-free.
-				c.groups[len(c.groups)-1] = cachedGOP{
-					start:  prev.start,
-					size:   prev.size,
-					sealed: sealGOP(prev.entries),
-				}
-			}
+			c.groups[len(c.groups)-1].sealTail()
 		}
 		c.groups = append(c.groups, cachedGOP{start: pts})
 	}
@@ -396,6 +401,12 @@ func (c *gopCache) write(sf *streamFormat, u *unit.Unit, size uint64, fragments 
 	}
 	g.entries = append(g.entries, entry)
 	g.size += mediaSize
+	g.tailSize += mediaSize
+	// A single GOP is evicted at the next keyframe. Compact completed
+	// prefixes while it is still open, keeping one logical replay group.
+	if c.maxGroups == 1 && sf.video && g.tailSize >= gopBlockSize && g.size <= c.maxSize {
+		g.sealTail()
+	}
 	c.size += mediaSize
 	c.count++
 	c.trim()
@@ -429,7 +440,9 @@ func (c *gopCache) snapshot(duration time.Duration) []cachedGOP {
 	}
 	out := slices.Clone(c.groups[start:])
 	for i := range out {
-		out[i].sealed.retain()
+		for _, block := range out[i].sealed {
+			block.retain()
+		}
 	}
 	return out
 }
@@ -505,8 +518,11 @@ func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFo
 		}
 	}()
 
-	for _, g := range groups {
-		n := g.entryCount()
+	replayBlock := func(sealed *sealedGOP, entries []gopEntry) error {
+		n := len(entries)
+		if sealed != nil {
+			n = len(sealed.entries)
+		}
 		for i := range n {
 			select {
 			case <-r.done:
@@ -515,11 +531,11 @@ func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFo
 			}
 			var sf *streamFormat
 			var entrySize uint64
-			if g.sealed != nil {
-				se := &g.sealed.entries[i]
+			if sealed != nil {
+				se := &sealed.entries[i]
 				sf, entrySize = se.format, se.size
 			} else {
-				sf, entrySize = g.entries[i].format, g.entries[i].size
+				sf, entrySize = entries[i].format, entries[i].size
 			}
 			cb := callbacks[sf]
 			if cb == nil {
@@ -537,13 +553,13 @@ func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFo
 				}
 				var src *unit.Unit
 				var err error
-				if g.sealed != nil {
-					src, err = g.sealed.restore(i, r)
+				if sealed != nil {
+					src, err = sealed.restore(i, r)
 					if err != nil {
 						return err
 					}
 				} else {
-					src = g.entries[i].unit
+					src = entries[i].unit
 				}
 				units, err := converter.Transcode(src)
 				if err != nil {
@@ -557,10 +573,10 @@ func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFo
 			} else {
 				var u *unit.Unit
 				var err error
-				if g.sealed != nil {
-					u, err = g.sealed.restore(i, r)
+				if sealed != nil {
+					u, err = sealed.restore(i, r)
 				} else {
-					u, err = g.entries[i].restore(r)
+					u, err = entries[i].restore(r)
 				}
 				if err != nil {
 					return err
@@ -572,6 +588,17 @@ func (r *Reader) replay(c *gopCache, groups []cachedGOP, callbacks map[*streamFo
 			if pace.active != nil && !pace.wait(entrySize, r.done) {
 				return nil
 			}
+		}
+		return nil
+	}
+	for _, g := range groups {
+		for _, block := range g.sealed {
+			if err := replayBlock(block, nil); err != nil {
+				return err
+			}
+		}
+		if err := replayBlock(nil, g.entries); err != nil {
+			return err
 		}
 	}
 	return nil

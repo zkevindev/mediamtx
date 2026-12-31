@@ -632,6 +632,14 @@ func (r *Reader) OnDataVP9(track *Track, cb OnDataVP9Func) {
 
 // OnDataH265 sets a callback that is called when H265 data is received.
 func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
+	r.OnDataH265WithAVCC(track, func(pts, dts time.Duration, au [][]byte, _ []byte) {
+		cb(pts, dts, au)
+	})
+}
+
+// OnDataH265WithAVCC also supplies the immutable source AVCC when available.
+// Configuration records and merged access units have no matching source view.
+func (r *Reader) OnDataH265WithAVCC(track *Track, cb func(time.Duration, time.Duration, [][]byte, []byte)) {
 	r.onVideoData[r.videoTrackID(track)] = func(msg message.Message) error {
 		switch msg := msg.(type) {
 		case *message.Video:
@@ -642,7 +650,7 @@ func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
 
 				au := [][]byte{vps, sps, pps}
 
-				cb(msg.DTS+msg.PTSDelta, msg.DTS, au)
+				cb(msg.DTS+msg.PTSDelta, msg.DTS, au, nil)
 
 			case message.VideoPacketTypeAU:
 				var au h264.AVCC
@@ -654,7 +662,7 @@ func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
 					return fmt.Errorf("unable to decode AVCC: %w", err)
 				}
 
-				cb(msg.DTS+msg.PTSDelta, msg.DTS, au)
+				cb(msg.DTS+msg.PTSDelta, msg.DTS, au, msg.AU)
 			}
 
 			return nil
@@ -669,7 +677,7 @@ func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
 				return fmt.Errorf("unable to decode AVCC: %w", err)
 			}
 
-			cb(msg.DTS, msg.DTS, au)
+			cb(msg.DTS, msg.DTS, au, msg.Payload)
 
 		case *message.VideoExCodedFrames:
 			var au h264.AVCC
@@ -681,7 +689,7 @@ func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
 				return fmt.Errorf("unable to decode AVCC: %w", err)
 			}
 
-			cb(msg.DTS+msg.PTSDelta, msg.DTS, au)
+			cb(msg.DTS+msg.PTSDelta, msg.DTS, au, msg.Payload)
 		}
 		return nil
 	}
@@ -689,18 +697,26 @@ func (r *Reader) OnDataH265(track *Track, cb OnDataH26xFunc) {
 
 // OnDataH264 sets a callback that is called when H264 data is received.
 func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
+	r.OnDataH264WithAVCC(track, func(pts, dts time.Duration, au [][]byte, _ []byte) {
+		cb(pts, dts, au)
+	})
+}
+
+// OnDataH264WithAVCC also supplies the immutable source AVCC when available.
+// Configuration records and merged access units have no matching source view.
+func (r *Reader) OnDataH264WithAVCC(track *Track, cb func(time.Duration, time.Duration, [][]byte, []byte)) {
 	var pendingAU [][]byte
 	var pendingPTS time.Duration
 	var pendingDTS time.Duration
 
 	flushPending := func() {
 		if pendingAU != nil {
-			cb(pendingPTS, pendingDTS, pendingAU)
+			cb(pendingPTS, pendingDTS, pendingAU, nil)
 			pendingAU = nil
 		}
 	}
 
-	processAU := func(pts time.Duration, dts time.Duration, au [][]byte) error {
+	processAU := func(pts time.Duration, dts time.Duration, au [][]byte, avcc []byte) error {
 		// DJI drones often send standalone SEI NALUs
 		// which should be part of the same access unit of following NALUs.
 		// Merge them together.
@@ -740,13 +756,14 @@ func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
 				}
 
 				au = append(pendingAU, au...)
+				avcc = nil
 				pendingAU = nil
 			} else {
 				flushPending()
 			}
 		}
 
-		cb(pts, dts, au)
+		cb(pts, dts, au, avcc)
 		return nil
 	}
 
@@ -766,7 +783,7 @@ func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
 						msg.AVCConfig.PictureParameterSets[0].NALUnit,
 					}
 
-					cb(msg.DTS+msg.PTSDelta, msg.DTS, au)
+					cb(msg.DTS+msg.PTSDelta, msg.DTS, au, nil)
 				}
 
 			case message.VideoPacketTypeAU:
@@ -779,7 +796,7 @@ func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
 					return fmt.Errorf("unable to decode AVCC: %w", err)
 				}
 
-				err = processAU(msg.DTS+msg.PTSDelta, msg.DTS, au)
+				err = processAU(msg.DTS+msg.PTSDelta, msg.DTS, au, msg.AU)
 				if err != nil {
 					return err
 				}
@@ -800,7 +817,7 @@ func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
 				return fmt.Errorf("unable to decode AVCC: %w", err)
 			}
 
-			err = processAU(msg.DTS, msg.DTS, au)
+			err = processAU(msg.DTS, msg.DTS, au, msg.Payload)
 			if err != nil {
 				return err
 			}
@@ -815,7 +832,7 @@ func (r *Reader) OnDataH264(track *Track, cb OnDataH26xFunc) {
 				return fmt.Errorf("unable to decode AVCC: %w", err)
 			}
 
-			err = processAU(msg.DTS+msg.PTSDelta, msg.DTS, au)
+			err = processAU(msg.DTS+msg.PTSDelta, msg.DTS, au, msg.Payload)
 			if err != nil {
 				return err
 			}

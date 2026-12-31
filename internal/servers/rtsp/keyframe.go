@@ -2,7 +2,9 @@ package rtsp
 
 import (
 	"errors"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,15 +105,84 @@ type playbackBinder interface {
 		func(*description.Media, uint8, []byte, int, uint32, uint16, time.Time) error)
 }
 
+type sizedPlaybackBinder interface {
+	BindPlaybackWithPacketSize(func(any) error, int) (func(int, any) bool,
+		func(*description.Media, []*rtp.Packet, uint16, time.Time) error,
+		func(*description.Media, uint8, []byte, int, uint32, uint16, time.Time) error)
+}
+
+func playbackPacketSize(query string) int {
+	if query == "" {
+		return 0
+	}
+	v, err := url.ParseQuery(query)
+	if err != nil || len(v["rtpPacketSize"]) != 1 {
+		return 0
+	}
+	size, err := strconv.Atoi(v.Get("rtpPacketSize"))
+	if err != nil || size < 1500 || size > 8192 {
+		return 0
+	}
+	return size
+}
+
+// Only recombine a complete non-key single NALU. Other access units
+// retain the normal packetizer, including parameter sets and IDRs.
+func playbackNALU(u *unit.Unit) ([]byte, int) {
+	switch au := u.Payload.(type) {
+	case unit.PayloadH264:
+		if len(au) == 1 && len(au[0]) >= 3 && au[0][0]&31 == 1 {
+			return au[0], 2
+		}
+	case unit.PayloadH265:
+		if len(au) == 1 && len(au[0]) >= 3 && (au[0][0]>>1)&63 < 16 {
+			return au[0], 3
+		}
+	}
+	return nil, 0
+}
+
+// The shared queue keeps charging the original packet count. Relayout is
+// private to this PLAY and must not change the unit seen by other readers.
+func playbackFragments(u *unit.Unit, pkts []*rtp.Packet, limit int) unit.VideoFragments {
+	var ts uint32
+	switch {
+	case len(pkts) == 0 && u.VideoFragments != nil:
+		ts = u.VideoFragments.Timestamp
+	case len(pkts) > 1 && u.VideoPacketized:
+		ts = pkts[0].Timestamp
+	default:
+		return unit.VideoFragments{}
+	}
+	nalu, prefix := playbackNALU(u)
+	if nalu == nil {
+		return unit.VideoFragments{}
+	}
+	// FU replaces the NALU header (prefix-1 bytes). The number of
+	// additional packets is floor((body-1)/(limit-prefix)).
+	count := 1 + (len(nalu)-prefix)/(limit-prefix)
+	return unit.VideoFragments{NALU: nalu, Timestamp: ts, PayloadMaxSize: limit, Count: count}
+}
+
 func (s *session) startReader(selected []*description.Media) {
 	s.reader = &stream.Reader{Parent: s, SharedVideoRTP: s.rtpBatch != nil, BorrowUnit: s.rtpBatch != nil}
 	var direct func(*description.Media, []*rtp.Packet, uint16, time.Time) error
 	var fragments func(*description.Media, uint8, []byte, int, uint32, uint16, time.Time) error
+	var largePayload int
 	if binder, ok := s.rtpBatch.(playbackBinder); ok {
+		s.reader.BatchAudio = true
 		s.reader.BindPlayback = func(consume func(any) error) func(int, any) bool {
-			enqueue, write, fu := binder.BindPlayback(consume)
-			direct, fragments = write, fu
-			s.reader.FragmentedVideo = enqueue != nil && fu != nil && write != nil
+			var enqueue func(int, any) bool
+			size := playbackPacketSize(s.rsession.Query())
+			if sized, supported := binder.(sizedPlaybackBinder); supported && size > 0 {
+				enqueue, direct, fragments = sized.BindPlaybackWithPacketSize(consume, size)
+				if fragments != nil {
+					largePayload = size - 12
+				}
+			} else {
+				enqueue, direct, fragments = binder.BindPlayback(consume)
+			}
+			s.reader.FragmentedVideo = enqueue != nil && fragments != nil && direct != nil
 			return enqueue
 		}
 	}
@@ -153,7 +224,18 @@ func (s *session) startReader(selected []*description.Media) {
 						return err
 					}
 				}
-				if v := u.VideoFragments; v != nil && len(pkts) == 0 {
+				v := u.VideoFragments
+				if len(pkts) != 0 {
+					v = nil
+				}
+				var private unit.VideoFragments
+				if largePayload != 0 && packetize != nil && gate.ready {
+					private = playbackFragments(u, pkts, largePayload)
+					if private.NALU != nil {
+						v = &private
+					}
+				}
+				if v != nil {
 					// Only non-key NALUs can be deferred. The opening IDR always
 					// goes through the normal gate and starts the session sequence.
 					if !gate.ready {

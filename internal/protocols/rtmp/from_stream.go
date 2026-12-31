@@ -44,6 +44,20 @@ func timestampToDuration(t int64, clockRate int) time.Duration {
 	return multiplyAndDivide2(time.Duration(t), time.Second, time.Duration(clockRate))
 }
 
+// Refresh before a short timeout can expire between writes. Most checks
+// only need the monotonic clock, including those within one media batch.
+func writeDeadlineSetter(conn net.Conn, timeout time.Duration) func() {
+	var last time.Time
+	interval := min(500*time.Millisecond, timeout/2)
+	return func() {
+		if timeout <= 0 || (!last.IsZero() && time.Since(last) < interval) {
+			return
+		}
+		last = time.Now()
+		conn.SetWriteDeadline(last.Add(timeout))
+	}
+}
+
 // FromStream maps a MediaMTX stream to a RTMP stream.
 func FromStream(
 	origDesc *description.Session,
@@ -59,25 +73,15 @@ func FromStream(
 	origConn := conn
 	var tracks []*gortmplib.Track
 	var w *gortmplib.Writer
-	var lastDeadline time.Time
+	setDeadline := writeDeadlineSetter(nconn, writeTimeout)
 	var lastFlush time.Time
 	hasVideo := false
 	needFlush := false
-	setDeadline := func() {
-		if writeTimeout <= 0 {
-			return
-		}
-		now := time.Now()
-		if lastDeadline.IsZero() || now.Sub(lastDeadline) >= 500*time.Millisecond {
-			nconn.SetWriteDeadline(now.Add(writeTimeout))
-			lastDeadline = now
-		}
-	}
 	onVideoWritten := func() {
 		needFlush = true
 	}
 	onAudioWritten := func() {
-		if !hasVideo || lastFlush.IsZero() || time.Since(lastFlush) >= 60*time.Millisecond {
+		if !hasVideo || r.BatchingAudio() || lastFlush.IsZero() || time.Since(lastFlush) >= 60*time.Millisecond {
 			needFlush = true
 		}
 	}
@@ -348,6 +352,18 @@ func FromStream(
 					}
 					tracks = append(tracks, track)
 
+					// A legacy server connection writes one AAC track synchronously.
+					// Keep multitrack IDs and custom connections on the library path.
+					_, server := conn.(*gortmplib.ServerConn)
+					var audio message.Audio
+					if server && !isEnhanced {
+						audio = message.Audio{
+							ChunkStreamID: message.AudioChunkStreamID, MessageStreamID: 0x1000000,
+							Codec: message.CodecMPEG4Audio, AACType: message.AudioAACTypeAU,
+							Rate: message.AudioRate44100, Depth: message.AudioDepth16, IsStereo: true,
+						}
+					}
+
 					r.OnData(
 						origMedia,
 						origFormat,
@@ -360,11 +376,15 @@ func FromStream(
 								pts := u.PTS + int64(i)*mpeg4audio.SamplesPerAccessUnit
 
 								setDeadline()
-								err := (*w).WriteMPEG4Audio(
-									track,
-									timestampToDuration(pts, origFormat.ClockRate()),
-									au,
-								)
+								ts := timestampToDuration(pts, origFormat.ClockRate())
+								var err error
+								if audio.Codec != 0 {
+									audio.DTS, audio.AU = ts, au
+									err = w.Conn.Write(&audio)
+									audio.AU = nil
+								} else {
+									err = w.WriteMPEG4Audio(track, ts, au)
+								}
 								if err != nil {
 									return err
 								}
@@ -603,6 +623,13 @@ func FromStream(
 		Conn:   conn,
 		Tracks: tracks,
 	}
+	// Only server playback interrupts the control read on delivery errors.
+	// Forwarders and upstream gortmplib keep their regular background reader.
+	if r.OnWorkerError != nil {
+		if manual, ok := any(w).(interface{ SetReadOnWait() }); ok {
+			manual.SetReadOnWait()
+		}
+	}
 	err := w.Initialize()
 	if err != nil {
 		return nil, err
@@ -619,12 +646,18 @@ func FromStream(
 				break
 			}
 		}
+		// Let the stream group AAC with video before waking each reader.
+		// Keep the existing write-side fallback for unsupported queues.
+		r.BatchAudio = hasVideo && len(tracks) == 2
 		r.Flush = func() error {
 			if !needFlush {
 				return nil
 			}
 			needFlush = false
-			lastFlush = time.Now()
+			// Only the write-side audio fallback consults the flush clock.
+			if hasVideo && !r.BatchingAudio() {
+				lastFlush = time.Now()
+			}
 			setDeadline()
 			return batchConn.Flush()
 		}

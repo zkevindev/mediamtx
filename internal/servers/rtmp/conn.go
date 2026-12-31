@@ -12,7 +12,6 @@ import (
 	"github.com/bluenviron/gortmplib"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/google/uuid"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/bluenviron/mediamtx/internal/auth"
 	"github.com/bluenviron/mediamtx/internal/conf"
@@ -40,7 +39,8 @@ type conn struct {
 	parent              *Server
 
 	ctx       context.Context
-	ctxCancel func()
+	ctxCancel context.CancelCauseFunc
+	closeOnce sync.Once
 	uuid      uuid.UUID
 	created   time.Time
 	mutex     sync.RWMutex
@@ -56,7 +56,7 @@ type conn struct {
 }
 
 func (c *conn) initialize() {
-	c.ctx, c.ctxCancel = context.WithCancel(c.parentCtx)
+	c.ctx, c.ctxCancel = context.WithCancelCause(c.parentCtx)
 
 	c.uuid = uuid.New()
 	c.created = time.Now()
@@ -69,7 +69,7 @@ func (c *conn) initialize() {
 }
 
 func (c *conn) Close() {
-	c.ctxCancel()
+	c.ctxCancel(nil)
 }
 
 func (c *conn) remoteAddr() net.Addr {
@@ -101,39 +101,40 @@ func (c *conn) run() { //nolint:dupl
 
 	err := c.runInner()
 
-	c.ctxCancel()
+	c.ctxCancel(nil)
 
 	c.parent.closeConn(c)
 
 	c.Log(logger.Info, "closed: %v", err)
 }
 
-func (c *conn) runInner() error {
-	errGroup, errGroupCtx := errgroup.WithContext(context.Background())
-
-	errGroup.Go(func() error {
-		select {
-		case <-c.ctx.Done():
-			return fmt.Errorf("terminated")
-		case <-errGroupCtx.Done():
-			return fmt.Errorf("terminated")
-		}
-	})
-
-	errGroup.Go(func() error {
-		<-errGroupCtx.Done()
-		c.nconn.Close()
-		return errors.New("terminated")
-	})
-
-	errGroup.Go(func() error {
-		return c.runReader(errGroupCtx, errGroup)
-	})
-
-	return errGroup.Wait()
+func (c *conn) closeSocket() {
+	c.closeOnce.Do(func() { c.nconn.Close() })
 }
 
-func (c *conn) runReader(errGroupCtx context.Context, errGroup *errgroup.Group) error {
+func (c *conn) runInner() error {
+	// Cancellation must also interrupt blocked handshakes and publisher reads.
+	stop := context.AfterFunc(c.ctx, c.closeSocket)
+	defer stop()
+	defer c.closeSocket()
+
+	err := c.runReader()
+	if cause := context.Cause(c.ctx); cause != nil {
+		if errors.Is(cause, context.Canceled) {
+			return fmt.Errorf("terminated")
+		}
+		return cause
+	}
+	return err
+}
+
+func (c *conn) expireAt(at time.Time) *time.Timer {
+	return time.AfterFunc(time.Until(at), func() {
+		c.ctxCancel(errors.New("connection expired"))
+	})
+}
+
+func (c *conn) runReader() error {
 	c.nconn.SetReadDeadline(time.Now().Add(time.Duration(c.readTimeout)))
 	c.nconn.SetWriteDeadline(time.Now().Add(time.Duration(c.writeTimeout)))
 
@@ -156,12 +157,12 @@ func (c *conn) runReader(errGroupCtx context.Context, errGroup *errgroup.Group) 
 	c.mutex.Unlock()
 
 	if !conn.Publish {
-		return c.runRead(errGroupCtx, errGroup)
+		return c.runRead()
 	}
-	return c.runPublish(errGroupCtx, errGroup)
+	return c.runPublish()
 }
 
-func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group) error {
+func (c *conn) runRead() error {
 	pathName := strings.TrimLeft(c.rconn.URL.Path, "/")
 	query := c.rconn.URL.Query()
 
@@ -195,14 +196,8 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group) er
 	defer res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: c})
 
 	if res.AuthRes.ExpiresAt != nil {
-		errGroup.Go(func() error {
-			select {
-			case <-time.After(time.Until(*res.AuthRes.ExpiresAt)):
-				return errors.New("connection expired")
-			case <-errGroupCtx.Done():
-				return fmt.Errorf("terminated")
-			}
-		})
+		timer := c.expireAt(*res.AuthRes.ExpiresAt)
+		defer timer.Stop()
 	}
 
 	err = c.rconn.AcceptAction()
@@ -218,7 +213,7 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group) er
 	c.expiresAt = res.AuthRes.ExpiresAt
 	c.mutex.Unlock()
 
-	r := &stream.Reader{Parent: c}
+	r := &stream.Reader{Parent: c, OnWorkerError: c.ctxCancel}
 
 	mode := c.parent.HEVCMode()
 	w, err := rtmp.FromStream(
@@ -257,19 +252,14 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group) er
 	c.reader = r
 	c.mutex.Unlock()
 
-	errGroup.Go(func() error {
-		return w.Wait()
-	})
-
-	select {
-	case err = <-r.Error():
-		return err
-	case <-errGroupCtx.Done():
-		return fmt.Errorf("terminated")
-	}
+	// The connection goroutine drains controls. A worker failure cancels
+	// the context, interrupting Wait through runInner's socket close.
+	// On peer disconnect, unblock writes before RemoveReader waits for them.
+	defer c.closeSocket()
+	return w.Wait()
 }
 
-func (c *conn) runPublish(errGroupCtx context.Context, errGroup *errgroup.Group) error {
+func (c *conn) runPublish() error {
 	pathName := strings.TrimLeft(c.rconn.URL.Path, "/")
 	query := c.rconn.URL.Query()
 
@@ -302,14 +292,8 @@ func (c *conn) runPublish(errGroupCtx context.Context, errGroup *errgroup.Group)
 	}
 
 	if res1.AuthRes.ExpiresAt != nil {
-		errGroup.Go(func() error {
-			select {
-			case <-time.After(time.Until(*res1.AuthRes.ExpiresAt)):
-				return errors.New("connection expired")
-			case <-errGroupCtx.Done():
-				return fmt.Errorf("terminated")
-			}
-		})
+		timer := c.expireAt(*res1.AuthRes.ExpiresAt)
+		defer timer.Stop()
 	}
 
 	err = c.rconn.AcceptAction()

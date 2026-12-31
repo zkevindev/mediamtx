@@ -210,12 +210,17 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		}
 	}
 
+	var size uint64
 	if !u.NilPayload() {
 		ssf.streamFormat.formatUpdater(ssf.streamFormat.outFormat, u.Payload, ssf.streamFormat.updateOutDesc)
 
 		u.Payload = ssf.streamFormat.unitRemuxer(ssf.streamFormat.outFormat, u.Payload)
 
-		if ssf.streamFormat.rtpEncoder != nil && !u.NilPayload() && !ssf.streamFormat.deferVideoFragments(u, hasRTSP) {
+		sf := ssf.streamFormat
+		if sf.rtpEncoder != nil && !u.NilPayload() && !hasRTSP && ssf.ps == nil && !ssf.useRTPPackets {
+			size = sf.reserveFrameOnlyRTP(u)
+		}
+		if size == 0 && sf.rtpEncoder != nil && !u.NilPayload() && !sf.deferVideoFragments(u, hasRTSP) {
 			var err error
 			u.RTPPackets, err = ssf.streamFormat.rtpEncoder.encode(u.Payload)
 			if err != nil {
@@ -229,7 +234,9 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		}
 	}
 
-	size := unitSize(u)
+	if size == 0 {
+		size = unitSize(u)
+	}
 	if inbound {
 		marked := ssf.rtpDecoder == nil && len(u.RTPPackets) > 0 && u.RTPPackets[len(u.RTPPackets)-1].Marker
 		if ssf.streamFormat.video && (!u.NilPayload() || marked) {
@@ -246,7 +253,9 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 	if ssf.streamFormat.video && ssf.useRTPPackets {
 		original = ssf.originalVideoPackets(u, rtpTimestamp)
 	}
-	ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
+	if len(u.RTPPackets) != 0 {
+		ssf.streamFormat.writeRTSP(u.RTPPackets, u.NTP)
+	}
 
 	// Shared muxers deliver each selected track to all attached viewers.
 	// Account even partial RTP fragments, before the frame-only shortcut.
@@ -262,21 +271,6 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 			sf.outboundBytes.Add(size * uint64(n))
 		}
 		return nil
-	}
-
-	// A pass-through unit carries only the final RTP fragment. Decode once,
-	// then packetize the complete AU lazily for private RTSP readers only.
-	var fragments *videoFragments
-	if ssf.streamFormat.gopCache != nil {
-		if ssf.streamFormat.video && !u.VideoPacketized && !u.NilPayload() && len(u.RTPPackets) != 0 {
-			p := u.RTPPackets[0]
-			fragments = &videoFragments{ssrc: p.SSRC, timestamp: rtpTimestamp, seq: p.SequenceNumber}
-		}
-		ssf.streamFormat.gopCache.write(ssf.streamFormat, u, size, fragments)
-	}
-
-	if ssf.streamFormat.audio != nil {
-		ssf.streamFormat.pushAudio(u, size)
 	}
 
 	// Compute H264/H265 random-access and DTS once per video unit when
@@ -312,6 +306,21 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		}
 	}
 
+	// A pass-through unit carries only the final RTP fragment. Decode once,
+	// then packetize the complete AU lazily for private RTSP readers only.
+	var fragments *videoFragments
+	if ssf.streamFormat.gopCache != nil {
+		if ssf.streamFormat.video && !u.VideoPacketized && !u.NilPayload() && len(u.RTPPackets) != 0 {
+			p := u.RTPPackets[0]
+			fragments = &videoFragments{ssrc: p.SSRC, timestamp: rtpTimestamp, seq: p.SequenceNumber}
+		}
+		ssf.streamFormat.gopCache.write(ssf.streamFormat, u, size, fragments)
+	}
+
+	if ssf.streamFormat.audio != nil {
+		ssf.streamFormat.pushAudio(u, size)
+	}
+
 	// Only opt-in readers share a derived representation. Recorders and raw
 	// RTP readers must continue receiving the original unit and all fragments.
 	var shared, frameShared, packetized *unit.Unit
@@ -322,8 +331,12 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 		packetized = &live
 		fragments.last = weak.Make(packetized)
 	}
+	var batched [batchKinds]bool
 	var delivery, avccDelivery, frameDelivery *liveDelivery
 	for sr, onData := range ssf.streamFormat.onDatas {
+		if b := sr.batcher; b != nil && batched[b.kind] {
+			continue
+		}
 		out := u
 		switch {
 		case sr.SharedVideoRTP && ssf.streamFormat.video:
@@ -348,7 +361,7 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 			}
 		case sr.AVCCVideo && len(ssf.streamFormat.onDatas) > 1 && ssf.streamFormat.video && !u.NilPayload():
 			if shared == nil {
-				if u.HasSingleAVCC() {
+				if u.HasSourceAVCC() {
 					shared = u
 				} else {
 					live := *u
@@ -377,7 +390,20 @@ func (ssf *subStreamFormat) writeUnitInner(u *unit.Unit, inbound, hasRTSP bool) 
 			if *slot == nil {
 				*slot = &liveDelivery{format: ssf.streamFormat, unit: out, size: size}
 			}
-			sr.push(*slot)
+			if b := sr.batcher; b != nil {
+				// Only a complete frame can end the shared audio batch.
+				if !out.NilPayload() || (b.kind == rtpBatch && b.audio == ssf.streamFormat) {
+					b.push(*slot)
+				} else if size != 0 {
+					ssf.streamFormat.outboundBytes.Add(size * uint64(len(b.readers)))
+				}
+				if len(b.readers) == len(ssf.streamFormat.onDatas) {
+					break
+				}
+				batched[b.kind] = true
+			} else {
+				sr.push(*slot)
+			}
 		} else {
 			ssf.push(sr, onData, out, size)
 		}

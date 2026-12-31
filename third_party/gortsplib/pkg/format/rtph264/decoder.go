@@ -99,6 +99,7 @@ type Decoder struct {
 	firstPacketReceived bool
 	fragments           [][]byte
 	fragmentsSize       int
+	fragmentHeader      [1]byte
 	fragmentNextSeqNum  uint16
 	annexBMode          bool
 
@@ -149,7 +150,8 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet, prefixed *[]byte) ([][]byte, erro
 			nri := (pkt.Payload[0] >> 5) & 0x03
 			typ := pkt.Payload[1] & 0x1F
 			d.fragmentsSize = len(pkt.Payload[1:])
-			d.fragments = append(d.fragments, []byte{(nri << 5) | typ}, pkt.Payload[2:])
+			d.fragmentHeader[0] = (nri << 5) | typ
+			d.fragments = append(d.fragments, d.fragmentHeader[:], pkt.Payload[2:])
 			d.fragmentNextSeqNum = pkt.SequenceNumber + 1
 			d.firstPacketReceived = true
 
@@ -260,9 +262,14 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet, prefixed *[]byte) ([][]byte, erro
 		nalus = [][]byte{pkt.Payload}
 	}
 
-	nalus, err := d.removeAnnexB(nalus)
-	if err != nil {
-		return nil, err
+	// splitNALUs already scanned the entire FU for both forms of
+	// Annex-B start code. Keep the legacy path for known Annex-B sources.
+	if typ != h264.NALUTypeFUA || d.annexBMode {
+		var err error
+		nalus, err = d.removeAnnexB(nalus)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if len(nalus) == 0 {
@@ -375,7 +382,13 @@ func (d *Decoder) addToFrameBuffer(nalus [][]byte, l int, ts uint32) error {
 			errSize, h264.MaxAccessUnitSize)
 	}
 
-	d.frameBuffer = append(d.frameBuffer, nalus...)
+	// decodeNALUs returns a fresh slice of descriptors. Transfer it on
+	// the first packet instead of copying it into another allocation.
+	if d.frameBuffer == nil {
+		d.frameBuffer = nalus
+	} else {
+		d.frameBuffer = append(d.frameBuffer, nalus...)
+	}
 	d.frameBufferLen += l
 	d.frameBufferSize += addSize
 	d.frameBufferTimestamp = ts

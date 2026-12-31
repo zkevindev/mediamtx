@@ -129,6 +129,12 @@ func testFusionVideoBatch(t *testing.T, vector bool) {
 }
 
 func TestFusionSharedVideoBatch(t *testing.T) {
+	t.Run("pooled", func(t *testing.T) { testFusionSharedVideoBatch(t, 12, 1) })
+	t.Run("large", func(t *testing.T) { testFusionSharedVideoBatch(t, 40, 2) })
+}
+
+func testFusionSharedVideoBatch(t *testing.T, count, writes int) {
+	t.Helper()
 	media := &description.Media{Type: description.MediaTypeVideo}
 	srv := &Server{MaxPacketSize: 1450, WriteQueueSize: 64}
 	st := &ServerStream{Server: srv, activeUnicastReaders: make(map[*ServerSession]struct{})}
@@ -161,8 +167,8 @@ func TestFusionSharedVideoBatch(t *testing.T) {
 	}
 	var pkts []*rtp.Packet
 	var want []byte
-	for i := range 40 {
-		p := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, Timestamp: 100, SequenceNumber: uint16(i), SSRC: 777, Marker: i == 39}, Payload: bytes.Repeat([]byte{0x26, 1}, 650)}
+	for i := range count {
+		p := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, Timestamp: 100, SequenceNumber: uint16(i), SSRC: 777, Marker: i == count-1}, Payload: bytes.Repeat([]byte{0x26, 1}, 650)}
 		b, err := p.Marshal()
 		require.NoError(t, err)
 		want = append(want, '$', 2)
@@ -183,9 +189,9 @@ func TestFusionSharedVideoBatch(t *testing.T) {
 	pkts[1].Timestamp--
 	require.Zero(t, sm.bytesSent.Load())
 	require.True(t, st.TryWriteVideoBatch(media, pkts, ntp))
-	require.EqualValues(t, 80, sf.stats().OutboundRTPPackets)
+	require.EqualValues(t, 2*count, sf.stats().OutboundRTPPackets)
 	require.EqualValues(t, 2*(len(want)-4*len(pkts)), sm.bytesSent.Load())
-	require.EqualValues(t, 40, *sf.rtpInfoEntry(ntp).SequenceNumber)
+	require.EqualValues(t, count, *sf.rtpInfoEntry(ntp).SequenceNumber)
 	for _, p := range pkts {
 		p.SSRC = 111
 		p.Payload[0] = 0
@@ -200,7 +206,7 @@ func TestFusionSharedVideoBatch(t *testing.T) {
 			t.Fatal("shared batch not delivered")
 		}
 		require.Equal(t, want, out.data.Bytes())
-		require.Equal(t, 2, out.writes)
+		require.Equal(t, writes, out.writes)
 		require.EqualValues(t, len(want)-4*len(pkts), ss.setuppedMedias[media].bytesSent.Load())
 	}
 }
@@ -412,4 +418,57 @@ func TestFusionInterleavedBatchLimits(t *testing.T) {
 	b.size, b.count = 64*1024-1, 60
 	require.True(t, b.fits(1, true))
 	require.False(t, b.fits(2, true))
+}
+
+func TestFusionSharedVideoBatchLifetime(t *testing.T) {
+	// Hold one reader back while the others fail or finish. Never inspect
+	// batch after the last reader drains, since the pool may then reuse it.
+	batch := newSharedVideoBatch(512, 5)
+	want := bytes.Repeat([]byte{0x5a}, 512)
+	copy(batch.wire, want)
+	batch.chunks = append(batch.chunks, batch.wire)
+
+	require.NoError(t, (&ServerSession{}).queueVideoBatch(2, batch))
+	require.EqualValues(t, 4, batch.remaining.Load())
+	newSession := func(out *fusionSink) (*ServerSession, chan error) {
+		done := make(chan error, 1)
+		ss := &ServerSession{
+			s: &Server{}, tcpConn: &ServerConn{nconn: out, bc: bytecounter.New(out, nil, nil)},
+			writer: &asyncprocessor.Processor{BufferSize: 4, OnError: func(_ context.Context, err error) { done <- err }},
+		}
+		ss.writer.Initialize()
+		t.Cleanup(ss.writer.Close)
+		return ss, done
+	}
+	out := &fusionSink{}
+	slow, finished := newSession(out)
+	require.NoError(t, slow.queueVideoBatch(2, batch))
+	require.ErrorIs(t, slow.queueVideoBatch(3, batch), liberrors.ErrServerWriteQueueFull{})
+	require.EqualValues(t, 3, batch.remaining.Load())
+	for i, short := range []bool{true, false} {
+		ss, done := newSession(&fusionSink{short: short})
+		require.NoError(t, ss.queueVideoBatch(2, batch))
+		require.True(t, ss.writer.Push(func() error { done <- nil; return nil }))
+		ss.writer.Start()
+		select {
+		case err := <-done:
+			if short {
+				require.ErrorIs(t, err, io.ErrShortWrite)
+			} else {
+				require.NoError(t, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("writer did not finish")
+		}
+		require.EqualValues(t, 2-i, batch.remaining.Load())
+	}
+	require.True(t, slow.writer.Push(func() error { finished <- nil; return nil }))
+	slow.writer.Start()
+	select {
+	case err := <-finished:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("delayed writer did not finish")
+	}
+	require.Equal(t, want, out.data.Bytes())
 }

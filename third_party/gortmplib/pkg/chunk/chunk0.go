@@ -24,7 +24,20 @@ func (c Chunk0) GetBody() []byte {
 
 // Read reads the chunk.
 func (c *Chunk0) Read(r io.Reader, maxBodyLen uint32, _ bool) error {
-	header := make([]byte, 12)
+	if err := c.ReadHeader(r, new([12]byte)); err != nil {
+		return err
+	}
+	chunkBodyLen := min(c.BodyLen, maxBodyLen)
+
+	c.Body = make([]byte, chunkBodyLen)
+	_, err := io.ReadFull(r, c.Body)
+	return err
+}
+
+// ReadHeader decodes the header without allocating or reading the body.
+// The caller supplies scratch space and owns the message destination.
+func (c *Chunk0) ReadHeader(r io.Reader, scratch *[12]byte) error {
+	header := scratch[:12]
 	_, err := io.ReadFull(r, header)
 	if err != nil {
 		return err
@@ -44,12 +57,7 @@ func (c *Chunk0) Read(r io.Reader, maxBodyLen uint32, _ bool) error {
 
 		c.Timestamp = uint32(header[0])<<24 | uint32(header[1])<<16 | uint32(header[2])<<8 | uint32(header[3])
 	}
-
-	chunkBodyLen := min(c.BodyLen, maxBodyLen)
-
-	c.Body = make([]byte, chunkBodyLen)
-	_, err = io.ReadFull(r, c.Body)
-	return err
+	return nil
 }
 
 func (c Chunk0) marshalSize() int {

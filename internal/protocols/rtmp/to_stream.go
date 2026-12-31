@@ -37,6 +37,31 @@ func fourCCToString(c message.FourCC) string {
 	return string(buf[:])
 }
 
+// The upstream reader only exposes NALUs. A local reader can additionally
+// preserve an immutable length-prefixed view for live distribution.
+type avccReader interface {
+	OnDataH264WithAVCC(*gortmplib.Track, func(time.Duration, time.Duration, [][]byte, []byte))
+	OnDataH265WithAVCC(*gortmplib.Track, func(time.Duration, time.Duration, [][]byte, []byte))
+}
+
+func onVideoData(r *gortmplib.Reader, track *gortmplib.Track, cb func(time.Duration, time.Duration, [][]byte, []byte)) {
+	_, hevc := track.Codec.(*codecs.H265)
+	if fast, ok := any(r).(avccReader); ok {
+		if hevc {
+			fast.OnDataH265WithAVCC(track, cb)
+		} else {
+			fast.OnDataH264WithAVCC(track, cb)
+		}
+		return
+	}
+	legacy := func(pts, dts time.Duration, au [][]byte) { cb(pts, dts, au, nil) }
+	if hevc {
+		r.OnDataH265(track, legacy)
+	} else {
+		r.OnDataH264(track, legacy)
+	}
+}
+
 // ToStream maps a RTMP stream to a MediaMTX stream.
 func ToStream(
 	r *gortmplib.Reader,
@@ -93,11 +118,13 @@ func ToStream(
 			}
 			medias = append(medias, medi)
 
-			r.OnDataH265(track, func(pts time.Duration, _ time.Duration, au [][]byte) {
-				(*subStream).WriteUnit(medi, forma, &unit.Unit{
+			onVideoData(r, track, func(pts time.Duration, _ time.Duration, au [][]byte, avcc []byte) {
+				u := &unit.Unit{
 					PTS:     durationToTimestamp(pts, forma.ClockRate()),
 					Payload: unit.PayloadH265(au),
-				})
+				}
+				u.SetSourceAVCC(avcc)
+				(*subStream).WriteUnit(medi, forma, u)
 			})
 
 		case *codecs.H264:
@@ -113,11 +140,13 @@ func ToStream(
 			}
 			medias = append(medias, medi)
 
-			r.OnDataH264(track, func(pts time.Duration, _ time.Duration, au [][]byte) {
-				(*subStream).WriteUnit(medi, forma, &unit.Unit{
+			onVideoData(r, track, func(pts time.Duration, _ time.Duration, au [][]byte, avcc []byte) {
+				u := &unit.Unit{
 					PTS:     durationToTimestamp(pts, forma.ClockRate()),
 					Payload: unit.PayloadH264(au),
-				})
+				}
+				u.SetSourceAVCC(avcc)
+				(*subStream).WriteUnit(medi, forma, u)
 			})
 
 		case *codecs.Opus:

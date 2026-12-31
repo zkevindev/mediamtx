@@ -96,6 +96,7 @@ type Decoder struct {
 	firstPacketReceived bool
 	fragments           [][]byte
 	fragmentsSize       int
+	fragmentHeader      [2]byte
 	fragmentNextSeqNum  uint16
 
 	// for Decode()
@@ -175,9 +176,9 @@ func (d *Decoder) decodeNALUs(pkt *rtp.Packet, prefixed *[]byte) ([][]byte, erro
 			}
 
 			typ := pkt.Payload[2] & 0b111111
-			head := []byte{pkt.Payload[0]&0b10000001 | typ<<1, pkt.Payload[1]}
+			d.fragmentHeader = [2]byte{pkt.Payload[0]&0b10000001 | typ<<1, pkt.Payload[1]}
 			d.fragmentsSize = len(pkt.Payload[1:])
-			d.fragments = append(d.fragments, head, pkt.Payload[3:])
+			d.fragments = append(d.fragments, d.fragmentHeader[:], pkt.Payload[3:])
 			d.fragmentNextSeqNum = pkt.SequenceNumber + 1
 			d.firstPacketReceived = true
 
@@ -341,7 +342,13 @@ func (d *Decoder) addToFrameBuffer(nalus [][]byte, l int, ts uint32) error {
 			errSize, h265.MaxAccessUnitSize)
 	}
 
-	d.frameBuffer = append(d.frameBuffer, nalus...)
+	// decodeNALUs returns a fresh slice of descriptors. Transfer it on
+	// the first packet instead of copying it into another allocation.
+	if d.frameBuffer == nil {
+		d.frameBuffer = nalus
+	} else {
+		d.frameBuffer = append(d.frameBuffer, nalus...)
+	}
 	d.frameBufferLen += l
 	d.frameBufferSize += addSize
 	d.frameBufferTimestamp = ts

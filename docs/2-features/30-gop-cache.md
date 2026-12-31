@@ -42,3 +42,17 @@ The count includes the current GOP. A value of `0` (default) leaves the count un
 Supported outputs are [HTTP-FLV](../4-read/15-http-flv.md), [HTTP-fMP4](../4-read/16-http-fmp4.md), [RTMP](../4-read/05-rtmp.md), unicast [RTSP](../4-read/04-rtsp.md), [WebRTC](../4-read/03-webrtc.md) and [SRT](../4-read/02-srt.md). RTSP resumes after `PAUSE` without another burst.
 
 HLS, MoQ, RTSP multicast, recording, forwarding and GB/T 28181 cascade senders keep their existing behavior.
+
+## Larger RTP packets for RTSP over TCP
+
+A player that accepts larger interleaved frames can request fewer packets per video frame on a GOP-enabled path. For example, test a 4096-byte RTP limit with FFmpeg.
+
+```sh
+ffplay -rtsp_transport tcp 'rtsp://localhost:8554/cam?rtpPacketSize=4096'
+```
+
+The value is a decimal byte count from 1500 to 8192, including the 12-byte RTP header and excluding the 4-byte interleaved header. Omitted, repeated or invalid values keep the standard packet size. You can combine this option with `fastsend` using `?fastsend=3&rtpPacketSize=4096`.
+
+The option applies to one plain RTSP/TCP session using the Fusion playback writer. The writer can combine fragments of a single non-key H.264 or H.265 NAL unit during replay and live delivery. Keyframes, multi-NAL units and audio retain their usual packetization. UDP, multicast, encrypted sessions and tunnels keep their existing limits.
+
+Larger packets can reduce receiver CPU use. Check the maximum packet size supported by the player and any intermediaries before enabling this option. Remove the parameter if playback breaks.

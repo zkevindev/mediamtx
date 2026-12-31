@@ -72,10 +72,17 @@ MODULES = {
         "v1.0.7",
         "h1:eCX4fSxofp7+SqQbCplccTbpMwbX9EgrPOYK+64GPiw=",
         {
+            "reader.go",
+            "writer.go",
             "server_conn.go",
             "pkg/bytecounter/writer.go",
+            "pkg/chunk/chunk0.go",
+            "pkg/chunk/chunk1.go",
+            "pkg/chunk/chunk2.go",
+            "pkg/message/reader.go",
             "pkg/message/readwriter.go",
             "pkg/message/writer.go",
+            "pkg/rawmessage/message.go",
             "pkg/rawmessage/reader.go",
             "pkg/rawmessage/writer.go",
         },
@@ -190,9 +197,10 @@ def main():
                                   "github.com/bluenviron/gortsplib/v5/pkg/format/rtph264",
                                   "github.com/bluenviron/gortsplib/v5/internal/asyncprocessor",
                                   "github.com/bluenviron/gortsplib/v5/internal/bytecounter",
+                                  "github.com/bluenviron/gortmplib/pkg/chunk",
                                   "github.com/bluenviron/gortmplib/pkg/message",
                                   "github.com/bluenviron/gortmplib/pkg/rawmessage"], cwd=ROOT, check=True)
-            subprocess.run(cmd + ["-run", "^TestServerConn", "github.com/bluenviron/gortmplib"], cwd=ROOT, check=True)
+            subprocess.run(cmd + ["-run", "^Test(ServerConn|Reader|ReadTracks|FusionReader|Writer)", "github.com/bluenviron/gortmplib"], cwd=ROOT, check=True)
             server_tests = (
                 "^Test(Fusion|ServerClose|ServerConnClose|ServerSession|ServerAuth|ServerCSeq|ServerErrorTCP|"
                 "ServerRecord|ServerPlay$|ServerPlayPause$|ServerPlayRTCPReport$|ServerPlayTCPResponseBeforeFrames|"

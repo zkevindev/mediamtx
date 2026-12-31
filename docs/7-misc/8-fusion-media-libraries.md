@@ -9,7 +9,7 @@
 | 上游版本                                                       | 本地改动                                                                  |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、32 KiB 拉流/推流读缓冲、加权队列、RTCP、RTP 分片复用 |
-| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲                 |
+| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、消息前缀复用、`writev` 分块、批量刷写、接收缓冲                 |
 | [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                                         |
 | [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                                                   |
 | [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传                               |
@@ -18,19 +18,41 @@
 
 ### RTSP 缓冲区所有权
 
-服务端的私有发送路径使用 sync.Pool，每个缓冲区最多 1472 字节。序列化时仍按服务端 MaxPacketSize 限制长度。入队后独占该缓冲区，直到同步网络写入或上层批量写入的拷贝完成。序列化失败、没有 writer 或队列已满立即归还。发送失败时也归还。关闭时直接丢弃的排队闭包由 GC 回收，避免提前复用仍在队列中的数据。
+服务端的普通私有单包发送路径使用 sync.Pool，每个缓冲区最多 1472 字节。序列化时仍按服务端 MaxPacketSize 限制长度。入队后独占该缓冲区，直到同步网络写入或上层批量写入的拷贝完成。序列化失败、没有 writer 或队列已满立即归还。发送失败时也归还。关闭时直接丢弃的排队闭包由 GC 回收，避免提前复用仍在队列中的数据。
 
 共享 ServerStream 的同一包可能由多个连接引用，因此不归还到私有池。SRTP 保留独立的加密缓冲区。此改动不修改 RTP 头、RTCP 统计、队列容量与原有的慢读者处理策略。池按需增长，突发时依然可能分配内存。
 
+[明文 TCP 播放队列](../../third_party/gortsplib/server_session_format.go)通过可选的 BindPlaybackWithPacketSize 接口为一次 PLAY 保存单独的包长上限，保留 BindPlayback 的原签名和默认上限。只在单个非关键视频 NALU 的发送函数中允许扩展到 8192 字节。小于载荷上限时直接使用原 NALU 头，其余按 FU 规则写入。保留连接私有 SSRC、连续序号、时间戳、末包标志和 RTCP 计数。普通单包池、全局 MaxPacketSize 和 UDP 发送不变。升级时运行[分片边界与短写测试](../../third_party/gortsplib/video_fragments_fusion_test.go)，覆盖连续缓冲和向量写入两条路径。
+
+[共享视频批次](../../third_party/gortsplib/server_stream.go)只在全部相关读者都能共享同一通道的明文 TCP 交错帧时使用。序列化前按订阅该轨道的会话数设置引用计数。每个[发送队列](../../third_party/gortsplib/server_session_format.go)在写完、短写、写失败、拒绝入队或没有 writer 时释放一次。只回收最后一个引用已释放且容量不超过 32 KiB 的缓冲区。超限批次独立分配，关闭时被直接丢弃的任务随队列交给 GC。同步序列化失败且尚未入队时可直接回收。升级时核对队列是否仍保证每个回调最多执行一次，并运行[延迟读者和写失败测试](../../third_party/gortsplib/video_batch_fusion_test.go)。
+
 [控制连接](../../third_party/gortsplib/server_conn.go)在读循环内串行处理请求，取消时中断阻塞读。HTTP 隧道转交后避免重复关闭。会话控制与异步媒体写入分开，按需启用 UDP 检查。[加权队列](../../third_party/gortsplib/pkg/ringbuffer/ringbuffer.go)初始最多 4 格，积压时按需增长，关闭后释放槽位，重置时恢复小队列。配置的包数上限不变。
+
+[H.264](../../third_party/gortsplib/pkg/format/rtph264/decoder.go) 和 [H.265](../../third_party/gortsplib/pkg/format/rtph265/decoder.go) 解包时复用分片起始头，将第一批 NALU 的切片描述直接交给当前帧。合并后的载荷仍有独立存储，允许读者跨帧持有。H.264 FU-A 合并时已经扫描过长短起始码，未进入 Annex-B 模式时跳过第二次扫描。回归时覆盖跨包起始码、丢包、时间戳变化和旧帧保留。
 
 ### RTMP 分块和封装
 
 [接收缓冲](../../third_party/gortmplib/pkg/rawmessage/reader.go)从 4 KiB 改为 1 KiB，影响发布、播放与客户端。大块可由 bufio 直接读入目标。升级时复测小块推流、扩展时间戳、ACK 与混合读写。
 
-普通 Video/Audio AU 的消息前缀直接在栈上编码，媒体数据在 Write 返回前按只读方式借用，原有消息锁覆盖整个写入。分块时支持前缀被拆开，保留消息总长、时间戳压缩、扩展时间戳和 ACK 检查。配置、命令和增强消息沿用原封装并始终立即刷写。
+类型 0、1、2 通过 `ReadHeader` 共用接收端的 12 字节临时区，先验证消息长度，再读载荷。类型 3 复用前一个头的信息，延续已有消息时只消费扩展时间戳，新消息才推进媒体时钟。拒绝零分块大小，按分块检查 ACK。见[分块边界、交错与取消测试](../../third_party/gortmplib/pkg/rawmessage/reader_fusion_test.go)。
 
-底层写入器改用 4 KiB 缓冲并透传 [bytecounter.Writer.WriteBuffers](../../third_party/gortmplib/pkg/bytecounter/writer.go)。明文 TCP 上超过 4 KiB 的块直接将缓冲音频、块头、前缀与载荷通过 `net.Buffers`（`writev`）零拷贝写出；TLS 等不支持 `writev` 的连接仍借用 32 KiB 临时缓冲合并写出。服务端连接支持关闭媒体 AU 自动刷写并由上层排空队列后显式 `Flush()`，移除 replace 后自动回退为逐消息刷写。
+单块消息和不超过 64 KiB 的分块消息从首块开始直接读入独立消息体。更大的分块消息按需从 `sync.Pool` 取得 64 KiB 的临时块。完整接收后按声明长度复制到独立消息体，最后一块只复制有效字节。合并完成或收到 Abort 后清除引用并归还临时块。保留 10 MiB 消息上限。[消息读取器](../../third_party/gortmplib/pkg/message/reader.go)用 `ReadInto` 复用消息描述符，解包后清除载荷引用。各条消息的数据仍由异步消费者独立持有。见[所有权测试](../../third_party/gortmplib/pkg/message/reader_fusion_test.go)。
+
+[Reader](../../third_party/gortmplib/reader.go) 新增可选回调，向上层提供只读 AVCC 字节。保留原有回调和时间戳处理。配置记录、独立 SEI 刷出或与后续 AU 合并时不提供源视图。见[回调与 SEI 测试](../../third_party/gortmplib/reader_avcc_fusion_test.go)。
+
+[Writer](../../third_party/gortmplib/writer.go) 默认在初始化后启动控制消息读取协程。服务端播放可在初始化前调用 `SetReadOnWait()`，随后必须及时调用 `Wait()`。首个调用者执行原读取循环，`sync.Once` 保证并发等待只读取一次，后续调用返回相同的退出错误。两种模式都在读取结束后关闭 `Done()`。调用方负责在发送失败和连接取消时关闭套接字，避免读取永久阻塞。见[后台读取与并发等待测试](../../third_party/gortmplib/writer_wait_fusion_test.go)。
+
+普通 Video/Audio AU 在[消息写入器](../../third_party/gortmplib/pkg/message/writer.go)的互斥锁内复用五字节前缀缓冲，媒体数据在 Write 返回前按只读方式借用，原有消息锁覆盖整个写入。分块时支持前缀被拆开，保留消息总长、时间戳压缩、扩展时间戳和 ACK 检查。配置、命令和增强消息沿用原封装并始终立即刷写。
+
+[底层写入器](../../third_party/gortmplib/pkg/rawmessage/writer.go)先分配 1 KiB，批量消息放不下且不超过 4 KiB 时扩到 4 KiB。保持原有刷写门槛，透传 [bytecounter.Writer.WriteBuffers](../../third_party/gortmplib/pkg/bytecounter/writer.go)。明文 TCP 上超过 4 KiB 的块直接将缓冲音频、块头、前缀与载荷通过 `net.Buffers`（`writev`）零拷贝写出；TLS 等不支持 `writev` 的连接仍借用 32 KiB 临时缓冲合并写出。服务端连接支持关闭媒体 AU 自动刷写并由上层排空队列后显式 `Flush()`，移除 replace 后自动回退为逐消息刷写。
+
+写入器按 RTMP 分块流 ID 保存独立的头压缩状态。常见的控制、命令、音频和视频通道直接索引八个指针槽，首次写入对应 ID 时才分配状态。ID 从 8 起使用按需创建的映射。普通消息和带独立载荷的消息共用查询逻辑，仍由原写锁保护，初始化时清空两组状态。见[交错写入与通道边界测试](../../third_party/gortmplib/pkg/rawmessage/writer_stream_fusion_test.go)。升级时可用 `go test -run '^$' -bench '^BenchmarkFusionPlayback$' -benchmem -count=6 github.com/bluenviron/gortmplib/pkg/message` 对照封装开销。
+
+单块写入在锁内复用最多四个切片描述符。已有缓冲空间足够时，将块头和消息前缀追加到待发送的音频后，与视频载荷一起交给 `writev`。空间不足时分开传递。写入可能移动 `net.Buffers` 的起始位置，必须在成功和失败后都清空原始描述符，避免持有上一帧。见[逐字节对照及写入微基准](../../third_party/gortmplib/pkg/message/vector_fusion_test.go)。基准使用预建音视频消息与计数写入器，未计入套接字、采集或读者调度。
+
+同一帧跨越多个 RTMP 分块时，明文 TCP 可将待发音频、首块头、前缀、分块载荷和重复的类型 3 续块头放入同一组写向量。临时向量从池中借用，每批最多 34 个切片，超出后继续分批发送。保持协商块大小、扩展时间戳和帧顺序，无需等待下一帧。启用逐块 ACK 检查、块大小低于 4 KiB、前缀占满首块或底层连接不支持向量写入时沿用原路径。
+
+升级时以单块、跨块和超过向量上限的帧对比实际字节。分别检查时间戳回退、扩展时间戳、关闭连接时的写错误和已交付帧的所有权。评估大帧收益时同时记录码率、跨块帧比例和接收帧间隔。
 
 ### MP4 字段初始化
 
