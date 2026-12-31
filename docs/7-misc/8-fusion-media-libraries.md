@@ -6,15 +6,15 @@
 
 根目录 [go.mod](../../go.mod) 对指定版本做本地替换。七个目录保留对应发行版的库源文件、go.mod、go.sum、MIT 许可证和新增的回归测试，排除命令行工具、示例、脚本和上游测试素材。Go 模块缓存保持原样。原模块校验值固定在[检查脚本](../../scripts/check-media-libs.py)中。
 
-| 上游版本                                                       | 本地改动                                          |
-| -------------------------------------------------------------- | ------------------------------------------------- |
-| [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、加权队列、RTCP、RTP 分片复用 |
-| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲 |
-| [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                 |
-| [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                           |
-| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传       |
+| 上游版本                                                       | 本地改动                                                            |
+| -------------------------------------------------------------- | ------------------------------------------------------------------- |
+| [gortsplib/v5 v5.8.0](../../third_party/gortsplib/go.mod)      | RTSP 读写与会话调度、加权队列、RTCP、RTP 分片复用                   |
+| [gortmplib v1.0.7](../../third_party/gortmplib/go.mod)         | 播放响应、栈上消息前缀、`writev` 分块、批量刷写、接收缓冲           |
+| [go-mp4 v1.8.0](../../third_party/go-mp4/go.mod)               | 按需构建 MP4 字段                                                   |
+| [mediacommon/v2 v2.11.0](../../third_party/mediacommon/go.mod) | Annex-B 与 MPEG-TS 写入                                             |
+| [interceptor v0.1.53](../../third_party/interceptor/go.mod)    | 共享载荷 NACK 缓存、延迟 RTX 封装与重复重传                         |
 | [gosrt v0.14.0](../../third_party/gosrt/go.mod)                | UDP 控制信息、零二次拷贝发送、共享定时器、环形发送队列与 Linux 批写 |
-| [gohlslib/v2 v2.4.10](../../third_party/gohlslib/go.mod)       | 内存分片写出与 TS 存储                            |
+| [gohlslib/v2 v2.4.10](../../third_party/gohlslib/go.mod)       | 内存分片写出与 TS 存储                                              |
 
 ### RTSP 缓冲区所有权
 

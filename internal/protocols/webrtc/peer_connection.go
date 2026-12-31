@@ -144,10 +144,21 @@ func registerInterceptors(
 ) error {
 	if publish {
 		// Outbound-only (WHEP) peers do not receive remote RTP tracks, so skip
-		// the NACK generator and TWCC receiver loop. Use a bounded NACK responder
+		// the NACK generator and TWCC receiver loop while preserving the SDP
+		// feedback and extension negotiation. Use a bounded NACK responder
 		// that shares immutable RTP payloads across readers when supported.
 		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack"}, webrtc.RTPCodecTypeVideo)
 		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack", Parameter: "pli"}, webrtc.RTPCodecTypeVideo)
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBTransportCC}, webrtc.RTPCodecTypeVideo)
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBTransportCC}, webrtc.RTPCodecTypeAudio)
+		for _, typ := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+			if err := mediaEngine.RegisterHeaderExtension(
+				webrtc.RTPHeaderExtensionCapability{URI: twccExtensionURI},
+				typ,
+			); err != nil {
+				return err
+			}
+		}
 
 		responderFactory, err := nack.NewResponderInterceptor(nack.ResponderSize(256))
 		if err != nil {
