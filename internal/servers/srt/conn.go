@@ -113,6 +113,7 @@ type conn struct {
 	expiresAt *time.Time
 	sconn     srt.Conn
 	reader    *stream.Reader
+	sharedSub *sharedSubscriber
 }
 
 func (c *conn) initialize() {
@@ -381,6 +382,47 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group, st
 		return fmt.Errorf("terminated")
 	})
 
+	// disable read deadline
+	sconn.SetReadDeadline(time.Time{})
+
+	if !c.dumpPackets && !res.Stream.HasGOPCache() {
+		sub, subErr := c.parent.subscribeSharedMuxer(res.Stream, sconn, time.Duration(c.writeTimeout))
+		if subErr != nil {
+			return subErr
+		}
+		defer sub.Close()
+
+		c.mutex.Lock()
+		c.state = defs.APISRTConnStateRead
+		c.pathName = streamID.path
+		c.query = streamID.query
+		c.user = res.AuthRes.User
+		c.expiresAt = res.AuthRes.ExpiresAt
+		c.sconn = sconn
+		c.sharedSub = sub
+		c.mutex.Unlock()
+
+		c.Log(logger.Info, "is reading from path '%s', %s",
+			res.Path.Name(), defs.FormatsInfo(sub.Formats()))
+
+		onUnreadHook := hooks.OnRead(hooks.OnReadParams{
+			Logger:          c,
+			ExternalCmdPool: c.externalCmdPool,
+			Conf:            res.Path.SafeConf(),
+			ExternalCmdEnv:  res.Path.ExternalCmdEnv(),
+			Reader:          *c.APIReaderDescribe(),
+			Query:           streamID.query,
+		})
+		defer onUnreadHook()
+
+		select {
+		case err = <-sub.Error():
+			return err
+		case <-errGroupCtx.Done():
+			return fmt.Errorf("terminated")
+		}
+	}
+
 	bw := bufio.NewWriterSize(sconn, srtMaxPayloadSize(c.udpMaxPayloadSize))
 
 	r := &stream.Reader{FrameVideo: true, CameraSource: res.Stream.CameraSource, Parent: c}
@@ -411,9 +453,6 @@ func (c *conn) runRead(errGroupCtx context.Context, errGroup *errgroup.Group, st
 		Query:           streamID.query,
 	})
 	defer onUnreadHook()
-
-	// disable read deadline
-	sconn.SetReadDeadline(time.Time{})
 
 	res.Stream.AddLiveReader(r, streamID.query)
 	defer res.Stream.RemoveReader(r)
@@ -522,6 +561,8 @@ func (c *conn) apiItem() *defs.APISRTConn {
 
 	if c.reader != nil {
 		item.OutboundFramesDiscarded = c.reader.OutboundFramesDiscarded()
+	} else if c.sharedSub != nil {
+		item.OutboundFramesDiscarded = c.sharedSub.OutboundFramesDiscarded()
 	}
 
 	return item

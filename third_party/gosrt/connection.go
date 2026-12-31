@@ -205,6 +205,8 @@ type srtConn struct {
 	// Queue for packets that are written with writePacket() and will be send to the network
 	writeQueue       chan packet.Packet
 	writePayloadSize int
+	directWrite      bool
+	sharedTicker     bool
 
 	// Queue for packets that will be read locally with ReadPacket()
 	readQueue  chan packet.Packet
@@ -265,6 +267,7 @@ type srtConnConfig struct {
 	onSend                      func(p packet.Packet)
 	onShutdown                  func(*srtConn)
 	logger                      Logger
+	sharedTicker                bool
 }
 
 func newSRTConn(config srtConnConfig) *srtConn {
@@ -286,6 +289,8 @@ func newSRTConn(config srtConnConfig) *srtConn {
 		onSend:                      config.onSend,
 		onShutdown:                  config.onShutdown,
 		logger:                      config.logger,
+		directWrite:                 true,
+		sharedTicker:                config.sharedTicker,
 	}
 
 	if c.onSend == nil {
@@ -382,8 +387,12 @@ func newSRTConn(config srtConnConfig) *srtConn {
 	c.ctx, c.cancelCtx = context.WithCancel(context.Background())
 
 	go c.networkQueueReader(c.ctx)
-	go c.writeQueueReader(c.ctx)
-	go c.ticker(c.ctx)
+	if !c.directWrite {
+		go c.writeQueueReader(c.ctx)
+	}
+	if !c.sharedTicker {
+		go c.ticker(c.ctx)
+	}
 
 	c.debug.expectedRcvPacketSequenceNumber = c.initialPacketSequenceNumber
 	c.debug.expectedReadPacketSequenceNumber = c.initialPacketSequenceNumber
@@ -444,6 +453,17 @@ func (c *srtConn) Version() uint32 {
 	return c.version
 }
 
+// tickOnce drives one congestion-control tick using the given wall clock time.
+func (c *srtConn) tickOnce(t time.Time) {
+	if c.ctx.Err() != nil {
+		return
+	}
+	tickTime := uint64(t.Sub(c.start).Microseconds())
+
+	c.recv.Tick(c.tsbpdTimeBase + tickTime)
+	c.snd.Tick(tickTime)
+}
+
 // ticker invokes the congestion control in regular intervals with
 // the current connection time.
 func (c *srtConn) ticker(ctx context.Context) {
@@ -458,10 +478,7 @@ func (c *srtConn) ticker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case t := <-ticker.C:
-			tickTime := uint64(t.Sub(c.start).Microseconds())
-
-			c.recv.Tick(c.tsbpdTimeBase + tickTime)
-			c.snd.Tick(tickTime)
+			c.tickOnce(t)
 		}
 	}
 }
@@ -580,6 +597,24 @@ func (c *srtConn) Write(b []byte) (int, error) {
 	if c.writePayloadSize <= 0 {
 		return 0, io.ErrShortBuffer
 	}
+	if c.directWrite {
+		select {
+		case <-c.ctx.Done():
+			return 0, io.EOF
+		default:
+		}
+		ts := c.getTimestamp()
+		for remaining := b; len(remaining) > 0; {
+			n := min(len(remaining), c.writePayloadSize)
+			p := packet.NewPacket(nil)
+			p.SetData(remaining[:n])
+			remaining = remaining[n:]
+			p.Header().IsControlPacket = false
+			p.Header().PktTsbpdTime = ts
+			c.snd.Push(p)
+		}
+		return len(b), nil
+	}
 	// SetData copies into the packet's own storage. Avoid staging the
 	// entire input and then copying each chunk into a second scratch buffer.
 	for remaining := b; len(remaining) > 0; {
@@ -670,7 +705,9 @@ func (c *srtConn) pop(p packet.Packet) {
 		}
 		c.cryptoLock.Unlock()
 
-		c.log("data:send:dump", func() string { return p.Dump() })
+		if c.logger != nil && c.logger.HasTopic("data:send:dump") {
+			c.log("data:send:dump", func() string { return p.Dump() })
+		}
 	}
 
 	// Send the packet on the wire
@@ -864,7 +901,9 @@ func (c *srtConn) handleDataPacket(p packet.Packet) {
 
 	header.PktTsbpdTime = uint64(int64(c.tsbpdTimeBase+tsbpdTimeBaseOffset+uint64(header.Timestamp)+c.tsbpdDelay) + c.tsbpdPeerOffset + c.tsbpdDrift)
 
-	c.log("data:recv:dump", func() string { return p.Dump() })
+	if c.logger != nil && c.logger.HasTopic("data:recv:dump") {
+		c.log("data:recv:dump", func() string { return p.Dump() })
+	}
 
 	// As libsrt, packets that can't be decrypted and unencrypted packets on an encrypted
 	// connection are dropped.

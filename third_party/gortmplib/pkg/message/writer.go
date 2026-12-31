@@ -3,6 +3,7 @@ package message
 import (
 	"io"
 	"sync"
+	"time"
 
 	"github.com/bluenviron/gortmplib/pkg/bytecounter"
 	"github.com/bluenviron/gortmplib/pkg/rawmessage"
@@ -51,36 +52,75 @@ func (w *Writer) SetAcknowledgeValue(v uint32) {
 	w.rmw.SetAcknowledgeValue(v)
 }
 
+// SetAutoFlush controls whether media AU writes flush immediately.
+func (w *Writer) SetAutoFlush(v bool) {
+	w.rmw.SetAutoFlush(v)
+}
+
+// Flush writes any buffered media data to the underlying writer.
+func (w *Writer) Flush() error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return w.rmw.Flush()
+}
+
 // Write writes a message. It is safe to call it concurrently.
 func (w *Writer) Write(msg Message) error {
 	// this is necessary to synchronize rmw.Write with SetChunkSize and SetWindowAckSize.
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
-	// Marshal only the five-byte video prefix. The caller's AU remains
-	// immutable and is borrowed until the synchronous write returns.
+	// Marshal only the five-byte video prefix on the stack. The caller's AU
+	// remains immutable and is borrowed until the synchronous write returns.
 	if v, ok := msg.(*Video); ok && v.FrameType != VideoFrameTypeCommand &&
 		v.Type == 0 && v.PacketType == VideoPacketTypeAU && len(v.AU) != 0 {
-		header := *v
-		header.AU = nil
-		raw, err := header.marshal()
-		if err != nil {
-			return err
+		frameType := v.FrameType
+		if frameType == 0 {
+			if v.IsKeyFrame {
+				frameType = VideoFrameTypeKeyFrame
+			} else {
+				frameType = VideoFrameTypeInterFrame
+			}
 		}
-		return w.rmw.WriteWithPayload(raw, v.AU)
+		tmp := uint32(v.PTSDelta / time.Millisecond)
+		var prefix [5]byte
+		prefix[0] = uint8(frameType)<<4 | v.Codec
+		prefix[1] = uint8(v.PacketType)
+		prefix[2] = uint8(tmp >> 16)
+		prefix[3] = uint8(tmp >> 8)
+		prefix[4] = uint8(tmp)
+		raw := rawmessage.Message{
+			ChunkStreamID:   v.ChunkStreamID,
+			Timestamp:       v.DTS,
+			Type:            uint8(TypeVideo),
+			MessageStreamID: v.MessageStreamID,
+			Body:            prefix[:],
+		}
+		return w.rmw.WriteWithPayload(&raw, v.AU)
 	}
 
-	// As with video, marshal only the codec prefix. AAC configuration and
-	// empty messages must retain the original marshal path.
+	// As with video, marshal only the 1- or 2-byte codec prefix on the stack.
+	// AAC configuration and empty messages retain the original marshal path.
 	if a, ok := msg.(*Audio); ok && a.Codec != 0 && len(a.AU) != 0 &&
 		(a.Codec != CodecMPEG4Audio || a.AACType == AudioAACTypeAU) {
-		header := *a
-		header.AU = nil
-		raw, err := header.marshal()
-		if err != nil {
-			return err
+		var prefix [2]byte
+		prefix[0] = a.Codec<<4 | byte(a.Rate)<<2 | byte(a.Depth)<<1
+		if a.IsStereo {
+			prefix[0] |= 1
 		}
-		return w.rmw.WriteWithPayload(raw, a.AU)
+		body := prefix[:1]
+		if a.Codec == CodecMPEG4Audio {
+			prefix[1] = uint8(a.AACType)
+			body = prefix[:2]
+		}
+		raw := rawmessage.Message{
+			ChunkStreamID:   a.ChunkStreamID,
+			Timestamp:       a.DTS,
+			Type:            uint8(TypeAudio),
+			MessageStreamID: a.MessageStreamID,
+			Body:            body,
+		}
+		return w.rmw.WriteWithPayload(&raw, a.AU)
 	}
 
 	raw, err := msg.marshal()

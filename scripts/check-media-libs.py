@@ -21,13 +21,13 @@ MODULES = {
         "github.com/datarhei/gosrt",
         "v0.14.0",
         "h1:SDj+hBtiaUf3fRsz7ZK0nQenAnfTSo5GLopKd9YyI5k=",
-        {"connection.go", "packet_conn.go"},
+        {"conn_request.go", "connection.go", "packet_conn.go", "listen.go", "packet/packet.go", "congestion/live/send.go"},
     ),
     "interceptor": (
         "github.com/pion/interceptor",
         "v0.1.53",
         "h1:W00SNb3dy49iduRTFcXm5uy9nSF3nNp+QiHjWQOAEjA=",
-        {"internal/rtpbuffer/packet_factory.go", "internal/rtpbuffer/retainable_packet.go"},
+        {"internal/rtpbuffer/packet_factory.go", "internal/rtpbuffer/retainable_packet.go", "pkg/nack/responder_interceptor.go"},
     ),
     "mediacommon": (
         "github.com/bluenviron/mediacommon/v2",
@@ -70,7 +70,14 @@ MODULES = {
         "github.com/bluenviron/gortmplib",
         "v1.0.7",
         "h1:eCX4fSxofp7+SqQbCplccTbpMwbX9EgrPOYK+64GPiw=",
-        {"server_conn.go", "pkg/message/writer.go", "pkg/rawmessage/reader.go", "pkg/rawmessage/writer.go"},
+        {
+            "server_conn.go",
+            "pkg/bytecounter/writer.go",
+            "pkg/message/readwriter.go",
+            "pkg/message/writer.go",
+            "pkg/rawmessage/reader.go",
+            "pkg/rawmessage/writer.go",
+        },
     ),
 }
 

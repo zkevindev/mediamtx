@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/errordumper"
@@ -76,6 +78,8 @@ type streamFormat struct {
 	muxerViewers int
 	audio        *sharedAudio
 	gopCache     *gopCache
+	dtsH264      *h264.DTSExtractor
+	dtsH265      *h265.DTSExtractor
 
 	timeInitialized bool
 	lastPTS         time.Duration

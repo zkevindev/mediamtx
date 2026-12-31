@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
@@ -41,6 +42,15 @@ type Muxer interface {
 	WriteHeader() error
 }
 
+// SharedStream handles live fan-out for a format that shares muxing per Stream.
+type SharedStream interface {
+	Formats() []format.Format
+	HEVCMode() string
+	Dropped() uint64
+	Serve(ctx context.Context, w http.ResponseWriter) error
+	Close()
+}
+
 // Format describes the media format and its reader identity.
 type Format struct {
 	Name       string
@@ -48,6 +58,7 @@ type Format struct {
 	Protocol   auth.Protocol
 	ReaderType defs.APIPathReaderType
 	NewMuxer   func(http.ResponseWriter) Muxer
+	NewShared  func(*stream.Stream, logger.Writer) (SharedStream, error)
 }
 
 // Config holds the protocol-specific settings of one listener.
@@ -209,13 +220,59 @@ func (s *Server) onRequest(ctx *gin.Context) {
 		return
 	}
 
-	r := &stream.Reader{CameraSource: res.Stream.CameraSource, Parent: c, AVCCVideo: true}
 	writer := &protocolstats.Response{ResponseWriter: ctx.Writer}
+
+	if s.Format.NewShared != nil && !res.Stream.HasGOPCache() {
+		shared, sharedErr := s.Format.NewShared(res.Stream, s)
+		if sharedErr != nil {
+			c.Log(logger.Warn, "%v", sharedErr)
+			ctx.Status(http.StatusUnsupportedMediaType)
+			return
+		}
+		defer shared.Close()
+
+		ctx.Header("Cache-Control", "no-store")
+		ctx.Header("X-Accel-Buffering", "no")
+
+		formats := shared.Formats()
+		c.Log(logger.Info, "is reading from path '%s', %s", name, defs.FormatsInfo(formats))
+		onUnread := hooks.OnRead(hooks.OnReadParams{
+			Logger:          c,
+			ExternalCmdPool: s.ExternalCmdPool,
+			Conf:            res.Path.SafeConf(),
+			ExternalCmdEnv:  res.Path.ExternalCmdEnv(),
+			Reader:          *c.APIReaderDescribe(),
+			Query:           req.URL.RawQuery,
+		})
+		defer onUnread()
+
+		info := protocolstats.Connection{
+			ID: c.id.String(), Type: string(c.readerType), Path: name, State: "read",
+			Created: time.Now(), RemoteAddr: httpp.RemoteAddr(ctx), Kickable: true,
+		}
+		for _, codec := range formatlabel.FormatsToLabels(formats) {
+			info.Codecs = append(info.Codecs, string(codec))
+			if codec == formatlabel.H265 {
+				info.HEVCMode = shared.HEVCMode()
+			}
+		}
+		defer s.Stats.Track(req, writer, info, shared.Dropped, cancel)()
+
+		if serveErr := shared.Serve(readerCtx, writer); serveErr != nil && readerCtx.Err() == nil {
+			c.Log(logger.Warn, "stream ended: %v", serveErr)
+		}
+		return
+	}
+
+	r := &stream.Reader{CameraSource: res.Stream.CameraSource, Parent: c, AVCCVideo: true}
 	m := s.Format.NewMuxer(writer)
 	if err = m.Initialize(res.Stream.OrigDesc, r); err != nil {
 		c.Log(logger.Warn, "%v", err)
 		ctx.Status(http.StatusUnsupportedMediaType)
 		return
+	}
+	if df, hasDeferred := m.(interface{ EnableDeferredFlush() func() error }); hasDeferred {
+		r.Flush = df.EnableDeferredFlush()
 	}
 
 	ctx.Header("Cache-Control", "no-store")

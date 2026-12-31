@@ -3,6 +3,9 @@ package webrtc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
@@ -103,30 +107,86 @@ func ridIndexByMedia(media *sdp.MediaDescription) map[string]int {
 	return ret
 }
 
+var (
+	sharedCertMu      sync.Mutex
+	sharedCert        *webrtc.Certificate
+	sharedCertCreated time.Time
+)
+
+func getSharedCertificate() (webrtc.Certificate, error) {
+	sharedCertMu.Lock()
+	defer sharedCertMu.Unlock()
+
+	if sharedCert != nil && time.Since(sharedCertCreated) < 24*time.Hour {
+		return *sharedCert, nil
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return webrtc.Certificate{}, err
+	}
+	cert, err := webrtc.GenerateCertificate(key)
+	if err != nil {
+		return webrtc.Certificate{}, err
+	}
+	sharedCert = cert
+	sharedCertCreated = time.Now()
+	return *cert, nil
+}
+
 // * skip ConfigureRTCPReports
 // * add statsInterceptor
 func registerInterceptors(
 	mediaEngine *webrtc.MediaEngine,
 	interceptorRegistry *interceptor.Registry,
+	publish bool,
 	onStatsInterceptor func(s *statsInterceptor),
 ) error {
-	err := webrtc.ConfigureNack(mediaEngine, interceptorRegistry)
-	if err != nil {
-		return err
-	}
+	if publish {
+		// Outbound-only (WHEP) peers do not receive remote RTP tracks, so skip
+		// the NACK generator and TWCC receiver loop while preserving the SDP
+		// feedback and extension negotiation. Use a bounded NACK responder
+		// that shares immutable RTP payloads across readers when supported.
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack"}, webrtc.RTPCodecTypeVideo)
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: "nack", Parameter: "pli"}, webrtc.RTPCodecTypeVideo)
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBTransportCC}, webrtc.RTPCodecTypeVideo)
+		mediaEngine.RegisterFeedback(webrtc.RTCPFeedback{Type: webrtc.TypeRTCPFBTransportCC}, webrtc.RTPCodecTypeAudio)
+		for _, typ := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+			if err := mediaEngine.RegisterHeaderExtension(
+				webrtc.RTPHeaderExtensionCapability{URI: twccExtensionURI},
+				typ,
+			); err != nil {
+				return err
+			}
+		}
 
-	err = webrtc.ConfigureSimulcastExtensionHeaders(mediaEngine)
-	if err != nil {
-		return err
-	}
+		responderFactory, err := nack.NewResponderInterceptor(nack.ResponderSize(256))
+		if err != nil {
+			return err
+		}
+		if shared, ok := any(responderFactory).(interface{ UseSharedPayloads() }); ok {
+			shared.UseSharedPayloads()
+		}
+		interceptorRegistry.Add(responderFactory)
+	} else {
+		err := webrtc.ConfigureNack(mediaEngine, interceptorRegistry)
+		if err != nil {
+			return err
+		}
 
-	err = webrtc.ConfigureTWCCSender(mediaEngine, interceptorRegistry)
-	if err != nil {
-		return err
+		err = webrtc.ConfigureSimulcastExtensionHeaders(mediaEngine)
+		if err != nil {
+			return err
+		}
+
+		err = webrtc.ConfigureTWCCSender(mediaEngine, interceptorRegistry)
+		if err != nil {
+			return err
+		}
 	}
 
 	for _, typ := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
-		err = mediaEngine.RegisterHeaderExtension(
+		err := mediaEngine.RegisterHeaderExtension(
 			webrtc.RTPHeaderExtensionCapability{URI: absCaptureTimeExtensionURI},
 			typ,
 			webrtc.RTPTransceiverDirectionSendonly)
@@ -354,10 +414,16 @@ func (co *PeerConnection) Start() error {
 	err := registerInterceptors(
 		mediaEngine,
 		interceptorRegistry,
+		co.Publish,
 		func(s *statsInterceptor) {
 			co.statsInterceptor = s
 		},
 	)
+	if err != nil {
+		return err
+	}
+
+	cert, err := getSharedCertificate()
 	if err != nil {
 		return err
 	}
@@ -368,7 +434,8 @@ func (co *PeerConnection) Start() error {
 		webrtc.WithInterceptorRegistry(interceptorRegistry))
 
 	co.wr, err = api.NewPeerConnection(webrtc.Configuration{
-		ICEServers: co.ICEServers,
+		ICEServers:   co.ICEServers,
+		Certificates: []webrtc.Certificate{cert},
 	})
 	if err != nil {
 		return err

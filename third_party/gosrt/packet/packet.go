@@ -243,38 +243,70 @@ type PacketHeader struct {
 	DestinationSocketId uint32
 }
 
+const (
+	headerSize      = 16
+	defaultWireSize = headerSize + MAX_PAYLOAD_SIZE
+)
+
 type pkt struct {
 	header PacketHeader
 
-	payload *bytes.Buffer
+	buf        *[]byte
+	payloadLen int
 }
 
-type pool struct {
-	pool sync.Pool
+var wireBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultWireSize)
+		return &b
+	},
 }
 
-func newPool() *pool {
-	return &pool{
-		pool: sync.Pool{
-			New: func() any {
-				return new(bytes.Buffer)
-			},
-		},
+func getWireBuf() *[]byte {
+	return wireBufPool.Get().(*[]byte)
+}
+
+func putWireBuf(b *[]byte) {
+	if cap(*b) == defaultWireSize {
+		*b = (*b)[:defaultWireSize]
+		wireBufPool.Put(b)
 	}
 }
 
-func (p *pool) Get() *bytes.Buffer {
-	b := p.pool.Get().(*bytes.Buffer)
-	b.Reset()
-
+func (p *pkt) ensureCapacity(need int) []byte {
+	total := headerSize + need
+	b := *p.buf
+	if cap(b) < total {
+		nb := make([]byte, total)
+		if p.payloadLen > 0 {
+			copy(nb[headerSize:], b[headerSize:headerSize+p.payloadLen])
+		}
+		putWireBuf(p.buf)
+		p.buf = &nb
+		return nb
+	}
+	b = b[:total]
+	*p.buf = b
 	return b
 }
 
-func (p *pool) Put(b *bytes.Buffer) {
-	p.pool.Put(b)
+func (p *pkt) appendPayload(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	b := p.ensureCapacity(p.payloadLen + len(data))
+	copy(b[headerSize+p.payloadLen:], data)
+	p.payloadLen += len(data)
 }
 
-var payloadPool *pool = newPool()
+type pktPayloadWriter struct {
+	p *pkt
+}
+
+func (w *pktPayloadWriter) Write(b []byte) (int, error) {
+	w.p.appendPayload(b)
+	return len(b), nil
+}
 
 func NewPacketFromData(addr net.Addr, rawdata []byte) (Packet, error) {
 	p := NewPacket(addr)
@@ -299,19 +331,20 @@ func NewPacket(addr net.Addr) Packet {
 			KeyBaseEncryptionFlag: UnencryptedPacket,
 			MessageNumber:         1,
 		},
-		payload: payloadPool.Get(),
+		buf: getWireBuf(),
 	}
 
 	return p
 }
 
 func (p *pkt) Decommission() {
-	if p.payload == nil {
+	if p.buf == nil {
 		return
 	}
 
-	payloadPool.Put(p.payload)
-	p.payload = nil
+	putWireBuf(p.buf)
+	p.buf = nil
+	p.payloadLen = 0
 }
 
 func (p pkt) String() string {
@@ -342,8 +375,11 @@ func (p pkt) String() string {
 func (p *pkt) Clone() Packet {
 	clone := *p
 
-	clone.payload = payloadPool.Get()
-	clone.payload.Write(p.payload.Bytes())
+	clone.buf = getWireBuf()
+	clone.payloadLen = 0
+	if p.buf != nil && p.payloadLen > 0 {
+		clone.SetData((*p.buf)[headerSize : headerSize+p.payloadLen])
+	}
 
 	return &clone
 }
@@ -353,16 +389,24 @@ func (p *pkt) Header() *PacketHeader {
 }
 
 func (p *pkt) SetData(data []byte) {
-	p.payload.Reset()
-	p.payload.Write(data)
+	p.payloadLen = 0
+	if len(data) == 0 {
+		return
+	}
+	b := p.ensureCapacity(len(data))
+	copy(b[headerSize:], data)
+	p.payloadLen = len(data)
 }
 
 func (p *pkt) Data() []byte {
-	return p.payload.Bytes()
+	if p.buf == nil {
+		return nil
+	}
+	return (*p.buf)[headerSize : headerSize+p.payloadLen]
 }
 
 func (p *pkt) Len() uint64 {
-	return uint64(p.payload.Len())
+	return uint64(p.payloadLen)
 }
 
 func (p *pkt) Unmarshal(data []byte) error {
@@ -388,22 +432,19 @@ func (p *pkt) Unmarshal(data []byte) error {
 	p.header.Timestamp = binary.BigEndian.Uint32(data[8:])
 	p.header.DestinationSocketId = binary.BigEndian.Uint32(data[12:])
 
-	p.payload.Reset()
-	p.payload.Write(data[16:])
+	p.SetData(data[16:])
 
 	return nil
 }
 
-func (p *pkt) Marshal(w io.Writer) error {
-	if w == nil {
-		return fmt.Errorf("invalid writer")
+// MarshalBytes writes the 16-byte SRT header directly in front of the payload
+// and returns the full wire slice without copying the payload.
+func (p *pkt) MarshalBytes() ([]byte, error) {
+	if p.buf == nil {
+		return nil, fmt.Errorf("invalid payload")
 	}
 
-	var buffer [16]byte
-
-	if p.payload == nil {
-		return fmt.Errorf("invalid payload")
-	}
+	buffer := (*p.buf)[:headerSize+p.payloadLen]
 
 	if p.header.IsControlPacket {
 		binary.BigEndian.PutUint16(buffer[0:], p.header.ControlType.Value()) // control type
@@ -433,10 +474,21 @@ func (p *pkt) Marshal(w io.Writer) error {
 	binary.BigEndian.PutUint32(buffer[8:], p.header.Timestamp)            // timestamp
 	binary.BigEndian.PutUint32(buffer[12:], p.header.DestinationSocketId) // destination socket ID
 
-	w.Write(buffer[0:])
-	w.Write(p.payload.Bytes())
+	return buffer, nil
+}
 
-	return nil
+func (p *pkt) Marshal(w io.Writer) error {
+	if w == nil {
+		return fmt.Errorf("invalid writer")
+	}
+
+	buffer, err := p.MarshalBytes()
+	if err != nil {
+		return err
+	}
+
+	_, err = w.Write(buffer)
+	return err
 }
 
 func (p *pkt) Dump() string {
@@ -451,8 +503,8 @@ func (p *pkt) MarshalCIF(c CIF) error {
 		return fmt.Errorf("packet is not a control packet")
 	}
 
-	p.payload.Reset()
-	return c.Marshal(p.payload)
+	p.payloadLen = 0
+	return c.Marshal(&pktPayloadWriter{p: p})
 }
 
 func (p *pkt) UnmarshalCIF(c CIF) error {
@@ -460,7 +512,7 @@ func (p *pkt) UnmarshalCIF(c CIF) error {
 		return nil
 	}
 
-	return c.Unmarshal(p.payload.Bytes())
+	return c.Unmarshal(p.Data())
 }
 
 // CIF reepresents a control information field

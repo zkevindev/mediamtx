@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/abema/go-mp4"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
@@ -41,19 +44,43 @@ const (
 	tagVideo = 9
 )
 
+var flvWritePool = sync.Pool{New: func() any { return new([]byte) }}
+
+func appendFLVTag(dst []byte, typ byte, ts int64, prefix, data []byte) ([]byte, error) {
+	size := len(prefix) + len(data)
+	if size > 0xffffff {
+		return dst, fmt.Errorf("FLV tag too large: %d bytes", size)
+	}
+	dst = slices.Grow(dst, 11+size+4)
+	dst = append(dst,
+		typ, byte(size>>16), byte(size>>8), byte(size),
+		byte(ts>>16), byte(ts>>8), byte(ts), byte(ts>>24), 0, 0, 0,
+	)
+	dst = append(dst, prefix...)
+	dst = append(dst, data...)
+	dst = binary.BigEndian.AppendUint32(dst, uint32(11+size))
+	return dst, nil
+}
+
 // The stream reader serializes audio and video callbacks for each connection.
 type muxer struct {
-	w           http.ResponseWriter
-	tagHeader   [19]byte // 11 bytes plus up to 8 bytes of codec-specific data
-	enhanced    bool
-	hevcParams  flv.HEVCParams
-	audio       *format.MPEG4Audio
-	audioConfig []byte
-	sps, pps    []byte
-	extract     func([][]byte, int64) (int64, error)
-	batching    bool
-	started     bool
-	startMS     int64
+	w             http.ResponseWriter
+	rc            *http.ResponseController
+	tagHeader     [19]byte // 11 bytes plus up to 8 bytes of codec-specific data
+	tagBuf        [4096]byte
+	pendingAudio  []byte
+	enhanced      bool
+	hevcParams    flv.HEVCParams
+	audio         *format.MPEG4Audio
+	audioConfig   []byte
+	sps, pps      []byte
+	extract       func([][]byte, int64) (int64, error)
+	batching      bool
+	deferredFlush bool
+	needFlush     bool
+	lastFlush     time.Time
+	started       bool
+	startMS       int64
 }
 
 func (m *muxer) HEVCMode() string {
@@ -95,6 +122,44 @@ func (m *muxer) Initialize(desc *description.Session, r *stream.Reader) error {
 	return nil
 }
 
+func (m *muxer) responseController() *http.ResponseController {
+	if m.rc == nil {
+		m.rc = http.NewResponseController(m.w)
+	}
+	return m.rc
+}
+
+// EnableDeferredFlush lets stream.Reader flush once after draining ready items.
+// When a video track is present, small audio tags piggyback on the next video
+// frame (up to 60ms) and are written together in a single HTTP chunk.
+func (m *muxer) EnableDeferredFlush() func() error {
+	m.deferredFlush = true
+	return func() error {
+		if !m.needFlush {
+			return nil
+		}
+		if len(m.pendingAudio) != 0 {
+			if _, err := m.w.Write(m.pendingAudio); err != nil {
+				m.pendingAudio = m.pendingAudio[:0]
+				return err
+			}
+			m.pendingAudio = m.pendingAudio[:0]
+		}
+		m.needFlush = false
+		m.lastFlush = time.Now()
+		return m.responseController().Flush()
+	}
+}
+
+func (m *muxer) flushPendingAudio() error {
+	if len(m.pendingAudio) == 0 {
+		return nil
+	}
+	_, err := m.w.Write(m.pendingAudio)
+	m.pendingAudio = m.pendingAudio[:0]
+	return err
+}
+
 func (m *muxer) WriteHeader() error {
 	m.w.Header().Set("Content-Type", "video/x-flv")
 	var flags byte
@@ -105,17 +170,21 @@ func (m *muxer) WriteHeader() error {
 		flags |= 4
 	}
 	// FLV v1 header and PreviousTagSize0.
-	_, err := m.w.Write([]byte{'F', 'L', 'V', 1, flags, 0, 0, 0, 9, 0, 0, 0, 0})
+	header := [13]byte{'F', 'L', 'V', 1, flags, 0, 0, 0, 9, 0, 0, 0, 0}
+	_, err := m.w.Write(header[:])
 	if err != nil {
 		return err
 	}
 	if m.audio != nil {
-		err = m.writeTag(tagAudio, 0, []byte{0xaf, 0}, m.audioConfig)
+		audioCfgPrefix := [2]byte{0xaf, 0}
+		err = m.writeTag(tagAudio, 0, audioCfgPrefix[:], m.audioConfig)
 		if err != nil {
 			return err
 		}
 	}
-	return http.NewResponseController(m.w).Flush()
+	m.needFlush = false
+	m.lastFlush = time.Now()
+	return m.responseController().Flush()
 }
 
 func (m *muxer) writeTag(typ byte, ts int64, prefix, data []byte) error {
@@ -124,12 +193,76 @@ func (m *muxer) writeTag(typ byte, ts int64, prefix, data []byte) error {
 		return fmt.Errorf("FLV tag too large: %d bytes", size)
 	}
 
-	// DataSize and the low part of Timestamp are 24-bit big-endian fields.
-	m.tagHeader = [19]byte{
-		typ, byte(size >> 16), byte(size >> 8), byte(size),
-		byte(ts >> 16), byte(ts >> 8), byte(ts), byte(ts >> 24), 0, 0, 0,
+	if m.deferredFlush && len(m.pendingAudio) != 0 {
+		bufp := flvWritePool.Get().(*[]byte)
+		buf := (*bufp)[:0]
+		buf = append(buf, m.pendingAudio...)
+		m.pendingAudio = m.pendingAudio[:0]
+		var err error
+		buf, err = appendFLVTag(buf, typ, ts, prefix, data)
+		if err != nil {
+			if cap(buf) <= 256<<10 {
+				*bufp = buf[:0]
+				flvWritePool.Put(bufp)
+			}
+			return err
+		}
+		_, err = m.w.Write(buf)
+		if cap(buf) <= 256<<10 {
+			*bufp = buf[:0]
+			flvWritePool.Put(bufp)
+		}
+		return err
 	}
-	if _, err := m.w.Write(append(m.tagHeader[:11], prefix...)); err != nil {
+
+	total := 11 + size + 4
+	if total <= len(m.tagBuf) {
+		buf := m.tagBuf[:total]
+		buf[0] = typ
+		buf[1] = byte(size >> 16)
+		buf[2] = byte(size >> 8)
+		buf[3] = byte(size)
+		buf[4] = byte(ts >> 16)
+		buf[5] = byte(ts >> 8)
+		buf[6] = byte(ts)
+		buf[7] = byte(ts >> 24)
+		buf[8] = 0
+		buf[9] = 0
+		buf[10] = 0
+		copy(buf[11:], prefix)
+		copy(buf[11+len(prefix):], data)
+		binary.BigEndian.PutUint32(buf[11+size:], uint32(11+size))
+		_, err := m.w.Write(buf)
+		return err
+	}
+
+	if m.deferredFlush && total <= 256<<10 {
+		bufp := flvWritePool.Get().(*[]byte)
+		buf, err := appendFLVTag((*bufp)[:0], typ, ts, prefix, data)
+		if err == nil {
+			_, err = m.w.Write(buf)
+		}
+		if cap(buf) <= 256<<10 {
+			*bufp = buf[:0]
+			flvWritePool.Put(bufp)
+		}
+		return err
+	}
+
+	// DataSize and the low part of Timestamp are 24-bit big-endian fields.
+	m.tagHeader[0] = typ
+	m.tagHeader[1] = byte(size >> 16)
+	m.tagHeader[2] = byte(size >> 8)
+	m.tagHeader[3] = byte(size)
+	m.tagHeader[4] = byte(ts >> 16)
+	m.tagHeader[5] = byte(ts >> 8)
+	m.tagHeader[6] = byte(ts)
+	m.tagHeader[7] = byte(ts >> 24)
+	m.tagHeader[8] = 0
+	m.tagHeader[9] = 0
+	m.tagHeader[10] = 0
+	n := 11 + copy(m.tagHeader[11:], prefix)
+	if _, err := m.w.Write(m.tagHeader[:n]); err != nil {
 		return err
 	}
 	if _, err := m.w.Write(data); err != nil {
@@ -180,6 +313,11 @@ func (m *muxer) writeHEVCConfig(ts int64, params flv.HEVCParams) error {
 }
 
 func videoPrefix(hevc, enhanced, key bool, cts int64) []byte {
+	var dst [8]byte
+	return append([]byte(nil), fillVideoPrefix(&dst, hevc, enhanced, key, cts)...)
+}
+
+func fillVideoPrefix(dst *[8]byte, hevc, enhanced, key bool, cts int64) []byte {
 	frame := byte(0x20)
 	if key {
 		frame = 0x10
@@ -187,15 +325,33 @@ func videoPrefix(hevc, enhanced, key bool, cts int64) []byte {
 	if hevc && enhanced {
 		// Enhanced CodedFramesX omits the offset when DTS and PTS match.
 		if cts == 0 {
-			return []byte{0x83 | frame, 'h', 'v', 'c', '1'}
+			dst[0] = 0x83 | frame
+			dst[1] = 'h'
+			dst[2] = 'v'
+			dst[3] = 'c'
+			dst[4] = '1'
+			return dst[:5]
 		}
-		return []byte{0x81 | frame, 'h', 'v', 'c', '1', byte(cts >> 16), byte(cts >> 8), byte(cts)}
+		dst[0] = 0x81 | frame
+		dst[1] = 'h'
+		dst[2] = 'v'
+		dst[3] = 'c'
+		dst[4] = '1'
+		dst[5] = byte(cts >> 16)
+		dst[6] = byte(cts >> 8)
+		dst[7] = byte(cts)
+		return dst[:8]
 	}
 	codec := byte(7)
 	if hevc {
 		codec = 12
 	}
-	return []byte{frame | codec, 1, byte(cts >> 16), byte(cts >> 8), byte(cts)}
+	dst[0] = frame | codec
+	dst[1] = 1
+	dst[2] = byte(cts >> 16)
+	dst[3] = byte(cts >> 8)
+	dst[4] = byte(cts)
+	return dst[:5]
 }
 
 // During multi-GOP replay let net/http coalesce small tags and trailers
@@ -207,7 +363,12 @@ func (m *muxer) batchReplay(replay func() error) error {
 	if err != nil {
 		return err
 	}
-	return http.NewResponseController(m.w).Flush()
+	if err = m.flushPendingAudio(); err != nil {
+		return err
+	}
+	m.needFlush = false
+	m.lastFlush = time.Now()
+	return m.responseController().Flush()
 }
 
 func (m *muxer) writeVideo(u *unit.Unit) error {
@@ -219,14 +380,24 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	var params flv.HEVCParams
 	switch v := u.Payload.(type) {
 	case unit.PayloadH264:
-		au, key = v, h264.IsRandomAccess(v)
+		au = v
+		if u.HasVideoMeta {
+			key = u.RandomAccess
+		} else {
+			key = h264.IsRandomAccess(v)
+		}
 		// The stream prepends the current parameter sets to random access units.
 		if key && (len(v) < 3 || h264.NALUType(v[0][0]&0x1f) != h264.NALUTypeSPS ||
 			h264.NALUType(v[1][0]&0x1f) != h264.NALUTypePPS) {
 			return nil
 		}
 	case unit.PayloadH265:
-		au, key, hevc = v, h265.IsRandomAccess(v), true
+		au, hevc = v, true
+		if u.HasVideoMeta {
+			key = u.RandomAccess
+		} else {
+			key = h265.IsRandomAccess(v)
+		}
 		if key {
 			var ok bool
 			params, ok = flv.Params(au)
@@ -241,9 +412,15 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	if first && !key {
 		return nil
 	}
-	dts, err := m.extract(au, u.PTS)
-	if err != nil {
-		return err
+	var dts int64
+	if u.HasVideoMeta {
+		dts = u.DTS
+	} else {
+		var err error
+		dts, err = m.extract(au, u.PTS)
+		if err != nil {
+			return err
+		}
 	}
 	// Both video codecs use a 90 kHz clock. Keep a single origin for both tracks.
 	if !m.started {
@@ -251,6 +428,7 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 		m.startMS = dts / 90
 	}
 	var skip int
+	var err error
 	ts := dts/90 - m.startMS
 	if key {
 		if hevc {
@@ -272,19 +450,27 @@ func (m *muxer) writeVideo(u *unit.Unit) error {
 	if cts < -0x800000 || cts > 0x7fffff {
 		return fmt.Errorf("FLV composition time out of range: %d", cts)
 	}
-	if err = m.writeTag(tagVideo, ts, videoPrefix(hevc, m.enhanced, key, cts), data); err != nil {
+	var prefixBuf [8]byte
+	if err = m.writeTag(tagVideo, ts, fillVideoPrefix(&prefixBuf, hevc, m.enhanced, key, cts), data); err != nil {
 		return err
 	}
 	if m.batching && !first {
 		return nil
 	}
-	return http.NewResponseController(m.w).Flush()
+	if m.deferredFlush && !first {
+		m.needFlush = true
+		return nil
+	}
+	m.needFlush = false
+	m.lastFlush = time.Now()
+	return m.responseController().Flush()
 }
 
 func (m *muxer) writeAudio(u *unit.Unit) error {
 	if u.NilPayload() || (m.extract != nil && !m.started) {
 		return nil
 	}
+	audioPrefix := [2]byte{0xaf, 1}
 	for i, au := range u.Payload.(unit.PayloadMPEG4Audio) {
 		pts := u.PTS + int64(i)*mpeg4audio.SamplesPerAccessUnit
 		ms := pts * 1000 / int64(m.audio.ClockRate())
@@ -295,12 +481,29 @@ func (m *muxer) writeAudio(u *unit.Unit) error {
 		if ms < m.startMS {
 			continue
 		}
-		if err := m.writeTag(tagAudio, ms-m.startMS, []byte{0xaf, 1}, au); err != nil {
+		if m.deferredFlush && !m.batching && m.extract != nil {
+			var err error
+			m.pendingAudio, err = appendFLVTag(m.pendingAudio, tagAudio, ms-m.startMS, audioPrefix[:], au)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := m.writeTag(tagAudio, ms-m.startMS, audioPrefix[:], au); err != nil {
 			return err
 		}
 	}
 	if m.batching && m.extract != nil {
 		return nil
 	}
-	return http.NewResponseController(m.w).Flush()
+	if m.deferredFlush {
+		if m.extract == nil || len(m.pendingAudio) >= 2048 ||
+			m.lastFlush.IsZero() || time.Since(m.lastFlush) >= 60*time.Millisecond {
+			m.needFlush = true
+		}
+		return nil
+	}
+	m.needFlush = false
+	m.lastFlush = time.Now()
+	return m.responseController().Flush()
 }

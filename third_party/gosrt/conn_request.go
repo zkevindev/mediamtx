@@ -475,6 +475,7 @@ func (req *connRequest) Accept() (Conn, error) {
 		onSend:                      req.ln.send,
 		onShutdown:                  req.ln.handleShutdown,
 		logger:                      req.config.Logger,
+		sharedTicker:                true,
 	})
 
 	req.ln.log("connection:new", func() string { return fmt.Sprintf("%#08x (%s)", conn.SocketId(), conn.StreamId()) })

@@ -31,6 +31,8 @@ type OutboundTrack struct {
 	absCaptureTimeExtIDFilled bool
 	absCaptureTimeExtID       uint8
 	absCaptureTimeExtProfile  uint16
+	lastAbsTimeNTP            time.Time
+	lastAbsTimeBuf            []byte
 }
 
 func (t *OutboundTrack) isVideo() bool {
@@ -77,14 +79,9 @@ func (t *OutboundTrack) setup(p *PeerConnection) error {
 	go func() {
 		buf := make([]byte, 1500)
 		for {
-			n, _, err2 := sender.Read(buf)
+			_, _, err2 := sender.Read(buf)
 			if err2 != nil {
 				return
-			}
-
-			_, err2 = rtcp.Unmarshal(buf[:n])
-			if err2 != nil {
-				panic(err2)
 			}
 		}
 	}()
@@ -133,9 +130,15 @@ func (t *OutboundTrack) WriteRTPWithNTP(pkt *rtp.Packet, ntp time.Time) error {
 
 	// send the absolute timestamp of the packet to peers that asked for it
 	if t.absCaptureTimeExtID != 0 {
-		buf, err := rtp.NewAbsCaptureTimeExtension(ntp).Marshal()
-		if err != nil {
-			return err
+		buf := t.lastAbsTimeBuf
+		if len(buf) == 0 || !ntp.Equal(t.lastAbsTimeNTP) {
+			var err error
+			buf, err = rtp.NewAbsCaptureTimeExtension(ntp).Marshal()
+			if err != nil {
+				return err
+			}
+			t.lastAbsTimeNTP = ntp
+			t.lastAbsTimeBuf = buf
 		}
 
 		// SetExtension() picks the profile by payload size on packets without extensions,
@@ -145,7 +148,7 @@ func (t *OutboundTrack) WriteRTPWithNTP(pkt *rtp.Packet, ntp time.Time) error {
 			pkt.ExtensionProfile = t.absCaptureTimeExtProfile
 		}
 
-		err = pkt.SetExtensionWithProfile(t.absCaptureTimeExtID, buf, t.absCaptureTimeExtProfile)
+		err := pkt.SetExtensionWithProfile(t.absCaptureTimeExtID, buf, t.absCaptureTimeExtProfile)
 		if err != nil {
 			return err
 		}

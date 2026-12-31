@@ -9,13 +9,17 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
+const maxUDPSendBatch = 64
+
 // this is net.PacketConn with two additional methods
 // that allow to get and set local IP.
 type packetConn struct {
 	net.PacketConn
 
-	pc4 *ipv4.PacketConn
-	pc6 *ipv6.PacketConn
+	pc4      *ipv4.PacketConn
+	pc6      *ipv6.PacketConn
+	batchPC4 *ipv4.PacketConn
+	batchPC6 *ipv6.PacketConn
 
 	// listener.send holds sndMutex across writeToFrom. Cache just one
 	// encoded source address, independent of the number of peers.
@@ -26,6 +30,17 @@ type packetConn struct {
 func newPacketConn(wrapped net.PacketConn) *packetConn {
 	c := &packetConn{
 		PacketConn: wrapped,
+	}
+
+	if runtime.GOOS == "linux" {
+		if udp, ok := wrapped.(*net.UDPConn); ok {
+			if addr, aok := udp.LocalAddr().(*net.UDPAddr); aok && addr.IP != nil && addr.IP.To4() != nil {
+				c.batchPC4 = ipv4.NewPacketConn(wrapped)
+			} else {
+				c.batchPC6 = ipv6.NewPacketConn(wrapped)
+				c.batchPC4 = ipv4.NewPacketConn(wrapped)
+			}
+		}
 	}
 
 	// A socket bound to one unicast address already fixes the source IP.
@@ -48,6 +63,56 @@ func newPacketConn(wrapped net.PacketConn) *packetConn {
 	}
 
 	return c
+}
+
+func (c *packetConn) supportsBatch() bool {
+	return c.batchPC4 != nil || c.batchPC6 != nil
+}
+
+func (c *packetConn) oobFor(localAddr net.Addr) []byte {
+	if c.pc4 == nil && c.pc6 == nil {
+		return nil
+	}
+	src, ok := localAddr.(*net.UDPAddr)
+	if !ok || src == nil {
+		return nil
+	}
+	return c.sourceControl(src.IP)
+}
+
+func (c *packetConn) writeBatch(msgs []ipv4.Message) {
+	if len(msgs) == 0 {
+		return
+	}
+	if c.batchPC4 != nil {
+		for sent := 0; sent < len(msgs); {
+			n, err := c.batchPC4.WriteBatch(msgs[sent:], 0)
+			if err != nil || n == 0 {
+				for _, m := range msgs[sent:] {
+					if len(m.Buffers) > 0 {
+						_, _ = c.WriteTo(m.Buffers[0], m.Addr)
+					}
+				}
+				return
+			}
+			sent += n
+		}
+		return
+	}
+	if c.batchPC6 != nil {
+		for sent := 0; sent < len(msgs); {
+			n, err := c.batchPC6.WriteBatch(msgs[sent:], 0)
+			if err != nil || n == 0 {
+				for _, m := range msgs[sent:] {
+					if len(m.Buffers) > 0 {
+						_, _ = c.WriteTo(m.Buffers[0], m.Addr)
+					}
+				}
+				return
+			}
+			sent += n
+		}
+	}
 }
 
 func (c *packetConn) readFromTo(buffer []byte) (int, net.Addr, net.IP, error) {

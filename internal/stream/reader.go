@@ -29,6 +29,9 @@ type Reader struct {
 	// BatchReplay optionally wraps multi-GOP history on the reader goroutine.
 	// It must call replay synchronously and flush before live delivery starts.
 	BatchReplay func(replay func() error) error
+	// Flush optionally flushes buffered output after draining immediately
+	// available queued items on the reader goroutine.
+	Flush func() error
 	// SharedVideoRTP requests complete read-only H264/H265 packet sets.
 	// The RTSP session supplies its own sequence numbers and SSRC.
 	SharedVideoRTP bool
@@ -210,6 +213,9 @@ func (r *Reader) run(replay func() error) {
 	var err error
 	if replay != nil {
 		err = replay()
+		if err == nil && r.Flush != nil {
+			err = r.Flush()
+		}
 	}
 	if err == nil {
 		err = r.runInner()
@@ -226,7 +232,20 @@ type liveDelivery struct {
 	size   uint64
 }
 
+func alwaysPull(any) bool {
+	return true
+}
+
 func (r *Reader) runInner() error {
+	var tryPull func(func(any) bool) (any, bool)
+	if r.Flush != nil {
+		if tp, ok := any(r.buffer).(interface {
+			TryPullIf(func(any) bool) (any, bool)
+		}); ok {
+			tryPull = tp.TryPullIf
+		}
+	}
+
 	for {
 		cb, ok := r.buffer.Pull()
 		if !ok {
@@ -236,6 +255,23 @@ func (r *Reader) runInner() error {
 		err := r.deliver(cb)
 		if err != nil {
 			return err
+		}
+
+		if r.Flush != nil {
+			if tryPull != nil {
+				for range 16 {
+					next, hasNext := tryPull(alwaysPull)
+					if !hasNext {
+						break
+					}
+					if err = r.deliver(next); err != nil {
+						return err
+					}
+				}
+			}
+			if err = r.Flush(); err != nil {
+				return err
+			}
 		}
 	}
 }
