@@ -21,9 +21,12 @@ import (
 func TestFusionVideoFragments(t *testing.T) {
 	for _, vector := range []bool{true, false} {
 		for _, header := range [][]byte{{0x41}, {0x03, 0x0a}} {
-			for _, limit := range []int{1438, 64} {
+			for _, limit := range []int{1438, 64, 4084, 8180} {
 				for _, size := range []int{limit, limit + 1, len(header) + 2*(limit-len(header)-1), 71001} {
 					testFusionVideoFragments(t, vector, header, limit, size)
+				}
+				if limit > 1438 {
+					testFusionVideoFragments(t, vector, header, limit, limit-1)
 				}
 			}
 		}
@@ -44,6 +47,9 @@ func testFusionVideoFragments(t *testing.T, vector bool, header []byte, limit, s
 	sm.formats = map[uint8]*serverSessionFormat{97: f}
 	b := &interleavedBatch{vector: ss.tcpConn.bc.RTPBufferWriter()}
 	q := &playbackQueue{session: ss, batch: b}
+	if limit > 1438 {
+		q.packetSize = limit + 12
+	}
 	seq := uint16(65535)
 	ts := uint32(0x12345678)
 	nalu := make([]byte, size)
@@ -82,7 +88,11 @@ func testFusionVideoFragments(t *testing.T, vector bool, header []byte, limit, s
 	require.Equal(t, expected, out.data.Bytes())
 	require.Equal(t, original, nalu)
 	if vector {
-		require.Same(t, &nalu[len(header)], out.firstPayload)
+		offset := len(header)
+		if size < limit {
+			offset = 0
+		}
+		require.Same(t, &nalu[offset], out.firstPayload)
 	}
 	require.EqualValues(t, len(expected)-4*len(pkts), sm.bytesSent.Load())
 	require.EqualValues(t, len(expected), ss.tcpConn.bc.BytesSent())
@@ -91,7 +101,7 @@ func testFusionVideoFragments(t *testing.T, vector bool, header []byte, limit, s
 	require.Equal(t, seq+uint16(len(pkts)-1), stats.LastSequenceNumber)
 	require.EqualValues(t, 999, stats.LastRTP)
 	require.Equal(t, now, stats.LastNTP)
-	require.ErrorIs(t, q.writeFragments(media, 97, nalu, 1450, ts, seq, now), io.ErrShortBuffer)
+	require.ErrorIs(t, q.writeFragments(media, 97, nalu, max(1450, limit+1), ts, seq, now), io.ErrShortBuffer)
 	require.ErrorIs(t, q.writeFragments(media, 97, nalu, 3, ts, seq, now), io.ErrShortBuffer)
 	q.started = false
 	out.short = true

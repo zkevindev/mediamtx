@@ -16,8 +16,9 @@ type Writer struct {
 	BCW              *bytecounter.Writer
 	CheckAcknowledge bool
 
-	mutex sync.Mutex
-	rmw   *rawmessage.Writer
+	mutex  sync.Mutex
+	rmw    *rawmessage.Writer
+	prefix [5]byte
 }
 
 // Initialize initializes the Writer.
@@ -70,7 +71,7 @@ func (w *Writer) Write(msg Message) error {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
-	// Marshal only the five-byte video prefix on the stack. The caller's AU
+	// Reuse the prefix under the writer lock. The caller's AU
 	// remains immutable and is borrowed until the synchronous write returns.
 	if v, ok := msg.(*Video); ok && v.FrameType != VideoFrameTypeCommand &&
 		v.Type == 0 && v.PacketType == VideoPacketTypeAU && len(v.AU) != 0 {
@@ -83,7 +84,7 @@ func (w *Writer) Write(msg Message) error {
 			}
 		}
 		tmp := uint32(v.PTSDelta / time.Millisecond)
-		var prefix [5]byte
+		prefix := w.prefix[:]
 		prefix[0] = uint8(frameType)<<4 | v.Codec
 		prefix[1] = uint8(v.PacketType)
 		prefix[2] = uint8(tmp >> 16)
@@ -94,16 +95,16 @@ func (w *Writer) Write(msg Message) error {
 			Timestamp:       v.DTS,
 			Type:            uint8(TypeVideo),
 			MessageStreamID: v.MessageStreamID,
-			Body:            prefix[:],
+			Body:            prefix,
 		}
 		return w.rmw.WriteWithPayload(&raw, v.AU)
 	}
 
-	// As with video, marshal only the 1- or 2-byte codec prefix on the stack.
+	// Audio uses the first one or two bytes of the same scratch space.
 	// AAC configuration and empty messages retain the original marshal path.
 	if a, ok := msg.(*Audio); ok && a.Codec != 0 && len(a.AU) != 0 &&
 		(a.Codec != CodecMPEG4Audio || a.AACType == AudioAACTypeAU) {
-		var prefix [2]byte
+		prefix := w.prefix[:2]
 		prefix[0] = a.Codec<<4 | byte(a.Rate)<<2 | byte(a.Depth)<<1
 		if a.IsStereo {
 			prefix[0] |= 1

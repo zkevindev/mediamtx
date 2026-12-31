@@ -39,3 +39,48 @@ func TestFrameVideoMixedReaders(t *testing.T) {
 		require.Equal(t, f.VideoFragments.Timestamp+3600, u.RTPPackets[0].Timestamp)
 	}
 }
+
+// WebRTC consumes complete frames, but still reads the RTP timestamp.
+// Switching between AVCC-only and mixed delivery must also preserve the
+// sequence number and byte counts for skipped multi-NALU samples.
+func TestAVCCReaderWithFrameReader(t *testing.T) {
+	c := newCacheTest(t, test.FormatH264)
+	c.conf.GOPCache = false
+	c.st.ConfigureGOPCache(c.conf)
+	join := func(r *stream.Reader) <-chan *unit.Unit {
+		recv := make(chan *unit.Unit, 4)
+		r.OnData(c.video, test.FormatH264, func(u *unit.Unit) error { recv <- u; return nil })
+		c.st.AddLiveReader(r, "")
+		return recv
+	}
+	avcc := &stream.Reader{Parent: test.NilLogger, AVCCVideo: true}
+	a := join(avcc)
+	defer c.st.RemoveReader(avcc)
+	nalu := make([]byte, 9000)
+	nalu[0] = 0x41
+	write := func(pts int64) uint64 {
+		before := c.st.InboundBytes()
+		c.write(c.video, &unit.Unit{PTS: pts, Payload: unit.PayloadH264{{0x41, 1}, nalu}})
+		return c.st.InboundBytes() - before
+	}
+	size := write(0)
+	require.Positive(t, size)
+	require.Empty(t, cacheRead(t, a).RTPPackets)
+	frame := &stream.Reader{Parent: test.NilLogger, FrameVideo: true}
+	f := join(frame)
+	require.Equal(t, size, write(3600))
+	first := cacheRead(t, f)
+	require.NotEmpty(t, first.RTPPackets)
+	require.NotEmpty(t, cacheRead(t, a).RTPPackets)
+	c.st.RemoveReader(frame)
+	require.Equal(t, size, write(7200))
+	require.Empty(t, cacheRead(t, a).RTPPackets)
+	raw := c.subscribe(t, "")
+	require.Equal(t, size, write(10800))
+	last := cacheRead(t, raw)
+	require.NotEmpty(t, last.RTPPackets)
+	require.Equal(t, first.RTPPackets[0].SequenceNumber+uint16(2*len(first.RTPPackets)), last.RTPPackets[0].SequenceNumber)
+	require.Equal(t, first.RTPPackets[0].Timestamp+7200, last.RTPPackets[0].Timestamp)
+	cacheRead(t, a)
+	require.Equal(t, 6*size, c.st.OutboundBytes())
+}

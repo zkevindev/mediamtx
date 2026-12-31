@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -448,6 +449,48 @@ func (st *ServerStream) descForDescribe(
 	return out, nil
 }
 
+// Each selected session owns one reference, including sessions that
+// reject the batch. A discarded queue leaves an unmatched count, so that
+// batch goes to GC rather than being recycled while another writer uses it.
+type sharedVideoBatch struct {
+	remaining atomic.Int64
+	wire      []byte
+	chunks    [][]byte
+}
+
+var sharedVideoPool = sync.Pool{New: func() any { return new(sharedVideoBatch) }}
+
+func newSharedVideoBatch(size int, readers uint64) *sharedVideoBatch {
+	var b *sharedVideoBatch
+	if size <= interleavedBatchSize {
+		b = sharedVideoPool.Get().(*sharedVideoBatch)
+	} else {
+		b = new(sharedVideoBatch)
+	}
+	if cap(b.wire) < size {
+		b.wire = make([]byte, size)
+	} else {
+		b.wire = b.wire[:size]
+	}
+	b.remaining.Store(int64(readers))
+	return b
+}
+
+func (b *sharedVideoBatch) release() {
+	if b.remaining.Add(-1) == 0 {
+		b.recycle()
+	}
+}
+
+func (b *sharedVideoBatch) recycle() {
+	// Avoid retaining large keyframes or slices of an older backing array.
+	if cap(b.wire) <= interleavedBatchSize {
+		clear(b.chunks)
+		b.chunks = b.chunks[:0]
+		sharedVideoPool.Put(b)
+	}
+}
+
 // TryWriteVideoBatch sends a complete AU when all subscribed readers can
 // share identical interleaved bytes. False means no packet was submitted.
 func (st *ServerStream) TryWriteVideoBatch(medi *description.Media, pkts []*rtp.Packet, ntp time.Time) bool {
@@ -497,25 +540,26 @@ func (st *ServerStream) TryWriteVideoBatch(medi *description.Media, pkts []*rtp.
 		}
 		total += n + 4
 	}
-	wire := make([]byte, total)
-	var chunks [][]byte
+	batch := newSharedVideoBatch(total, readers)
+	wire := batch.wire
 	start, pos := 0, 0
 	for _, p := range pkts {
 		pkt := *p
 		pkt.SSRC = sf.localSSRC
 		n, err := pkt.MarshalTo(wire[pos+4:])
 		if err != nil {
+			batch.recycle()
 			return false
 		}
 		if pos-start+4+n > interleavedBatchSize {
-			chunks = append(chunks, wire[start:pos])
+			batch.chunks = append(batch.chunks, wire[start:pos])
 			start = pos
 		}
 		wire[pos], wire[pos+1] = base.InterleavedFrameMagicByte, byte(channel)
 		binary.BigEndian.PutUint16(wire[pos+2:], uint16(n))
 		pos += 4 + n
 	}
-	chunks = append(chunks, wire[start:])
+	batch.chunks = append(batch.chunks, wire[start:])
 	size := uint64(total - 4*len(pkts))
 	var report rtpsender.Batch
 	for _, p := range pkts {
@@ -527,14 +571,7 @@ func (st *ServerStream) TryWriteVideoBatch(medi *description.Media, pkts []*rtp.
 			f := m.formats[first.PayloadType]
 			f.rtpSender.ProcessBatch(report, ntp)
 			m.bytesSent.Add(size)
-			if err := r.queueVideoBatch(len(pkts), func() error {
-				for _, chunk := range chunks {
-					if err := r.writeInterleavedBatch(chunk); err != nil {
-						return err
-					}
-				}
-				return nil
-			}); err != nil {
+			if err := r.queueVideoBatch(len(pkts), batch); err != nil {
 				r.onStreamWriteError(err)
 			}
 		}

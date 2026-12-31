@@ -145,6 +145,7 @@ type Reader struct {
 	OnAckNeeded func(uint32) error
 
 	rmr *rawmessage.Reader
+	raw rawmessage.Message
 }
 
 // Initialize initializes the Reader.
@@ -176,17 +177,18 @@ func NewReader(
 
 // Read reads a Message.
 func (r *Reader) Read() (Message, error) {
-	raw, err := r.rmr.Read()
-	if err != nil {
+	// The descriptor crosses the unmarshal interface, so keep one per reader.
+	// Decoded messages own their body slices independently.
+	raw := &r.raw
+	if err := r.rmr.ReadInto(raw); err != nil {
 		return nil, err
 	}
 
 	msg, err := allocateMessage(raw)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = msg.unmarshal(raw)
 	}
-
-	err = msg.unmarshal(raw)
+	raw.Body = nil
 	if err != nil {
 		return nil, err
 	}

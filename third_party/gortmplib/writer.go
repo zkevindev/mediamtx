@@ -3,6 +3,7 @@ package gortmplib
 import (
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/abema/go-mp4"
@@ -199,8 +200,17 @@ type Writer struct {
 
 	videoTrackToID map[*Track]uint8
 	audioTrackToID map[*Track]uint8
+	readOnWait     bool
+	readOnce       sync.Once
 	readerDone     chan struct{}
 	readerErr      error
+}
+
+// SetReadOnWait defers reading control messages to the first Wait caller.
+// Call before Initialize, then call Wait promptly after initialization.
+// The caller must interrupt a blocked read when media delivery stops.
+func (w *Writer) SetReadOnWait() {
+	w.readOnWait = true
 }
 
 // Initialize initializes Writer.
@@ -219,13 +229,23 @@ func (w *Writer) Initialize() error {
 
 	// Drain incoming data until the connection returns a read error.
 	w.readerDone = make(chan struct{})
-	go w.reader()
+	if !w.readOnWait {
+		go w.reader()
+	}
 
 	return nil
 }
 
+// Done is closed when the reader exits. Call Wait to retrieve the error.
+func (w *Writer) Done() <-chan struct{} {
+	return w.readerDone
+}
+
 // Wait waits until reading from the connection fails and returns the read error.
 func (w *Writer) Wait() error {
+	if w.readOnWait {
+		w.readOnce.Do(w.reader)
+	}
 	<-w.readerDone
 	return w.readerErr
 }

@@ -105,3 +105,54 @@ func TestSingleAVCC(t *testing.T) {
 	bad.SetSingleAVCC(buf[:5])
 	require.False(t, bad.HasSingleAVCC())
 }
+
+func TestSourceAVCC(t *testing.T) {
+	for _, hevc := range []bool{false, true} {
+		data := []byte{0, 0, 0, 2, 6, 1, 0, 0, 0, 3, 0x41, 2, 3}
+		if hevc {
+			data[4], data[10] = 78, 2
+		}
+		makeUnit := func(au ...[]byte) *unit.Unit {
+			u := &unit.Unit{Payload: unit.PayloadH264(au)}
+			if hevc {
+				u.Payload = unit.PayloadH265(au)
+			}
+			u.SetSourceAVCC(data)
+			return u
+		}
+		first, second := data[4:6], data[10:]
+		u := makeUnit(first, second)
+		require.True(t, u.HasSourceAVCC())
+		require.False(t, u.HasSingleAVCC())
+		for skip, off := range []int{0, 6, 13} {
+			got, err := u.AVCC(skip)
+			require.NoError(t, err)
+			require.Equal(t, data[off:], got)
+			require.Equal(t, len(got), cap(got))
+			if len(got) > 0 {
+				require.Same(t, &data[off], &got[0])
+			}
+		}
+		for _, au := range [][][]byte{
+			{first},
+			{second},
+			{second, first},
+			{first, second[:2]},
+			{first, append([]byte(nil), second...)},
+			{first, second, first},
+		} {
+			changed := makeUnit(au...)
+			require.False(t, changed.HasSourceAVCC())
+			got, err := changed.AVCC(0)
+			require.NoError(t, err)
+			want, err := (&unit.Unit{Payload: changed.Payload}).AVCC(0)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+		corrupt := append([]byte(nil), data...)
+		corrupt[9] = 4
+		bad := makeUnit(corrupt[4:6], corrupt[10:])
+		bad.SetSourceAVCC(corrupt)
+		require.False(t, bad.HasSourceAVCC())
+	}
+}

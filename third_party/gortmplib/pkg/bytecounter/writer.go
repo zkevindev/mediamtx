@@ -26,6 +26,13 @@ func (w *Writer) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// SupportsWritev reports whether WriteBuffers can send the entire vector
+// through a TCP socket. Other writers, including TLS, write each slice.
+func (w *Writer) SupportsWritev() bool {
+	_, ok := w.w.(*net.TCPConn)
+	return ok
+}
+
 // WriteBuffers writes multiple slices using writev when supported by the
 // underlying writer (such as *net.TCPConn).
 func (w *Writer) WriteBuffers(bufs *net.Buffers) (int64, error) {

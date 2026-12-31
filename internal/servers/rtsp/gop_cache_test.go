@@ -22,11 +22,13 @@ import (
 )
 
 func TestGOPCacheRead(t *testing.T) {
-	t.Run("RTP input", func(t *testing.T) { testGOPCacheRead(t, true) })
-	t.Run("local packetization", func(t *testing.T) { testGOPCacheRead(t, false) })
+	t.Run("RTP input", func(t *testing.T) { testGOPCacheRead(t, true, false) })
+	t.Run("local packetization", func(t *testing.T) { testGOPCacheRead(t, false, false) })
+	t.Run("large packets from RTP", func(t *testing.T) { testGOPCacheRead(t, true, true) })
+	t.Run("large packets from local NALUs", func(t *testing.T) { testGOPCacheRead(t, false, true) })
 }
 
-func testGOPCacheRead(t *testing.T, rtpInput bool) {
+func testGOPCacheRead(t *testing.T, rtpInput, large bool) {
 	t.Helper()
 	video := test.UniqueMediaH264()
 	st := &stream.Stream{
@@ -49,12 +51,17 @@ func testGOPCacheRead(t *testing.T, rtpInput bool) {
 	}
 	require.NoError(t, enc.Init())
 	origin := uint32(0xffff0000)
+	// Exercise a sealed GOP, the open GOP and the first live frame.
+	fragmented := func(n int) bool { return n == 24 || n == 85 || n == 86 }
 	write := func(n int) {
 		t.Helper()
 		frame := []byte{0x41, byte(n)}
 		if n%50 == 0 {
 			// The repacketized IDR exceeds the eight-packet write queue.
 			frame = append([]byte{0x65, byte(n)}, make([]byte, 18000)...)
+		}
+		if fragmented(n) {
+			frame = append(frame, make([]byte, 6100)...)
 		}
 		if !rtpInput {
 			u := &unit.Unit{
@@ -99,6 +106,9 @@ func testGOPCacheRead(t *testing.T, rtpInput bool) {
 
 	u, err := base.ParseURL("rtsp://127.0.0.1:8557/teststream?fastsend=3")
 	require.NoError(t, err)
+	if large {
+		u.RawQuery += "&rtpPacketSize=4096"
+	}
 	cl := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host}
 	require.NoError(t, cl.Start())
 	defer cl.Close()
@@ -117,9 +127,19 @@ func testGOPCacheRead(t *testing.T, rtpInput bool) {
 		if n == 86 {
 			write(n)
 		}
+		count := 0
 		for {
 			select {
 			case p := <-recv:
+				count++
+				if large && fragmented(n) {
+					require.LessOrEqual(t, p.MarshalSize(), 4096)
+					if count == 1 {
+						require.Equal(t, 4096, p.MarshalSize())
+					}
+				} else {
+					require.LessOrEqual(t, p.MarshalSize(), 1472)
+				}
 				if n != 0 || seq != 0 {
 					require.Equal(t, seq, p.SequenceNumber)
 				}
@@ -132,6 +152,12 @@ func testGOPCacheRead(t *testing.T, rtpInput bool) {
 				}
 				require.NoError(t, decodeErr)
 				require.Equal(t, byte(n), au[len(au)-1][1])
+				if fragmented(n) {
+					require.Len(t, au[len(au)-1], 6102)
+					if large {
+						require.Equal(t, 2, count)
+					}
+				}
 				if n%50 == 0 {
 					require.Len(t, au[len(au)-1], 18002)
 				}

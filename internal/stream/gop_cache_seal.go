@@ -34,10 +34,13 @@ const (
 )
 
 type sealedEntry struct {
-	format *streamFormat
-	pts    int64
-	ntp    time.Time
-	size   uint64
+	format       *streamFormat
+	dts          int64
+	hasVideoMeta bool
+	randomAccess bool
+	pts          int64
+	ntp          time.Time
+	size         uint64
 
 	off       uint32
 	length    uint32
@@ -62,7 +65,7 @@ type sealedEntry struct {
 	tailN       uint8
 }
 
-// sealedGOP stores an immutable completed GOP in a tightly packed, ref-counted
+// sealedGOP stores an immutable GOP block in a tightly packed, ref-counted
 // off-heap slab (on Unix) plus compact metadata. Off-heap storage avoids Go GC
 // heap doubling and size-class fragmentation while retaining multi-GOP history.
 // Restored units always copy payload bytes onto the Go heap before escaping,
@@ -102,10 +105,10 @@ func (s *sealedGOP) release() {
 
 func releaseGroups(groups []cachedGOP) {
 	for i := range groups {
-		if groups[i].sealed != nil {
-			groups[i].sealed.release()
-			groups[i].sealed = nil
+		for _, block := range groups[i].sealed {
+			block.release()
 		}
+		groups[i].sealed = nil
 	}
 }
 
@@ -236,6 +239,7 @@ func sealGOP(entries []gopEntry) *sealedGOP {
 		}
 
 		se.pts = u.PTS
+		se.dts, se.hasVideoMeta, se.randomAccess = u.DTS, u.HasVideoMeta, u.RandomAccess
 		se.ntp = u.NTP
 		if u.VideoPacketized {
 			se.flags |= sealedFlagVideoPacketized
@@ -451,6 +455,9 @@ func (s *sealedGOP) restore(idx int, r *Reader) (*unit.Unit, error) {
 
 	u := &unit.Unit{
 		PTS:             se.pts,
+		DTS:             se.dts,
+		HasVideoMeta:    se.hasVideoMeta,
+		RandomAccess:    se.randomAccess,
 		NTP:             se.ntp,
 		VideoPacketized: se.flags&sealedFlagVideoPacketized != 0,
 	}

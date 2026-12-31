@@ -11,7 +11,7 @@ import (
 
 type sharedAVCC struct {
 	once   sync.Once
-	single bool
+	source bool
 	data   []byte
 	err    error
 }
@@ -20,7 +20,15 @@ type sharedAVCC struct {
 // Remuxing may still replace or prepend NALUs, so check identity on use.
 func (u *Unit) SetSingleAVCC(data []byte) {
 	if len(data) > 4 && int(binary.BigEndian.Uint32(data)) == len(data)-4 {
-		u.avcc = &sharedAVCC{single: true, data: slices.Clip(data)}
+		u.SetSourceAVCC(data)
+	}
+}
+
+// SetSourceAVCC attaches the original, immutable AVCC sample. Remuxing
+// may filter or replace NALUs before delivery, so validate it on use.
+func (u *Unit) SetSourceAVCC(data []byte) {
+	if len(data) > 4 {
+		u.avcc = &sharedAVCC{source: true, data: slices.Clip(data)}
 	}
 }
 
@@ -36,7 +44,13 @@ func (u *Unit) videoAU() (h264.AVCC, bool) {
 
 // HasSingleAVCC reports whether the view still covers the entire payload.
 func (u *Unit) HasSingleAVCC() bool {
-	if u.avcc == nil || !u.avcc.single {
+	au, _ := u.videoAU()
+	return len(au) == 1 && u.HasSourceAVCC()
+}
+
+// HasSourceAVCC reports whether the original sample still covers the whole AU.
+func (u *Unit) HasSourceAVCC() bool {
+	if u.avcc == nil || !u.avcc.source {
 		return false
 	}
 	au, _ := u.videoAU()
@@ -44,7 +58,15 @@ func (u *Unit) HasSingleAVCC() bool {
 }
 
 func (c *sharedAVCC) matches(au h264.AVCC) bool {
-	return len(au) == 1 && len(c.data) == 4+len(au[0]) && &c.data[4] == &au[0][0]
+	data := c.data
+	for _, nalu := range au {
+		if len(nalu) == 0 || len(data) < 4+len(nalu) ||
+			&data[4] != &nalu[0] || int(binary.BigEndian.Uint32(data)) != len(nalu) {
+			return false
+		}
+		data = data[4+len(nalu):]
+	}
+	return len(data) == 0
 }
 
 // ShareAVCC prepares a live fan-out copy before publishing it to readers.
@@ -64,10 +86,10 @@ func (u *Unit) AVCC(skip int) ([]byte, error) {
 		return nil, fmt.Errorf("invalid AVCC prefix length: %d", skip)
 	}
 	c := u.avcc
-	if c == nil || (c.single && !c.matches(au)) {
+	if c == nil || (c.source && !c.matches(au)) {
 		return au[skip:].Marshal()
 	}
-	if !c.single {
+	if !c.source {
 		c.once.Do(func() {
 			c.data, c.err = au.Marshal()
 		})

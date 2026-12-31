@@ -448,10 +448,23 @@ func (ss *ServerSession) WriteRTPBatch(media *description.Media, packets []*rtp.
 	return nil
 }
 
-func (ss *ServerSession) queueVideoBatch(count int, cb func() error) error {
+func (ss *ServerSession) queueVideoBatch(count int, batch *sharedVideoBatch) error {
 	ss.writerMutex.RLock()
 	defer ss.writerMutex.RUnlock()
-	if ss.writer != nil && !ss.writer.PushBatch(count, cb) {
+	if ss.writer == nil {
+		batch.release()
+		return nil
+	}
+	if !ss.writer.PushBatch(count, func() error {
+		defer batch.release()
+		for _, chunk := range batch.chunks {
+			if err := ss.writeInterleavedBatch(chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}) {
+		batch.release()
 		return liberrors.ErrServerWriteQueueFull{}
 	}
 	return nil
@@ -668,24 +681,38 @@ func (ss *ServerSession) BindPlayback(consume func(any) error) (
 	func(*description.Media, []*rtp.Packet, uint16, time.Time) error,
 	func(*description.Media, uint8, []byte, int, uint32, uint16, time.Time) error,
 ) {
+	return ss.BindPlaybackWithPacketSize(consume, 0)
+}
+
+// BindPlaybackWithPacketSize allows a TCP player to opt into larger packets
+// for single, non-key video NALUs. The server and other sessions keep their MTU.
+func (ss *ServerSession) BindPlaybackWithPacketSize(consume func(any) error, size int) (
+	func(int, any) bool,
+	func(*description.Media, []*rtp.Packet, uint16, time.Time) error,
+	func(*description.Media, uint8, []byte, int, uint32, uint16, time.Time) error,
+) {
 	ss.writerMutex.RLock()
 	w := ss.writer
 	ss.writerMutex.RUnlock()
 	if w == nil || ss.setuppedTransport.Protocol != ProtocolTCP || ss.s.TLSConfig != nil {
 		return nil, nil, nil
 	}
-	q := &playbackQueue{session: ss, writer: w, consume: consume}
+	if size > 8192 || size <= ss.s.MaxPacketSize {
+		size = 0
+	}
+	q := &playbackQueue{session: ss, writer: w, consume: consume, packetSize: size}
 	w.Consumer = q.run
 	return q.push, q.write, q.writeFragments
 }
 
 type playbackQueue struct {
-	session *ServerSession
-	writer  *asyncprocessor.Processor
-	consume func(any) error
-	batch   *interleavedBatch // writer goroutine only
-	started bool
-	writes  int
+	packetSize int
+	session    *ServerSession
+	writer     *asyncprocessor.Processor
+	consume    func(any) error
+	batch      *interleavedBatch // writer goroutine only
+	started    bool
+	writes     int
 }
 
 // Wrap a func() error item (such as the one-time history replay closure) so the
@@ -805,7 +832,8 @@ func (q *playbackQueue) writeFragments(media *description.Media, pt uint8, nalu 
 		return err
 	}
 	b := q.batch
-	if limit <= 3 || limit > q.session.s.MaxPacketSize-12 || limit > interleavedBatchSize-16 || len(nalu) < limit {
+	if limit <= 3 || limit > max(q.session.s.MaxPacketSize, q.packetSize)-12 || limit > interleavedBatchSize-16 ||
+		len(nalu) < 3 || (len(nalu) < limit && q.packetSize == 0) {
 		return io.ErrShortBuffer
 	}
 	var fu [3]byte
@@ -827,7 +855,13 @@ func (q *playbackQueue) writeFragments(media *description.Media, pt uint8, nalu 
 	default:
 		return fmt.Errorf("unsupported FU format")
 	}
-	body := nalu[prefix-1:]
+	body := nalu
+	if len(nalu) < limit {
+		// The negotiated payload fits a single NALU. Keep its original header.
+		prefix = 0
+	} else {
+		body = nalu[prefix-1:]
+	}
 	var report rtpsender.Batch
 	sent := 0
 	for len(body) > 0 {
@@ -851,7 +885,9 @@ func (q *playbackQueue) writeFragments(media *description.Media, pt uint8, nalu 
 		frame[4], frame[5] = 0x80, pt
 		if chunk == len(body) {
 			frame[5] |= 0x80
-			fu[prefix-1] |= 0x40
+			if prefix != 0 {
+				fu[prefix-1] |= 0x40
+			}
 		}
 		binary.BigEndian.PutUint16(frame[6:], seq)
 		binary.BigEndian.PutUint32(frame[8:], ts)
@@ -866,7 +902,9 @@ func (q *playbackQueue) writeFragments(media *description.Media, pt uint8, nalu 
 		sent += n
 		report.AddFragment(seq, n-12)
 		seq++
-		fu[prefix-1] &= 0x7f
+		if prefix != 0 {
+			fu[prefix-1] &= 0x7f
+		}
 		body = body[chunk:]
 	}
 	f.rtpSender.ProcessBatch(report, ntp)

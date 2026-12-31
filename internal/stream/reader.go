@@ -26,12 +26,17 @@ type Reader struct {
 	// AVCCVideo enables shared video marshaling. The reader consumes H264/H265
 	// access units without requiring live or replayed RTP packets.
 	AVCCVideo bool
+	// BatchAudio requests bounded AAC batching with the next live video frame.
+	BatchAudio bool
 	// BatchReplay optionally wraps multi-GOP history on the reader goroutine.
 	// It must call replay synchronously and flush before live delivery starts.
 	BatchReplay func(replay func() error) error
 	// Flush optionally flushes buffered output after draining immediately
 	// available queued items on the reader goroutine.
 	Flush func() error
+	// OnWorkerError optionally interrupts a blocked transport on delivery
+	// failure. It runs on the queue worker and must not wait for removal.
+	OnWorkerError func(error)
 	// SharedVideoRTP requests complete read-only H264/H265 packet sets.
 	// The RTSP session supplies its own sequence numbers and SSRC.
 	SharedVideoRTP bool
@@ -59,6 +64,9 @@ type Reader struct {
 	consumeMu               sync.Mutex
 	replayMu                sync.Mutex
 	replayGroups            []cachedGOP
+	batcher                 *audioVideoBatch
+	batchQueue              weightedQueue
+	batchSkip               int
 	buffer                  *ringbuffer.RingBuffer
 	done                    chan struct{}
 	outboundFramesDiscarded *counterdumper.Dumper
@@ -170,6 +178,7 @@ func (r *Reader) start(replay func() error) {
 			return r.consume(done, cb)
 		})
 		if r.enqueue != nil {
+			r.startBatching()
 			r.err = make(chan error, 1)
 			// Registration holds Stream.mutex exclusively until the snapshot
 			// is queued. No live unit can overtake the replay.
@@ -181,6 +190,7 @@ func (r *Reader) start(replay func() error) {
 	}
 	r.err = make(chan error)
 	r.buffer, _ = ringbuffer.New(uint64(r.queueSize))
+	r.startBatching()
 	go r.run(replay)
 }
 
@@ -219,6 +229,13 @@ func (r *Reader) run(replay func() error) {
 	}
 	if err == nil {
 		err = r.runInner()
+	}
+	if r.OnWorkerError != nil && err != nil {
+		select {
+		case <-r.done: // Normal removal also interrupts Pull.
+		default:
+			r.OnWorkerError(err)
+		}
 	}
 	r.err <- err
 	close(r.err)
@@ -295,25 +312,42 @@ func (r *Reader) consume(done <-chan struct{}, cb any) error {
 }
 
 func (r *Reader) deliver(cb any) error {
-	var err error
-	if d, shared := cb.(*liveDelivery); shared {
-		if !r.SkipOutboundBytes {
-			d.format.outboundBytes.Add(d.size)
+	switch d := cb.(type) {
+	case *liveDelivery:
+		return r.deliverLive(d)
+	case *liveBatch:
+		for _, item := range d.items[:d.n] {
+			if err := r.deliverLive(item); err != nil {
+				return err
+			}
 		}
-		var fn OnDataFunc
-		switch d.format {
-		case r.cbFmt0:
-			fn = r.cbFn0
-		case r.cbFmt1:
-			fn = r.cbFn1
-		default:
-			fn = r.extraCallbacks[d.format]
-		}
-		err = fn(d.unit)
-	} else {
-		err = cb.(func() error)()
+		return nil
+	default:
+		return cb.(func() error)()
 	}
-	return err
+}
+
+func (r *Reader) deliverLive(d *liveDelivery) error {
+	if !r.SkipOutboundBytes {
+		d.format.outboundBytes.Add(d.size)
+	}
+	var fn OnDataFunc
+	switch d.format {
+	case r.cbFmt0:
+		fn = r.cbFn0
+	case r.cbFmt1:
+		fn = r.cbFn1
+	default:
+		fn = r.extraCallbacks[d.format]
+	}
+	return fn(d.unit)
+}
+
+func (d *liveDelivery) packetCount() int {
+	if f := d.unit.VideoFragments; f != nil {
+		return f.Count
+	}
+	return max(1, len(d.unit.RTPPackets))
 }
 
 func (r *Reader) push(cb any) {
@@ -321,10 +355,7 @@ func (r *Reader) push(cb any) {
 	if r.enqueue != nil {
 		weight := 1
 		if d, shared := cb.(*liveDelivery); shared {
-			weight = len(d.unit.RTPPackets)
-			if f := d.unit.VideoFragments; f != nil {
-				weight = f.Count
-			}
+			weight = d.packetCount()
 		}
 		ok = r.enqueue(weight, cb)
 	} else {
