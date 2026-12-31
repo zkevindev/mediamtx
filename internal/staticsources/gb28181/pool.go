@@ -51,6 +51,7 @@ type packet struct {
 }
 
 type route struct {
+	key     uint32 // protected by listener.mu
 	source  *Source
 	url     *gb28181.URL
 	packets chan packet
@@ -104,7 +105,7 @@ func (p *Pool) subscribe(ctx context.Context, s *Source, u *gb28181.URL) (*liste
 		return nil, nil, fmt.Errorf("SSRC %d already in use on %s", *u.SSRC, l.addr)
 	}
 	// Allow a burst of 512 RTP packets per SSRC plus a TCP session boundary.
-	r := &route{source: s, url: u, packets: make(chan packet, 512+1)}
+	r := &route{key: *u.SSRC, source: s, url: u, packets: make(chan packet, 512+1)}
 	l.routes[*u.SSRC] = r
 	return l, r, nil
 }
@@ -113,7 +114,7 @@ func (p *Pool) unsubscribe(l *listener, r *route) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	l.mu.Lock()
-	delete(l.routes, *r.url.SSRC)
+	delete(l.routes, r.key)
 	last := len(l.routes) == 0
 	l.mu.Unlock()
 	if last {
@@ -279,7 +280,7 @@ func (s *Source) runShared(ctx context.Context, u *gb28181.URL) error {
 		err = s.readSession(ctx, u, read, func(deadline time.Time) error {
 			timer.Reset(time.Until(deadline))
 			return nil
-		})
+		}, nil)
 		timer.Stop()
 		if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrDeadlineExceeded) {
 			return err

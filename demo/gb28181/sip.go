@@ -39,6 +39,8 @@ type alarm struct {
 }
 
 type device struct {
+	Version         string `json:"gbVersion,omitempty"`
+	Edition         string `json:"gbEdition"`
 	Transport       string `json:"transport"`
 	CatalogComplete bool   `json:"catalogComplete"`
 	catalogSN       string
@@ -57,6 +59,9 @@ type challenge struct {
 
 func reply(req *sip.Request, tx sip.ServerTransaction, code int, reason string, headers ...sip.Header) {
 	res := sip.NewResponseFromRequest(req, code, reason, nil)
+	if req.Method == sip.REGISTER {
+		res.AppendHeader(sip.NewHeader("X-GB-Ver", "3.0"))
+	}
 	for _, h := range headers {
 		res.AppendHeader(h)
 	}
@@ -173,6 +178,7 @@ func (p *platform) register(req *sip.Request, tx sip.ServerTransaction) {
 			t.cancel()
 		}
 		d.cancelControls()
+		d.Version, d.Edition = registrationVersion(req, p.gbFallback)
 		d.Transport = req.Transport()
 		d.Addr, d.LastSeen, d.Expires = req.Source(), now, deadline
 	}
@@ -382,10 +388,8 @@ func (p *platform) request(method sip.RequestMethod, id, addr, transport, typ, b
 }
 
 func (p *platform) catalog(ctx context.Context, id, addr, transport, sn string) error {
-	body := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+
-		"<Query><CmdType>Catalog</CmdType><SN>%s</SN><DeviceID>%s</DeviceID></Query>\r\n", sn, id)
-	req := p.request(sip.MESSAGE, id, addr, transport, "Application/MANSCDP+xml", body)
-	res, err := p.sipFor(id).Client.Do(ctx, req)
+	body := fmt.Sprintf("<Query><CmdType>Catalog</CmdType><SN>%s</SN><DeviceID>%s</DeviceID></Query>", sn, id)
+	res, err := p.doXML(ctx, target{id, id, addr, transport}, body)
 	if err != nil {
 		return err
 	}

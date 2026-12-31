@@ -17,7 +17,9 @@ type reorderSlot[T any] struct {
 type Reorderer[T any] struct {
 	// IsStart optionally identifies a plausible first fragment. A continuation
 	// can wait for its predecessor only until the normal time or sequence limit.
-	IsStart  func(*T) bool
+	IsStart func(*T) bool
+	// MaxDelay bounds the wait per gap. Zero selects the default.
+	MaxDelay time.Duration
 	Deadline time.Time
 
 	started  bool
@@ -32,6 +34,14 @@ type Reorderer[T any] struct {
 // ReorderCounts reports deltas for one call to Push.
 type ReorderCounts struct {
 	Missing, Reordered, Late uint64
+}
+
+func (b *Reorderer[T]) nextDeadline() time.Time {
+	delay := b.MaxDelay
+	if delay <= 0 {
+		delay = reorderDelay
+	}
+	return time.Now().Add(delay)
 }
 
 // CanBorrow reports whether Push will deliver this packet immediately
@@ -111,7 +121,7 @@ func (b *Reorderer[T]) pushPending(dst []*T, seq uint16, pkt *T) ([]*T, ReorderC
 			counts.Late++
 			return dst, counts
 		}
-		*b = Reorderer[T]{IsStart: b.IsStart}
+		*b = Reorderer[T]{IsStart: b.IsStart, MaxDelay: b.MaxDelay}
 		return b.start(dst, seq, pkt)
 	}
 	b.lateRun = 0
@@ -133,7 +143,7 @@ func (b *Reorderer[T]) pushPending(dst []*T, seq uint16, pkt *T) ([]*T, ReorderC
 		if seq == b.next+1 {
 			b.swapped = pkt
 			b.end = seq + 1
-			b.Deadline = time.Now().Add(reorderDelay)
+			b.Deadline = b.nextDeadline()
 			return dst, counts
 		}
 		b.queue = new([reorderWindow]reorderSlot[T])
@@ -147,7 +157,7 @@ func (b *Reorderer[T]) pushPending(dst []*T, seq uint16, pkt *T) ([]*T, ReorderC
 	// cannot extend the wait for any other missing packet.
 	if seq-b.next >= b.end-b.next {
 		if b.end != seq {
-			deadline := time.Now().Add(reorderDelay)
+			deadline := b.nextDeadline()
 			for b.end != seq {
 				b.queue[b.end%reorderWindow].deadline = deadline
 				b.end++
@@ -171,7 +181,7 @@ func (b *Reorderer[T]) start(dst []*T, seq uint16, pkt *T) ([]*T, ReorderCounts)
 			return append(dst, pkt), counts
 		}
 		b.queue = new([reorderWindow]reorderSlot[T])
-		b.Deadline = time.Now().Add(reorderDelay)
+		b.Deadline = b.nextDeadline()
 		b.next, b.end = seq, seq+1
 		b.queue[seq%reorderWindow] = reorderSlot[T]{pkt, b.Deadline}
 		return dst, counts

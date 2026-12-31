@@ -96,6 +96,7 @@ func redactConfig(c *conf.Conf) *conf.Conf {
 		c.AuthInternalUsers[i].Pass = redactSecretCredential(c.AuthInternalUsers[i].Pass)
 	}
 
+	c.MediaWebhookSecret = redactSecretString(c.MediaWebhookSecret)
 	c.HLSCDNSecret = redactSecretString(c.HLSCDNSecret)
 
 	if c.WebRTCICEServers != nil {
@@ -230,6 +231,7 @@ func restoreRedactedGlobalValues(values any, old *conf.Conf) error {
 		return err
 	}
 
+	restoreStringField(rv, "MediaWebhookSecret", old.MediaWebhookSecret)
 	restoreStringField(rv, "HLSCDNSecret", old.HLSCDNSecret)
 	restoreURLField(rv, "AuthHTTPAddress", old.AuthHTTPAddress)
 	restoreURLField(rv, "AuthJWTJWKS", old.AuthJWTJWKS)

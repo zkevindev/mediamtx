@@ -18,6 +18,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 
@@ -1016,5 +1017,73 @@ func TestGB28181SendLongRunningPTS(t *testing.T) {
 	for _, rate := range []int64{8000, 44100, 48000} {
 		require.Equal(t, seconds*90000+45000, scalePTS90k(seconds*rate+rate/2, rate))
 		require.Equal(t, int64(-45000), scalePTS90k(-rate/2, rate))
+	}
+}
+
+func TestGB28181SendRawAudio(t *testing.T) {
+	for _, codec := range []string{"PCMA", "PCMU"} {
+		t.Run(codec, func(t *testing.T) {
+			pt := uint8(8)
+			if codec == "PCMU" {
+				pt = 0
+			}
+			f := &format.G711{PayloadTyp: pt, MULaw: pt == 0, SampleRate: 8000, ChannelCount: 1}
+			a := &description.Media{Type: description.MediaTypeAudio, Formats: []format.Format{f}}
+			pm, pub := newGBSendSource(t, a)
+			dst, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer dst.Close()
+			s, err := pm.GB28181SendOpen(t.Context(), defs.APIGB28181SendOpen{
+				Stream: "cam", RemoteAddr: dst.LocalAddr().String(), SSRC: "42", AudioRTP: codec, RTCPTimeout: 1,
+			})
+			require.NoError(t, err)
+			pub.SubStream.Stream.WaitForReaders()
+			pub.SubStream.WriteUnit(a, f, &unit.Unit{PTS: 8000, Payload: make(unit.PayloadG711, 320)})
+			require.NoError(t, dst.SetReadDeadline(time.Now().Add(time.Second)))
+			buf := make([]byte, 1500)
+			var peer net.Addr
+			for i := range 2 {
+				n, addr, e := dst.ReadFrom(buf)
+				require.NoError(t, e)
+				peer = addr
+				var pkt rtp.Packet
+				require.NoError(t, pkt.Unmarshal(buf[:n]))
+				require.Len(t, pkt.Payload, 160)
+				require.Equal(t, uint32(8000+i*160), pkt.Timestamp)
+				require.Equal(t, pt, pkt.PayloadType)
+				require.Equal(t, uint32(42), pkt.SSRC)
+			}
+			rr, err := (&rtcp.ReceiverReport{SSRC: 1, Reports: []rtcp.ReceptionReport{{SSRC: 42}}}).Marshal()
+			require.NoError(t, err)
+			for range 3 {
+				time.Sleep(400 * time.Millisecond)
+				_, err = dst.WriteTo(rr, peer)
+				require.NoError(t, err)
+			}
+			_, err = pm.GB28181SendGet(t.Context(), s.ID)
+			require.NoError(t, err)
+			require.Eventually(t, func() bool {
+				_, e := pm.GB28181SendGet(t.Context(), s.ID)
+				return e != nil
+			}, 2*time.Second, 50*time.Millisecond)
+		})
+	}
+}
+
+func TestGB28181FeedbackOptions(t *testing.T) {
+	for _, req := range []defs.APIGB28181Open{
+		{Stream: "cam", RTCPMux: true, Multiplex: true},
+		{Stream: "cam", RTCPMux: true, Transport: "tcp-passive"},
+		{Stream: "cam", ReorderDelayMS: 1001},
+		{Stream: "cam", ReorderDelayMS: 200, Transport: "tcp-active", RemoteAddr: "127.0.0.1:10000"},
+	} {
+		require.Error(t, normalizeGB(&req))
+	}
+	for _, req := range []defs.APIGB28181SendOpen{
+		{Stream: "cam", SSRC: "1", RTCPMux: true, Multiplex: true, RemoteAddr: "127.0.0.1:10000"},
+		{Stream: "cam", SSRC: "1", RTCPMux: true, Transport: "tcp-passive"},
+	} {
+		_, err := normalizeGBSend(&req)
+		require.ErrorContains(t, err, "rtcpMux")
 	}
 }

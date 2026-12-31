@@ -20,6 +20,8 @@ import (
 // Receiver is only attached to API-created sources. Ready closes after the first
 // successful bind/dial or an error. A failed session must never silently rebind.
 type Receiver struct {
+	RTCPMux      bool
+	ReorderDelay time.Duration
 	First, Last  int
 	Ready        chan struct{}
 	Err          error
@@ -28,6 +30,7 @@ type Receiver struct {
 	start        time.Time
 	lastActivity atomic.Int64
 	mu           sync.Mutex
+	started      bool
 	refresh      func(time.Time) error
 }
 
@@ -117,4 +120,59 @@ func (s *Source) listenUDP(ctx context.Context, address string, source net.IP) (
 		}
 		return l, nil
 	})
+}
+
+// acceptFirst serializes initial peer selection with SDP-time route correction.
+// Subsequent packets use the session-local SSRC without locking.
+func (r *Receiver) acceptFirst(ssrc uint32) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	info := r.source.info.Load()
+	if info == nil || *info.SSRC != ssrc {
+		return false
+	}
+	r.started = true
+	return true
+}
+
+// UpdateSSRC moves a pending receiver without closing its listening socket.
+func (r *Receiver) UpdateSSRC(value uint32) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.source
+	old := s.info.Load()
+	if old == nil {
+		return errors.New("receiver closed")
+	}
+	if *old.SSRC == value {
+		return nil
+	}
+	if r.started {
+		return errors.New("receiver already accepted RTP")
+	}
+	next := *old
+	next.SSRC = new(value)
+	if old.Multiplex {
+		l := s.shared.Load()
+		if l == nil {
+			return errors.New("listener closed")
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		route := l.routes[*old.SSRC]
+		if route == nil || route.source != s {
+			return errors.New("route closed")
+		}
+		if l.routes[value] != nil {
+			return errors.New("SSRC already in use")
+		}
+		delete(l.routes, route.key)
+		route.key = value
+		route.owner = nil
+		l.routes[value] = route
+	}
+	if !s.info.CompareAndSwap(old, &next) {
+		return errors.New("receiver closed")
+	}
+	return nil
 }

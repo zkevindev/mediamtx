@@ -32,15 +32,20 @@ type APISharedListener struct {
 
 // APIStaticSourceTypeSpecificGB28181 describes the source and its RTP traffic.
 type APIStaticSourceTypeSpecificGB28181 struct {
-	PayloadType                uint8  `json:"payloadType"`
-	Passthrough                bool   `json:"passthrough"`
-	RemoteAddr                 string `json:"remoteAddr"`
-	InboundBytes               uint64 `json:"inboundBytes"`
-	InboundRTPPackets          uint64 `json:"inboundRTPPackets"`
-	InboundRTPPacketsLost      uint64 `json:"inboundRTPPacketsLost"`
-	InboundRTPPacketsReordered uint64 `json:"inboundRTPPacketsReordered"`
-	InboundRTPPacketsLate      uint64 `json:"inboundRTPPacketsLate"`
-	InboundRTPPacketsInError   uint64 `json:"inboundRTPPacketsInError"`
+	RTCPReceiverReports        uint64   `json:"rtcpReceiverReports,omitempty"`
+	JitterMS                   *float64 `json:"jitterMs,omitempty"`
+	GOPDuration                *float64 `json:"gopDuration,omitempty"`
+	AudioVideoOffsetMS         *float64 `json:"audioVideoOffsetMs,omitempty"`
+	TimestampRepairs           uint64   `json:"timestampRepairs,omitempty"`
+	PayloadType                uint8    `json:"payloadType"`
+	Passthrough                bool     `json:"passthrough"`
+	RemoteAddr                 string   `json:"remoteAddr"`
+	InboundBytes               uint64   `json:"inboundBytes"`
+	InboundRTPPackets          uint64   `json:"inboundRTPPackets"`
+	InboundRTPPacketsLost      uint64   `json:"inboundRTPPacketsLost"`
+	InboundRTPPacketsReordered uint64   `json:"inboundRTPPacketsReordered"`
+	InboundRTPPacketsLate      uint64   `json:"inboundRTPPacketsLate"`
+	InboundRTPPacketsInError   uint64   `json:"inboundRTPPacketsInError"`
 	// Waiting for a random access frame at startup or after video damage or a codec change.
 	WaitingKeyFrame bool `json:"waitingKeyFrame"`
 	// Predictive video frames withheld while waiting for a random access frame.

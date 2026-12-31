@@ -40,7 +40,7 @@ func (s *formatMPEGTSSegment) close() error {
 			err = err2
 		}
 
-		if err2 == nil {
+		if err == nil {
 			duration := s.lastDTS - s.startDTS
 			s.onSegmentComplete(s.path, duration)
 		}

@@ -43,6 +43,11 @@ func (p *platform) playbackStatus(req *sip.Request, tx sip.ServerTransaction, ta
 		d.LastSeen = time.Now()
 		if kind == "121" {
 			c.disableRecovery()
+			for i := range p.downloads {
+				if p.downloads[i].ID == c.sessionID {
+					p.downloads[i].Ended = true
+				}
+			}
 		}
 		p.mu.Unlock()
 		reply(req, tx, 200, "OK")

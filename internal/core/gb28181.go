@@ -21,13 +21,15 @@ import (
 // All session mutations run on the path manager goroutine. Binding and dialing
 // happen on the source goroutine, so a slow peer cannot block the path manager.
 type gbSession struct {
-	request  defs.APIGB28181Open
-	receiver *gbsource.Receiver
-	id       string
-	created  time.Time
-	ssrc     string
-	waiters  int
-	opened   bool
+	recording *recordingStats
+	request   defs.APIGB28181Open
+	receiver  *gbsource.Receiver
+	id        string
+	created   time.Time
+	ssrc      string
+	waiters   int
+	opened    bool
+	waiting   bool
 }
 
 func validateReceiverStream(name string) error {
@@ -59,6 +61,12 @@ func normalizeGB(req *defs.APIGB28181Open) error {
 			return fmt.Errorf("ssrc must be a nonzero decimal uint32 of at most ten digits")
 		}
 		req.SSRC = fmt.Sprintf("%010d", value)
+	}
+	if req.RTCPMux && (req.Multiplex || (req.Transport != "" && req.Transport != "udp")) {
+		return fmt.Errorf("rtcpMux requires a dedicated UDP socket")
+	}
+	if req.ReorderDelayMS > 1000 || (req.ReorderDelayMS > 0 && req.Transport != "" && req.Transport != "udp") {
+		return fmt.Errorf("reorderDelayMs requires UDP and must not exceed 1000")
 	}
 	switch req.Transport {
 	case "", "udp":
@@ -134,7 +142,8 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 		return nil, fmt.Errorf("%w: stream already exists", defs.ErrGB28181Conflict)
 	}
 	c := pm.receiverConfig()
-	r := &gbsource.Receiver{Ready: make(chan struct{})}
+	r := &gbsource.Receiver{Ready: make(chan struct{}), RTCPMux: req.RTCPMux,
+		ReorderDelay: time.Duration(req.ReorderDelayMS) * time.Millisecond}
 	if req.Port == 0 && req.Transport != "tcp-active" {
 		r.First, r.Last, _ = c.GB28181Ports()
 	}
@@ -163,6 +172,9 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 		return nil, err
 	}
 	pm.pathConfs[req.Stream] = pc
+	if pc.Record {
+		s.recording = &recordingStats{closed: defs.APIGB28181Recording{ID: s.id, Stream: req.Stream}}
+	}
 	pm.gbSessions[req.Stream] = s
 	if len(pm.gbSessions)+len(pm.jtSessions) == 1 {
 		pm.receiverTicker.Reset(250 * time.Millisecond)
@@ -172,10 +184,17 @@ func (pm *pathManager) reserveGB(req defs.APIGB28181Open) (*gbSession, error) {
 }
 
 func (pm *pathManager) removeGB(name string) {
+	s := pm.gbSessions[name]
 	delete(pm.gbSessions, name)
 	delete(pm.pathConfs, name)
 	if pa := pm.paths[name]; pa != nil {
 		pm.doClosePath(pa)
+	}
+	if s != nil && s.recording != nil {
+		if len(pm.closedRecordings) >= 256 {
+			pm.closedRecordings = pm.closedRecordings[1:]
+		}
+		pm.closedRecordings = append(pm.closedRecordings, s.recording.snapshot(true))
 	}
 	if len(pm.gbSessions)+len(pm.jtSessions) == 0 {
 		pm.receiverTicker.Stop()
@@ -188,7 +207,15 @@ func (pm *pathManager) expireGB() {
 			continue
 		}
 		if s.receiver.Expired(time.Duration(s.request.Timeout) * time.Second) {
+			pm.events.emit(mediaEvent{Event: "receiver.expired", Stream: name, SessionID: s.id})
 			pm.removeGB(name)
+		} else if pm.events != nil {
+			if state := s.receiver.Status(); state != nil {
+				if state.WaitingKeyFrame && !s.waiting {
+					pm.paths[name].notify("stream.waitingKeyFrame")
+				}
+				s.waiting = state.WaitingKeyFrame
+			}
 		}
 	}
 }
@@ -206,7 +233,9 @@ func (pm *pathManager) gbItem(s *gbSession) (*defs.APIGB28181Session, error) {
 		ID: s.id, Stream: s.request.Stream, Created: s.created, LocalAddr: info.LocalAddr, RemoteAddr: info.RemoteAddr,
 		Port: addr.Port(), SSRC: s.ssrc, Transport: info.Transport, Multiplex: info.Multiplex, Timeout: s.request.Timeout,
 		Listening: info.Transport != "tcp-active", Online: pm.paths[s.request.Stream].available,
+		RTCPMux: s.request.RTCPMux, ReorderDelayMS: s.request.ReorderDelayMS,
 		PayloadType: info.PayloadType, Passthrough: info.Passthrough,
+		ReaderCount:        pm.paths[s.request.Stream].readerTotal.Load(),
 		InboundRTPPackets:  info.InboundRTPPackets,
 		WaitingKeyFrame:    info.WaitingKeyFrame,
 		SkippedVideoFrames: info.SkippedVideoFrames,
@@ -335,4 +364,30 @@ func (pm *pathManager) GB28181List(ctx context.Context, name string) ([]defs.API
 	})
 	sort.Slice(items, func(i, j int) bool { return items[i].Stream < items[j].Stream })
 	return items, err
+}
+
+// GB28181Update changes the expected SSRC before media starts.
+func (pm *pathManager) GB28181Update(ctx context.Context, req defs.APIGB28181Update) error {
+	if err := validateReceiverStream(req.Stream); err != nil {
+		return err
+	}
+	v, err := strconv.ParseUint(req.SSRC, 10, 32)
+	if req.ID == "" || err != nil || v == 0 || len(req.SSRC) > 10 {
+		return fmt.Errorf("session ID and nonzero decimal uint32 SSRC required")
+	}
+	return pm.receiverDo(ctx, func() error {
+		s := pm.gbSessions[req.Stream]
+		if s == nil || !s.opened {
+			return conf.ErrPathNotFound
+		}
+		if req.ID != s.id {
+			return fmt.Errorf("%w: session ID changed", defs.ErrGB28181Conflict)
+		}
+		if err := s.receiver.UpdateSSRC(uint32(v)); err != nil {
+			return fmt.Errorf("%w: %w", defs.ErrGB28181Conflict, err)
+		}
+		s.ssrc = fmt.Sprintf("%010d", v)
+		s.request.SSRC = s.ssrc
+		return nil
+	})
 }

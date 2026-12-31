@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { RefreshCw, Link2, VideoOff } from "@lucide/vue";
+import { Camera, RefreshCw, Link2, VideoOff } from "@lucide/vue";
 import { playFMP4 } from "./fmp4";
 import { players, type Stream } from "./data";
 const props = defineProps<{
   stream: Stream;
+  snapshots?: boolean;
   endpoints: Record<string, string>;
 }>();
 defineEmits<{ links: [] }>();
@@ -139,6 +140,17 @@ watch(
       >
         <option v-for="p in options" :key="p">{{ p }}</option>
       </select>
+      <a
+        class="icon"
+        aria-label="下载快照"
+        v-if="snapshots && stream.online"
+        :href="
+          '/v3/paths/snapshot/' +
+          stream.name.split('/').map(encodeURIComponent).join('/')
+        "
+        download="snapshot.jpg"
+        ><Camera :size="18"
+      /></a>
       <button class="icon" aria-label="播放地址" @click="$emit('links')">
         <Link2 :size="18" />
       </button>

@@ -538,6 +538,121 @@ components:
           type: integer
           format: uint64
 
+    PathDiagnostics:
+      type: object
+      properties:
+        audioVideoOffsetMs:
+          type: number
+          format: double
+          nullable: true
+        bitrate:
+          type: number
+          format: double
+        codecs:
+          type: array
+          items:
+            type: string
+        decodeErrors:
+          type: integer
+          format: uint64
+        fps:
+          type: number
+          format: double
+          nullable: true
+        frameErrors:
+          type: integer
+          format: uint64
+        gopDuration:
+          type: number
+          format: double
+          nullable: true
+        invalidPackets:
+          type: integer
+          format: uint64
+        issues:
+          type: array
+          items:
+            type: string
+        jitterMs:
+          type: number
+          format: double
+          nullable: true
+        late:
+          type: integer
+          format: uint64
+        lost:
+          type: integer
+          format: uint64
+        name:
+          type: string
+        online:
+          type: boolean
+        outboundBitrate:
+          type: number
+          format: double
+        packetLossRate:
+          type: number
+          format: double
+          nullable: true
+        packets:
+          type: integer
+          format: uint64
+          nullable: true
+        queueDrops:
+          type: integer
+          format: uint64
+        readers:
+          type: integer
+          format: uint64
+        reordered:
+          type: integer
+          format: uint64
+        sampleSeconds:
+          type: number
+          format: double
+        source:
+          type: string
+        status:
+          type: string
+        timestampRepairs:
+          type: integer
+          format: uint64
+        transport:
+          type: string
+        waitingKeyFrame:
+          type: boolean
+
+    GB28181Recording:
+      type: object
+      properties:
+        finalized:
+          type: boolean
+        id:
+          type: string
+        lastSegment:
+          type: string
+        recordedBytes:
+          type: integer
+          format: int64
+        recordedDuration:
+          type: number
+          format: double
+        segmentCount:
+          type: integer
+          format: int64
+        stream:
+          type: string
+
+    GB28181Update:
+      type: object
+      properties:
+        id:
+          type: string
+        ssrc:
+          type: string
+        stream:
+          type: string
+
     GB28181Open:
       type: object
       properties:
@@ -564,6 +679,13 @@ components:
         remoteAddr:
           type: string
           description: Required peer IP:port for tcp-active only.
+        reorderDelayMs:
+          type: integer
+          format: uint64
+          description: UDP gap wait in milliseconds. Zero selects 80 ms.
+        rtcpMux:
+          type: boolean
+          description: Reply to sender reports on the dedicated RTP/UDP socket.
         ssrc:
           type: string
           description: Nonzero uint32 as a decimal string. Empty generates a live SSRC.
@@ -625,11 +747,21 @@ components:
         port:
           type: integer
           format: uint64
+        readerCount:
+          type: integer
+          format: int64
         record:
           type: boolean
           description: Effective recording configuration, independent of media availability.
         remoteAddr:
           type: string
+        reorderDelayMs:
+          type: integer
+          format: uint64
+          description: UDP gap wait in milliseconds. Zero selects 80 ms.
+        rtcpMux:
+          type: boolean
+          description: Reply to sender reports on the dedicated RTP/UDP socket.
         skippedVideoFrames:
           type: integer
           format: uint64
@@ -650,6 +782,9 @@ components:
     GB28181SendOpen:
       type: object
       properties:
+        audioRTP:
+          type: string
+          description: Raw G.711 RTP (PCMA or PCMU) instead of PS.
         localIP:
           type: string
           description: Local IP to bind. Defaults to 0.0.0.0.
@@ -673,6 +808,13 @@ components:
         remoteAddr:
           type: string
           description: Peer IP:port. Required for udp and tcp-active; omitted for tcp-passive.
+        rtcpMux:
+          type: boolean
+          description: Send RTCP sender reports on the dedicated UDP socket.
+        rtcpTimeout:
+          type: integer
+          format: uint64
+          description: Seconds without a matching receiver report before closing. Zero disables expiry.
         ssrc:
           type: string
           description: Required nonzero uint32 SSRC as a decimal string.
@@ -703,6 +845,9 @@ components:
     GB28181SendSession:
       type: object
       properties:
+        audioRTP:
+          type: string
+          description: Raw G.711 RTP (PCMA or PCMU) instead of PS.
         created:
           type: string
         extraRTPPackets:
@@ -744,6 +889,31 @@ components:
           format: uint64
         remoteAddr:
           type: string
+        rtcpFractionLost:
+          type: number
+          format: double
+          nullable: true
+        rtcpJitterMs:
+          type: number
+          format: double
+          nullable: true
+        rtcpMux:
+          type: boolean
+          description: Send RTCP sender reports on the dedicated UDP socket.
+        rtcpReceiverReports:
+          type: integer
+          format: uint64
+        rtcpRoundTripMs:
+          type: number
+          format: double
+          nullable: true
+        rtcpSenderReports:
+          type: integer
+          format: uint64
+        rtcpTimeout:
+          type: integer
+          format: uint64
+          description: Seconds without a matching receiver report before closing. Zero disables expiry.
         ssrc:
           type: string
         state:
@@ -1146,6 +1316,12 @@ components:
           description: General
         logStructured:
           type: boolean
+        mediaDemandPrefix:
+          type: string
+        mediaWebhook:
+          type: string
+        mediaWebhookSecret:
+          type: string
         metrics:
           type: boolean
           description: Metrics
@@ -3272,9 +3448,17 @@ components:
     StaticSourceTypeSpecificGB28181:
       type: object
       properties:
+        audioVideoOffsetMs:
+          type: number
+          format: double
+          nullable: true
         decodeErrors:
           type: integer
           format: uint64
+        gopDuration:
+          type: number
+          format: double
+          nullable: true
         inboundBytes:
           type: integer
           format: uint64
@@ -3293,6 +3477,10 @@ components:
         inboundRTPPacketsReordered:
           type: integer
           format: uint64
+        jitterMs:
+          type: number
+          format: double
+          nullable: true
         listener:
           type: object
           allOf:
@@ -3312,6 +3500,9 @@ components:
           format: uint64
         remoteAddr:
           type: string
+        rtcpReceiverReports:
+          type: integer
+          format: uint64
         skippedVideoFrames:
           type: integer
           format: uint64
@@ -3320,6 +3511,9 @@ components:
           type: integer
           format: uint64
           nullable: true
+        timestampRepairs:
+          type: integer
+          format: uint64
         transport:
           type: string
         waitingKeyFrame:
@@ -3984,6 +4178,61 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/update:
+    post:
+      operationId: gb28181Update
+      tags: [GB28181]
+      summary: Change the expected SSRC before the first matching RTP packet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/GB28181Update"
+                - type: object
+                  required: [stream, id, ssrc]
+      responses:
+        "200":
+          description: SSRC updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum: [0]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/recording/{id}:
+    get:
+      operationId: gb28181Recording
+      tags: [GB28181]
+      summary: Get live or recently finalized recording counters by receiver ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Recording counters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GB28181Recording"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
 
   /v3/gb28181/keepalive:
     post:
@@ -5025,6 +5274,80 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /v3/paths/diagnostics/{name}:
+    get:
+      operationId: pathsDiagnostics
+      tags: [Paths]
+      summary: Sample path counters for one second without opening a reader.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-window rates and issues. Packet loss is a ratio from zero to one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathDiagnostics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v3/paths/snapshot/{name}:
+    get:
+      operationId: pathsSnapshot
+      tags: [Paths]
+      summary: Extract one JPEG frame from an H264 or H265 path.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v3/paths/urls/{name}:
+    get:
+      operationId: pathsUrls
+      tags: [Paths]
+      summary: Get playback links for enabled listeners.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /v3/paths/get/{name}:
     get:

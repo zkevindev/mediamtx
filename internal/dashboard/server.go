@@ -37,16 +37,17 @@ type pathManager interface {
 
 // Server exposes monitoring, configuration and playback handlers.
 type Server struct {
-	Protocols   protocolstats.Servers
-	GB28181     defs.APIGB28181Manager
-	Editor      *Editor
-	Conf        *conf.Conf
-	Started     time.Time
-	Version     string
-	AuthManager *auth.Manager
-	PathManager pathManager
-	Media       http.Handler
-	Parent      parent
+	Control, Playback http.Handler
+	Protocols         protocolstats.Servers
+	GB28181           defs.APIGB28181Manager
+	Editor            *Editor
+	Conf              *conf.Conf
+	Started           time.Time
+	Version           string
+	AuthManager       *auth.Manager
+	PathManager       pathManager
+	Media             http.Handler
+	Parent            parent
 
 	inner     *httpp.Server
 	files     http.Handler
@@ -87,34 +88,7 @@ func (s *Server) Initialize() error {
 		return err
 	}
 	s.files = http.FileServerFS(dist)
-	s.endpoints = make(map[string]string)
-	if c.HTTPFLV {
-		s.addLiveEndpoint("HTTP-FLV", "/flv", c.HTTPFLVEncryption, c.HTTPFLVAddress)
-	}
-	if c.HTTPFMP4 {
-		s.addLiveEndpoint("HTTP-fMP4", "/fmp4", c.HTTPFMP4Encryption, c.HTTPFMP4Address)
-	}
-	if c.HLS {
-		s.addLiveEndpoint("HLS", "/hls", c.HLSEncryption, c.HLSAddress)
-	}
-	if c.WebRTC {
-		s.addLiveEndpoint("WebRTC", "/webrtc", c.WebRTCEncryption, c.WebRTCAddress)
-	}
-	if c.RTMP && c.RTMPEncryption != conf.EncryptionStrict {
-		s.addEndpoint("RTMP", "rtmp", c.RTMPAddress)
-	}
-	if c.RTMP && c.RTMPEncryption != conf.EncryptionNo {
-		s.addEndpoint("RTMPS", "rtmps", c.RTMPSAddress)
-	}
-	if c.RTSP && c.RTSPEncryption != conf.EncryptionStrict {
-		s.addEndpoint("RTSP", "rtsp", c.RTSPAddress)
-	}
-	if c.RTSP && c.RTSPEncryption != conf.EncryptionNo {
-		s.addEndpoint("RTSPS", "rtsps", c.RTSPSAddress)
-	}
-	if c.SRT {
-		s.addEndpoint("SRT", "srt", c.SRTAddress)
-	}
+	s.endpoints = Endpoints(c)
 
 	s.inner = &httpp.Server{
 		Address:      c.DashboardAddress,
@@ -183,12 +157,38 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 
 	admin := false
 	gbRoute := r.URL.Path == "/gb28181/open" || r.URL.Path == "/gb28181/close"
-	adminRoute := r.URL.Path == "/status" || r.URL.Path == "/config" || r.URL.Path == "/kick" || gbRoute
+	adminRoute := strings.HasPrefix(r.URL.Path, "/v3/") || r.URL.Path == "/status" ||
+		r.URL.Path == "/config" || r.URL.Path == "/kick" || gbRoute
 	if adminRoute && (creds.User != "" || creds.Token != "") {
 		_, err := s.AuthManager.Authenticate(&auth.Request{
 			Action: conf.AuthActionDashboardConfig, Credentials: creds, IP: net.ParseIP(host), UserAgent: r.UserAgent(),
 		})
 		admin = err == nil
+	}
+	if strings.HasPrefix(r.URL.Path, "/v3/") {
+		manage := admin && r.Header.Get("X-MediaMTX-Manage") == "1"
+		allowed := false
+		switch r.Method {
+		case http.MethodGet:
+			allowed = r.URL.Path == "/v3/recordings/list" ||
+				r.URL.Path == "/v3/gb28181/send/list" ||
+				strings.HasPrefix(r.URL.Path, "/v3/paths/snapshot/") ||
+				strings.HasPrefix(r.URL.Path, "/v3/paths/diagnostics/")
+		case http.MethodDelete:
+			allowed = manage && r.URL.Path == "/v3/recordings/segments/delete"
+		case http.MethodPost:
+			allowed = manage && r.URL.Path == "/v3/gb28181/send/close"
+		}
+		if !allowed || s.Control == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.Control.ServeHTTP(w, r)
+		return
+	}
+	if r.URL.Path == "/playback/get" && r.Method == "GET" && s.Playback != nil {
+		http.StripPrefix("/playback", s.Playback).ServeHTTP(w, r)
+		return
 	}
 	if gbRoute && s.GB28181 != nil {
 		s.serveGB28181(w, r, admin)
@@ -221,6 +221,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/status" {
+		if s.Playback != nil {
+			w.Header().Set("X-MediaMTX-Playback", "1")
+		}
+		if s.Control != nil {
+			w.Header().Set("X-MediaMTX-Control", "1")
+		}
 		if admin {
 			w.Header().Set("X-MediaMTX-Can-Kick", "1")
 			if s.GB28181 != nil {
@@ -237,4 +243,39 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.files.ServeHTTP(w, r)
+}
+
+// Endpoints builds the advertised playback templates for enabled listeners.
+func Endpoints(c *conf.Conf) map[string]string {
+	s := &Server{Conf: c}
+	s.endpoints = make(map[string]string)
+	if c.HTTPFLV {
+		s.addLiveEndpoint("HTTP-FLV", "/flv", c.HTTPFLVEncryption, c.HTTPFLVAddress)
+	}
+	if c.HTTPFMP4 {
+		s.addLiveEndpoint("HTTP-fMP4", "/fmp4", c.HTTPFMP4Encryption, c.HTTPFMP4Address)
+	}
+	if c.HLS {
+		s.addLiveEndpoint("HLS", "/hls", c.HLSEncryption, c.HLSAddress)
+	}
+	if c.WebRTC {
+		s.addLiveEndpoint("WebRTC", "/webrtc", c.WebRTCEncryption, c.WebRTCAddress)
+	}
+	if c.RTMP && c.RTMPEncryption != conf.EncryptionStrict {
+		s.addEndpoint("RTMP", "rtmp", c.RTMPAddress)
+	}
+	if c.RTMP && c.RTMPEncryption != conf.EncryptionNo {
+		s.addEndpoint("RTMPS", "rtmps", c.RTMPSAddress)
+	}
+	if c.RTSP && c.RTSPEncryption != conf.EncryptionStrict {
+		s.addEndpoint("RTSP", "rtsp", c.RTSPAddress)
+	}
+	if c.RTSP && c.RTSPEncryption != conf.EncryptionNo {
+		s.addEndpoint("RTSPS", "rtsps", c.RTSPSAddress)
+	}
+	if c.SRT {
+		s.addEndpoint("SRT", "srt", c.SRTAddress)
+	}
+
+	return s.endpoints
 }

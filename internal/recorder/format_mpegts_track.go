@@ -91,6 +91,11 @@ func (t *formatMPEGTSTrack) write(
 		}
 
 		t.f.currentSegment.lastFlush = dts
+		if fn := t.f.ri.onProgress; fn != nil && t.f.currentSegment.fi != nil {
+			if inf, e := t.f.currentSegment.fi.Stat(); e == nil {
+				fn(dts-t.f.currentSegment.startDTS, inf.Size())
+			}
+		}
 	}
 
 	t.f.currentSegment.lastDTS = dts

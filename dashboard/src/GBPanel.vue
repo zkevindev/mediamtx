@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import {
+  Activity,
   Cctv,
   ChevronDown,
   ChevronLeft,
@@ -16,9 +17,15 @@ import { duration, loss, traffic, type GBSession, type Status } from "./data";
 import { receivers, changeReceiver, sdp } from "./gb28181";
 import GBForm from "./GBForm.vue";
 
-const props = defineProps<{ status: Status; admin: boolean; now: number }>();
+const props = defineProps<{
+  status: Status;
+  admin: boolean;
+  diagnostics: boolean;
+  now: number;
+}>();
 const emit = defineEmits<{
   refresh: [];
+  diagnose: [name: string];
   links: [name: string];
   preview: [name: string];
   copy: [value: string];
@@ -232,6 +239,14 @@ async function closeSession(session: GBSession) {
               @click="emit('preview', r.name)"
             >
               <Play :size="16" />
+            </button>
+            <button
+              v-if="diagnostics"
+              title="媒体诊断"
+              :aria-label="'媒体诊断 ' + r.name"
+              @click="emit('diagnose', r.name)"
+            >
+              <Activity :size="17" />
             </button>
             <button
               title="播放地址"

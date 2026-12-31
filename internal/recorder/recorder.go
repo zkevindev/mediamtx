@@ -21,6 +21,7 @@ type OnSegmentCompleteFunc = func(path string, duration time.Duration)
 
 // Recorder writes recordings to disk.
 type Recorder struct {
+	OnProgress        func(time.Duration, int64)
 	PathFormat        string
 	Format            conf.RecordFormat
 	PartDuration      time.Duration
@@ -69,6 +70,7 @@ func (r *Recorder) Initialize() {
 		segmentDuration:   r.SegmentDuration,
 		pathName:          r.PathName,
 		stream:            r.Stream,
+		onProgress:        r.OnProgress,
 		onSegmentCreate:   r.OnSegmentCreate,
 		onSegmentComplete: r.OnSegmentComplete,
 		location:          r.location,
@@ -117,6 +119,7 @@ func (r *Recorder) run() {
 			segmentDuration:   r.SegmentDuration,
 			pathName:          r.PathName,
 			stream:            r.Stream,
+			onProgress:        r.OnProgress,
 			onSegmentCreate:   r.OnSegmentCreate,
 			onSegmentComplete: r.OnSegmentComplete,
 			location:          r.location,

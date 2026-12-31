@@ -13,6 +13,7 @@ import (
 )
 
 type recorderInstance struct {
+	onProgress        func(time.Duration, int64)
 	pathFormat        string
 	format            conf.RecordFormat
 	partDuration      time.Duration

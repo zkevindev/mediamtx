@@ -133,6 +133,8 @@ type Decoder struct {
 	rtpBase       uint32
 	ptsBase       int64
 	haveBase      bool
+	ptsOffset     int64
+	repairs       uint64
 }
 
 func (d *Decoder) releaseVideoPrefix() {
@@ -182,11 +184,28 @@ func (d *Decoder) flush(packs *[]Pack) {
 	d.resetPack()
 }
 
+// TimestampRepairs counts discontinuities bridged with the RTP clock.
+func (d *Decoder) TimestampRepairs() uint64 { return d.repairs }
+
 func (d *Decoder) commitPTS(hasPTS bool, rawPTS int64, ts uint32) int64 {
 	var pts int64
 	switch {
 	case hasPTS:
-		pts = d.clock.Decode(rawPTS)
+		pts = d.clock.Decode(rawPTS) + d.ptsOffset
+		// Preserve B-frame reordering, 33-bit wrap and seeks where both clocks
+		// advance together. Bridge encoder restarts on the common A/V timeline.
+		if d.haveBase {
+			delta := pts - d.ptsBase
+			step := int64(int32(ts - d.rtpBase))
+			if delta < -2*90000 || (delta > 10*90000 && step >= 0 && step < 90000) {
+				if step < 0 || step >= 90000 {
+					step = 1
+				}
+				d.ptsOffset += step - delta
+				pts = d.ptsBase + step
+				d.repairs++
+			}
+		}
 	case d.haveBase:
 		pts = d.ptsBase + int64(int32(ts-d.rtpBase))
 	default:
@@ -355,6 +374,16 @@ func videoPacketSize(b []byte, previous int, marker bool) (int, error) {
 
 // consume handles one complete PS header or packet.
 // A zero length means that the next RTP payload is needed.
+func startsWithAUD(prefix []byte, typ byte) bool {
+	if bytes.HasPrefix(prefix, []byte{0, 0, 0, 1}) {
+		prefix = prefix[1:]
+	}
+	if len(prefix) < 4 || !bytes.HasPrefix(prefix, []byte{0, 0, 1}) {
+		return false
+	}
+	return (typ == H264 && prefix[3]&31 == 9) || (typ == H265 && (prefix[3]>>1)&63 == 35)
+}
+
 func (d *Decoder) consume(b []byte, previous int, pkt *rtp.Packet, packs *[]Pack) (int, error) {
 	if !d.synced {
 		pos := bytes.Index(b, packStart)
@@ -400,6 +429,24 @@ func (d *Decoder) consume(b []byte, previous int, pkt *rtp.Packet, packs *[]Pack
 		size, err = videoPacketSize(b, previous, pkt.Marker)
 		if size == 0 {
 			return 0, err
+		}
+	}
+	// Some muxers put several complete access units in one PS pack.
+	// Split only on an explicit Annex B access unit delimiter with PTS.
+	// Wait for the prefix even if the PES spans multiple RTP packets.
+	if id == d.streams.videoID && len(d.pack.Video.Data) != 0 && size >= 14 {
+		if len(b) < 9 {
+			return 0, nil
+		}
+		start := 9 + int(b[8])
+		if b[6]&0xc0 == 0x80 && b[7]&0x80 != 0 && b[8] >= 5 && start+4 <= size {
+			end := min(size, start+5)
+			if len(b) < end {
+				return 0, nil
+			}
+			if startsWithAUD(b[start:end], d.streams.videoType) {
+				d.flush(packs)
+			}
 		}
 	}
 	if len(b) < size {

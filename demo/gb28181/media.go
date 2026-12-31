@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -22,10 +23,13 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 	}
 	body := map[string]any{"stream": c.Path, "ip": bind.Addr().String(), "port": bind.Port(),
 		"timeout": p.mediaTimeout, "ssrc": c.SSRC, "multiplex": true, "transport": c.Transport}
+	if c.Transport == "tcp-active" {
+		body = map[string]any{"stream": c.Path, "transport": c.Transport, "remoteAddr": c.remoteAddr, "ssrc": c.SSRC, "timeout": p.mediaTimeout}
+	}
 	if c.Passthrough {
 		body["passthrough"] = true
 	}
-	if c.DownloadSpeed != 0 {
+	if c.record || c.DownloadSpeed != 0 {
 		body["record"] = true
 	}
 	var result struct {
@@ -47,10 +51,10 @@ func (p *platform) openMedia(ctx context.Context, c *call) (int, error) {
 	if item.Passthrough != c.Passthrough {
 		return 0, fmt.Errorf("unexpected MediaMTX passthrough mode")
 	}
-	if c.DownloadSpeed != 0 && !item.Record {
+	if (c.record || c.DownloadSpeed != 0) && !item.Record {
 		return 0, fmt.Errorf("receiver recording is disabled")
 	}
-	if !item.Listening || !item.Multiplex || item.Port == 0 || item.SSRC != c.SSRC {
+	if item.Listening != (c.Transport != "tcp-active") || item.Multiplex != item.Listening || item.Port == 0 || item.SSRC != c.SSRC {
 		return 0, fmt.Errorf("unexpected MediaMTX listener")
 	}
 	return item.Port, nil
@@ -75,6 +79,8 @@ func (p *platform) keepAliveMedia(ctx context.Context, c *call) error {
 }
 
 type mediaState struct {
+	ReaderCount       int
+	Record            bool
 	ID                string
 	Stream            string
 	InboundRTPPackets uint64
@@ -137,6 +143,19 @@ func (p *platform) reconcileMedia(ctx context.Context) {
 			continue
 		}
 		p.mu.Lock()
+		if c.automatic && state.Online && state.ReaderCount == 0 && !state.Record {
+			if c.idleSince.IsZero() {
+				c.idleSince = time.Now()
+			} else if time.Since(c.idleSince) >= p.demandIdle {
+				p.mu.Unlock()
+				if err := p.stopAutomatic(c); err != nil {
+					log.Print(err)
+				}
+				continue
+			}
+		} else {
+			c.idleSince = time.Time{}
+		}
 		if c.recovery != nil && c.cancelKeepAlive == nil && state.Online {
 			c.recovery.observe(time.Now(), state.InboundRTPPackets)
 		}
@@ -155,4 +174,51 @@ func (p *platform) reconcileMedia(ctx context.Context) {
 			}()
 		}
 	}
+}
+
+type downloadJob struct {
+	ID       string
+	Duration float64
+	Ended    bool
+}
+
+func (p *platform) downloadStatus(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	var job downloadJob
+	for _, j := range p.downloads {
+		if j.ID == r.PathValue("id") {
+			job = j
+			break
+		}
+	}
+	p.mu.Unlock()
+	if job.ID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	var out struct {
+		RecordedDuration float64 `json:"recordedDuration"`
+		RecordedBytes    int64   `json:"recordedBytes"`
+		SegmentCount     int     `json:"segmentCount"`
+		LastSegment      string  `json:"lastSegment,omitempty"`
+		Finalized        bool    `json:"finalized"`
+		State            string  `json:"state"`
+		Progress         float64 `json:"progress"`
+	}
+	if _, err := p.media(r.Context(), http.MethodGet, "gb28181/recording/"+job.ID, nil, &out); err != nil {
+		http.Error(w, err.Error(), 502)
+		return
+	}
+	out.Progress = min(1, out.RecordedDuration/job.Duration)
+	out.State = "receiving"
+	if out.Finalized {
+		out.State = "partial"
+		if out.SegmentCount == 0 {
+			out.State = "empty"
+		} else if job.Ended && out.Progress >= 1 {
+			out.State = "completed"
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
 }

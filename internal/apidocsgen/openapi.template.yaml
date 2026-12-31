@@ -343,6 +343,61 @@ paths:
         "409":
           $ref: "#/components/responses/GB28181Conflict"
 
+  /v3/gb28181/update:
+    post:
+      operationId: gb28181Update
+      tags: [GB28181]
+      summary: Change the expected SSRC before the first matching RTP packet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/GB28181Update"
+                - type: object
+                  required: [stream, id, ssrc]
+      responses:
+        "200":
+          description: SSRC updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    enum: [0]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+        "409":
+          $ref: "#/components/responses/GB28181Conflict"
+
+  /v3/gb28181/recording/{id}:
+    get:
+      operationId: gb28181Recording
+      tags: [GB28181]
+      summary: Get live or recently finalized recording counters by receiver ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Recording counters.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GB28181Recording"
+        "404":
+          $ref: "#/components/responses/GB28181NotFound"
+
   /v3/gb28181/keepalive:
     post:
       operationId: gb28181KeepAlive
@@ -1383,6 +1438,80 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalServerError"
+
+  /v3/paths/diagnostics/{name}:
+    get:
+      operationId: pathsDiagnostics
+      tags: [Paths]
+      summary: Sample path counters for one second without opening a reader.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Per-window rates and issues. Packet loss is a ratio from zero to one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PathDiagnostics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v3/paths/snapshot/{name}:
+    get:
+      operationId: pathsSnapshot
+      tags: [Paths]
+      summary: Extract one JPEG frame from an H264 or H265 path.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v3/paths/urls/{name}:
+    get:
+      operationId: pathsUrls
+      tags: [Paths]
+      summary: Get playback links for enabled listeners.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /v3/paths/get/{name}:
     get:

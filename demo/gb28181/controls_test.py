@@ -98,10 +98,12 @@ def controls(pool, cam, base):
     print("PASS PTZ, recording controls, fragmented RecordInfo, playback end and immediate replay")
 
 
-def download(pool, cam, base, api, tmp, transport):
+def download(pool, cam, base, api, tmp, transport, complete=False):
     ch = CHANNELS[0]
     url = f"{base}/devices/{DEVICE}/download/{ch}"
     span = dict(start="2026-01-05T13:00:00+08:00", end="2026-01-05T13:01:00+08:00")
+    if complete:
+        span["end"] = "2026-01-05T13:00:01+08:00"
     tcp = transport == "tcp"
     speed = 2 if tcp else 1
     assert pool.submit(http, url + "?speed=0", "POST", span).exception().code == 400
@@ -113,7 +115,7 @@ def download(pool, cam, base, api, tmp, transport):
     folder = tmp / "recordings" / info["path"]
     existing = set(folder.glob("*.mp4"))
     assert info["downloadSpeed"] == speed and f"a=downloadspeed:{speed}\r\n" in invite
-    assert f"s=Download\r\nu={ch}:0\r\n" in invite and "t=1767589200 1767589260" in invite
+    assert f"s=Download\r\nu={ch}:0\r\n" in invite and f"t=1767589200 {1767589201 if complete else 1767589260}" in invite
     assert ("a=setup:passive" in invite) == tcp
     receiver = f"http://{HOST}:{api}/v3/gb28181/get/{info['path']}"
     assert http(receiver)["data"]["record"]
@@ -131,7 +133,8 @@ def download(pool, cam, base, api, tmp, transport):
                 time.sleep(0.05)
             else:
                 raise AssertionError("download receiver did not go online")
-            time.sleep(1.1)
+            assert http(base + "/downloads/" + info["downloadId"])["state"] == "receiving"
+            time.sleep(1.6 if complete else 1.1)
         finally:
             stop.set()
             sending.result()
@@ -146,8 +149,15 @@ def download(pool, cam, base, api, tmp, transport):
     assert not http(base + "/sessions")
     assert pool.submit(http, receiver).exception().code == 404
     file, = set(folder.glob("*.mp4")) - existing
+    task = http(base + "/downloads/" + info["downloadId"])
+    assert task["finalized"]
+    if complete:
+        assert task["state"] == "completed" and task["progress"] == 1, task
+    else:
+        assert task["state"] == "partial" and 0 < task["progress"] < 1, task
+    assert task["recordedBytes"] == file.stat().st_size and task["segmentCount"] == 1
     decode(str(file))
-    print("PASS Download SDP, receiver recording, file audio/video decode and release", transport)
+    print("PASS Download SDP, receiver recording, file audio/video decode and release", transport, task["state"])
 
 
 def recover_playback(pool, cam, base, api, rtsp, transport):
@@ -456,6 +466,8 @@ paths: {{}}
         for transport in ("tcp", "udp"):
             long_pause(pool, cam, base, api, transport)
             download(pool, cam, base, api, tmp, transport)
+            if transport == "tcp":
+                download(pool, cam, base, api, tmp, transport, complete=True)
             recover_playback(pool, cam, base, api, rtsp, transport)
         alarm_url = f"{base}/devices/{DEVICE}/alarm/{CHANNELS[0]}"
         for action, cmd in [("arm", "SetGuard"), ("disarm", "ResetGuard"), ("reset", "ResetAlarm")]:

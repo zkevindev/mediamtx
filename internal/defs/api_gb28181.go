@@ -24,6 +24,10 @@ const (
 
 // APIGB28181Open describes a temporary media receiver.
 type APIGB28181Open struct {
+	// Reply to sender reports on the dedicated RTP/UDP socket.
+	RTCPMux bool `json:"rtcpMux,omitempty"`
+	// UDP gap wait in milliseconds. Zero selects 80 ms.
+	ReorderDelayMS uint16 `json:"reorderDelayMs,omitempty"`
 	// Path name used for playback, for example gb/cam01.
 	Stream string `json:"stream"`
 	// Local IP for listeners. Defaults to 0.0.0.0.
@@ -48,6 +52,13 @@ type APIGB28181Open struct {
 	Timeout uint32 `json:"timeout"`
 }
 
+// APIGB28181Update corrects a temporary receiver before its first packet.
+type APIGB28181Update struct {
+	Stream string `json:"stream"`
+	ID     string `json:"id"`
+	SSRC   string `json:"ssrc"`
+}
+
 // APIGB28181KeepAlive refreshes one specific receiver.
 type APIGB28181KeepAlive struct {
 	Stream string `json:"stream"`
@@ -64,18 +75,23 @@ type APIGB28181Close struct {
 
 // APIGB28181Session describes a bound listener or an established outgoing TCP connection.
 type APIGB28181Session struct {
-	ID          string    `json:"id"`
-	Stream      string    `json:"stream"`
-	Created     time.Time `json:"created"`
-	LocalAddr   string    `json:"localAddr"`
-	RemoteAddr  string    `json:"remoteAddr"`
-	Port        uint16    `json:"port"`
-	SSRC        string    `json:"ssrc"`
-	PayloadType uint8     `json:"payloadType"`
-	Passthrough bool      `json:"passthrough"`
-	Transport   string    `json:"transport"`
-	Multiplex   bool      `json:"multiplex"`
-	Timeout     uint32    `json:"timeout"`
+	// Reply to sender reports on the dedicated RTP/UDP socket.
+	RTCPMux bool `json:"rtcpMux,omitempty"`
+	// UDP gap wait in milliseconds. Zero selects 80 ms.
+	ReorderDelayMS uint16    `json:"reorderDelayMs,omitempty"`
+	ID             string    `json:"id"`
+	Stream         string    `json:"stream"`
+	Created        time.Time `json:"created"`
+	LocalAddr      string    `json:"localAddr"`
+	RemoteAddr     string    `json:"remoteAddr"`
+	Port           uint16    `json:"port"`
+	SSRC           string    `json:"ssrc"`
+	PayloadType    uint8     `json:"payloadType"`
+	Passthrough    bool      `json:"passthrough"`
+	Transport      string    `json:"transport"`
+	Multiplex      bool      `json:"multiplex"`
+	Timeout        uint32    `json:"timeout"`
+	ReaderCount    int64     `json:"readerCount"`
 	// Matching RTP packets received, excluding receiver keepalives.
 	InboundRTPPackets uint64 `json:"inboundRTPPackets"`
 	// Effective recording configuration, independent of media availability.
@@ -92,6 +108,12 @@ type APIGB28181Session struct {
 
 // APIGB28181SendOpen describes a temporary PS/RTP sender for GB28181 cascade.
 type APIGB28181SendOpen struct {
+	// Raw G.711 RTP (PCMA or PCMU) instead of PS.
+	AudioRTP string `json:"audioRTP,omitempty"`
+	// Send RTCP sender reports on the dedicated UDP socket.
+	RTCPMux bool `json:"rtcpMux,omitempty"`
+	// Seconds without a matching receiver report before closing. Zero disables expiry.
+	RTCPTimeout uint32 `json:"rtcpTimeout,omitempty"`
 	// Source path name to read from, for example gb/cam01.
 	Stream string `json:"stream"`
 	// udp (default), tcp-active (alias tcp) or tcp-passive.
@@ -128,6 +150,17 @@ type APIGB28181SendClose struct {
 
 // APIGB28181SendSession describes an active GB28181 PS/RTP sender session.
 type APIGB28181SendSession struct {
+	RTCPSenderReports   uint64   `json:"rtcpSenderReports,omitempty"`
+	RTCPReceiverReports uint64   `json:"rtcpReceiverReports,omitempty"`
+	RTCPFractionLost    *float64 `json:"rtcpFractionLost,omitempty"`
+	RTCPJitterMS        *float64 `json:"rtcpJitterMs,omitempty"`
+	RTCPRoundTripMS     *float64 `json:"rtcpRoundTripMs,omitempty"`
+	// Raw G.711 RTP (PCMA or PCMU) instead of PS.
+	AudioRTP string `json:"audioRTP,omitempty"`
+	// Send RTCP sender reports on the dedicated UDP socket.
+	RTCPMux bool `json:"rtcpMux,omitempty"`
+	// Seconds without a matching receiver report before closing. Zero disables expiry.
+	RTCPTimeout uint32 `json:"rtcpTimeout,omitempty"`
 	// Selected tracks for the unified statistics snapshot.
 	Codecs             []string            `json:"-"`
 	ID                 string              `json:"id"`
@@ -162,9 +195,22 @@ type APIGB28181SendSessionList struct {
 	Items     []APIGB28181SendSession `json:"items"`
 }
 
+// APIGB28181Recording describes media written for a receiver.
+type APIGB28181Recording struct {
+	ID               string  `json:"id"`
+	Stream           string  `json:"stream"`
+	RecordedDuration float64 `json:"recordedDuration"`
+	RecordedBytes    int64   `json:"recordedBytes"`
+	SegmentCount     int     `json:"segmentCount"`
+	LastSegment      string  `json:"lastSegment,omitempty"`
+	Finalized        bool    `json:"finalized"`
+}
+
 // APIGB28181Manager controls temporary sessions independently of configuration files.
 type APIGB28181Manager interface {
 	GB28181Open(context.Context, APIGB28181Open) (*APIGB28181Session, error)
+	GB28181Recording(context.Context, string) (APIGB28181Recording, error)
+	GB28181Update(context.Context, APIGB28181Update) error
 	GB28181KeepAlive(context.Context, APIGB28181KeepAlive) error
 	GB28181Close(context.Context, APIGB28181Close) error
 	GB28181List(context.Context, string) ([]APIGB28181Session, error)

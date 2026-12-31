@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,8 @@ import (
 )
 
 type callInfo struct {
+	RecordingID   string     `json:"recordingId,omitempty"`
+	DownloadID    string     `json:"downloadId,omitempty"`
 	Device        string     `json:"device"`
 	Channel       string     `json:"channel"`
 	Path          string     `json:"path"`
@@ -23,11 +24,15 @@ type callInfo struct {
 	Transport     string     `json:"transport"`
 	Port          int        `json:"port"`
 	Passthrough   bool       `json:"passthrough,omitempty"`
+	Profile       string     `json:"profileAttribute,omitempty"`
 	DownloadSpeed int        `json:"downloadSpeed,omitempty"`
 	RecoveredAt   *time.Time `json:"recoveredAt,omitempty"`
 }
 
 type call struct {
+	record    bool
+	automatic bool
+	idleSince time.Time
 	callInfo
 	playback            *recordRange
 	recovery            *playbackProgress  // single retry, protected by p.mu
@@ -37,6 +42,8 @@ type call struct {
 	addr                string
 	sipTransport        string
 	sessionID           string
+	remoteAddr          string
+	setupErr            error
 	dialog              *sipgo.DialogClientSession
 	dialogID            string
 	cancelKeepAlive     context.CancelFunc // non-nil while paused, protected by p.mu
@@ -48,7 +55,11 @@ type call struct {
 func (p *platform) routes() http.Handler {
 	mux := http.NewServeMux()
 	p.statsRoutes(mux)
+	if p.webhookSecret != "" {
+		mux.HandleFunc("POST /media-events", p.mediaEvent)
+	}
 	p.recordRoutes(mux)
+	mux.HandleFunc("GET /downloads/{id}", p.downloadStatus)
 	mux.HandleFunc("POST /devices/{device}/talk/{channel}", p.talk)
 	mux.HandleFunc("POST /devices/{device}/ptz/{channel}", p.ptz)
 	if p.security != nil && p.securityControls {
@@ -134,6 +145,7 @@ func (p *platform) routes() http.Handler {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	})
+	mux.HandleFunc("DELETE /devices/{device}/capture/{channel}", p.closeCall("gb-record/"))
 	mux.HandleFunc("DELETE /devices/{device}/play/{channel}", p.closeCall("gb/"))
 	return mux
 }
@@ -142,6 +154,11 @@ func (p *platform) closeCall(prefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		c := p.calls[prefix+r.PathValue("device")+"/"+r.PathValue("channel")]
+		if c != nil && c.record && (c.RecordingID == "" || r.URL.Query().Get("id") != c.RecordingID) {
+			p.mu.Unlock()
+			http.Error(w, "stale recording ID", 409)
+			return
+		}
 		if c != nil {
 			c.disableRecovery()
 		}
@@ -184,8 +201,13 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	if transport == "" {
 		transport = "udp"
 	}
-	if !validID.MatchString(deviceID) || !validID.MatchString(channelID) || (transport != "tcp" && transport != "udp") {
-		http.Error(w, "expected 20-digit device and channel IDs and transport=udp or tcp", 400)
+	if !validID.MatchString(deviceID) || !validID.MatchString(channelID) || (transport != "tcp" && transport != "udp" && transport != "tcp-active") {
+		http.Error(w, "expected 20-digit device and channel IDs and transport=udp, tcp or tcp-active", 400)
+		return
+	}
+	profile, profileErr := profileAttribute(query.Get("profile"), query.Get("profileMode"))
+	if profileErr != nil || playback != nil && profile != "" {
+		http.Error(w, "invalid live profile or profileMode", 400)
 		return
 	}
 	passthrough := query.Get("passthrough")
@@ -203,6 +225,14 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		return
 	}
 	prefix, kind := "gb/", "0"
+	record := query.Get("record") == "true"
+	if query.Has("record") {
+		if !record || playback != nil || passthrough == "true" {
+			http.Error(w, "expected record=true on demultiplexed live video", 400)
+			return
+		}
+		prefix = "gb-record/"
+	}
 	if playback != nil {
 		prefix, kind = "gb-playback/", "1"
 		if downloadSpeed != 0 {
@@ -222,7 +252,32 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 		http.Error(w, "channel not in catalog", 404)
 		return
 	}
-	if p.calls[path] != nil {
+	if existing := p.calls[path]; existing != nil {
+		if !record && playback == nil && existing.Transport == transport &&
+			existing.Passthrough == (passthrough == "true") && existing.Profile == profile &&
+			existing.addr == d.Addr && existing.sipTransport == d.Transport {
+			p.mu.Unlock()
+			existing.mu.Lock()
+			setupErr := existing.setupErr
+			p.mu.Lock()
+			ready := existing.dialog != nil && p.calls[path] == existing
+			existing.automatic = false
+			info := existing.callInfo
+			p.mu.Unlock()
+			existing.mu.Unlock()
+			if setupErr != nil {
+				http.Error(w, setupErr.Error(), 502)
+				return
+			}
+			if !ready {
+				http.Error(w, "channel closing", 409)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(info)
+			return
+		}
+
 		p.mu.Unlock()
 		http.Error(w, "channel already in use", 409)
 		return
@@ -235,10 +290,10 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	}
 	c := &call{
 		callInfo: callInfo{
-			Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc,
+			Profile: profile, Device: deviceID, Channel: channelID, Transport: transport, Path: path, SSRC: ssrc,
 			DownloadSpeed: downloadSpeed, Passthrough: passthrough == "true",
 		},
-		playback: playback, addr: d.Addr, sipTransport: d.Transport,
+		record: record, playback: playback, addr: d.Addr, sipTransport: d.Transport,
 	}
 	if recoverMode == "once" {
 		c.recovery = &playbackProgress{rate: 1}
@@ -246,9 +301,21 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	c.mu.Lock()
 	p.calls[path] = c
 	p.mu.Unlock()
-	ctx, cancel := context.WithTimeoutCause(r.Context(), 10*time.Second, sipgo.WaitAnswerForceCancelErr)
+	if err := p.establish(r.Context(), c); err != nil {
+		http.Error(w, err.Error(), 502)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(c.callInfo)
+}
+
+// Caller holds c.mu and has reserved the path.
+func (p *platform) establish(parent context.Context, c *call) error {
+	ctx, cancel := context.WithTimeoutCause(parent, 10*time.Second, sipgo.WaitAnswerForceCancelErr)
 	defer cancel()
 	err := p.start(ctx, c)
+	c.setupErr = err
 	p.mu.Lock()
 	if err != nil {
 		p.stats.PlayFailure++
@@ -259,16 +326,19 @@ func (p *platform) openCall(w http.ResponseWriter, r *http.Request, playback *re
 	c.mu.Unlock()
 	if err != nil {
 		err = errors.Join(err, p.stop(c, true))
-		http.Error(w, err.Error(), 502)
-		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(c.callInfo)
+	return err
 }
 
 func (p *platform) start(ctx context.Context, c *call) error {
-	port, err := p.openMedia(ctx, c)
+	active := c.Transport == "tcp-active"
+	// Some cameras ignore active offers with port 9. The offer is only a
+	// placeholder. The answer supplies the remote port and openMedia the local one.
+	port := p.activeSDPPort
+	var err error
+	if !active {
+		port, err = p.openMedia(ctx, c)
+	}
 	if err != nil {
 		return err
 	}
@@ -276,6 +346,13 @@ func (p *platform) start(ctx context.Context, c *call) error {
 	if c.Transport == "tcp" {
 		proto = "TCP/RTP/AVP"
 		extra = "a=setup:passive\r\na=connection:new\r\n"
+	}
+	if active {
+		proto = "TCP/RTP/AVP"
+		extra = "a=setup:active\r\na=connection:new\r\n"
+	}
+	if c.Profile != "" {
+		extra += "a=" + c.Profile + "\r\n"
 	}
 	session, period := "Play", "0 0"
 	if span := c.playback; span != nil {
@@ -304,21 +381,63 @@ func (p *platform) start(ctx context.Context, c *call) error {
 		dlg.Close()
 		return err
 	}
-	p.mu.Lock()
-	c.Port, c.dialog, c.dialogID = port, dlg, dlg.ID
-	p.mu.Unlock()
-	for line := range strings.SplitSeq(string(dlg.InviteResponse.Body()), "\n") {
-		if y, ok := strings.CutPrefix(strings.TrimSpace(line), "y="); ok && strings.TrimLeft(y, "0") != strings.TrimLeft(c.SSRC, "0") {
-			return fmt.Errorf("device answered with SSRC %s, expected %s", y, c.SSRC)
+	// Publish the dialog only once the media route matches the answer.
+	negotiated, remote, err := videoAnswer(string(dlg.InviteResponse.Body()), c.addr, active)
+	if err == nil && negotiated != "" && negotiated != c.SSRC {
+		if !active {
+			_, err = p.media(ctx, http.MethodPost, "gb28181/update", map[string]string{"stream": c.Path, "id": c.sessionID, "ssrc": negotiated}, nil)
+		}
+		if err == nil {
+			p.mu.Lock()
+			c.SSRC = negotiated
+			p.mu.Unlock()
 		}
 	}
+	if err == nil && active {
+		c.remoteAddr = remote
+		port, err = p.openMedia(ctx, c)
+	}
+	if err != nil {
+		byeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return errors.Join(err, dlg.Bye(byeCtx))
+	}
+	p.mu.Lock()
+	c.Port, c.dialog, c.dialogID = port, dlg, dlg.ID
+	if c.record {
+		c.RecordingID = c.sessionID
+	}
+	if c.DownloadSpeed != 0 {
+		c.DownloadID = c.sessionID
+		if len(p.downloads) >= 256 {
+			p.downloads = p.downloads[1:]
+		}
+		p.downloads = append(p.downloads, downloadJob{ID: c.sessionID, Duration: c.playback.End.Sub(c.playback.Start).Seconds()})
+	}
+	p.mu.Unlock()
 	log.Printf("playing %s via %s:%d SSRC %s", c.Path, c.Transport, port, c.SSRC)
 	return nil
+}
+
+func (p *platform) stopAutomatic(c *call) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p.mu.Lock()
+	automatic := c.automatic
+	p.mu.Unlock()
+	if !automatic {
+		return nil
+	}
+	return p.stopLocked(c, true)
 }
 
 func (p *platform) stop(c *call, sendBye bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return p.stopLocked(c, sendBye)
+}
+
+func (p *platform) stopLocked(c *call, sendBye bool) error {
 	p.mu.Lock()
 	if p.calls[c.Path] != c {
 		p.mu.Unlock()

@@ -275,3 +275,20 @@ func TestReorderCanBorrow(t *testing.T) {
 		}
 	})
 }
+
+func TestReorderCustomDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := Reorderer[int]{MaxDelay: 200 * time.Millisecond}
+		b.Push(nil, 1, new(1))
+		b.Push(nil, 3, new(3))
+		time.Sleep(120 * time.Millisecond)
+		packets, counts := b.Push(nil, 2, new(2))
+		require.Equal(t, ReorderCounts{Reordered: 1}, counts)
+		require.Equal(t, []*int{new(2), new(3)}, packets)
+		b.Push(nil, 5, new(5))
+		time.Sleep(200 * time.Millisecond)
+		packets, counts = b.Push(nil, 0, nil)
+		require.Equal(t, ReorderCounts{Missing: 1}, counts)
+		require.Equal(t, []*int{new(5)}, packets)
+	})
+}

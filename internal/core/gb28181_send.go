@@ -23,6 +23,7 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/google/uuid"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 
 	"github.com/bluenviron/mediamtx/internal/defs"
@@ -219,7 +220,20 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 	}
 	req.SSRC = fmt.Sprintf("%010d", ssrcVal)
 
-	if err = normalizeGBPayloadType(&req.PayloadType); err != nil {
+	if req.AudioRTP != "" {
+		if req.OnlyVideo || (req.AudioRTP != "PCMA" && req.AudioRTP != "PCMU") {
+			return 0, fmt.Errorf("audioRTP requires PCMA or PCMU and no video")
+		}
+		req.OnlyAudio = true
+		pt := uint8(0)
+		if req.AudioRTP == "PCMA" {
+			pt = 8
+		}
+		if req.PayloadType != 0 && req.PayloadType != pt {
+			return 0, fmt.Errorf("unexpected G.711 payload type")
+		}
+		req.PayloadType = pt
+	} else if err = normalizeGBPayloadType(&req.PayloadType); err != nil {
 		return 0, err
 	}
 
@@ -253,6 +267,12 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 		req.RemoteAddr = remoteAddr.String()
 	}
 
+	if req.RTCPMux && (req.Multiplex || req.Transport != "udp") {
+		return 0, fmt.Errorf("rtcpMux requires a dedicated UDP socket")
+	}
+	if req.RTCPTimeout != 0 && (req.Multiplex || req.Transport != "udp") {
+		return 0, fmt.Errorf("rtcpTimeout requires a dedicated UDP socket")
+	}
 	if req.Multiplex && req.Transport != "udp" {
 		return 0, fmt.Errorf("multiplex is only supported for udp transport")
 	}
@@ -279,6 +299,7 @@ func normalizeGBSend(req *defs.APIGB28181SendOpen) (uint32, error) {
 }
 
 type gbSender struct {
+	rawSequence  uint16
 	pm           *pathManager
 	id           string
 	created      time.Time
@@ -312,6 +333,16 @@ type gbSender struct {
 	lastError  string
 	reader     *stream.Reader
 	discarded  uint64
+
+	// A reader can be stopped while mu is held. Its packet writer must
+	// never acquire mu, including when publishing RTCP statistics.
+	rtcpMu                              sync.Mutex
+	rtcpOctets                          uint32
+	nextReport                          time.Time
+	lastReport                          time.Time
+	lastLSR                             uint32
+	senderReports, receiverReports      uint64
+	fractionLost, jitterMS, roundTripMS *float64
 
 	outboundBytes   atomic.Uint64
 	outboundPackets atomic.Uint64
@@ -355,9 +386,19 @@ func (s *gbSender) snapshot() defs.APIGB28181SendSession {
 		discarded += s.reader.OutboundFramesDiscarded()
 	}
 	s.mu.RUnlock()
+	s.rtcpMu.Lock()
+	defer s.rtcpMu.Unlock()
 
 	return defs.APIGB28181SendSession{
+		RTCPMux:                    s.req.RTCPMux,
+		RTCPSenderReports:          s.senderReports,
+		RTCPReceiverReports:        s.receiverReports,
+		RTCPFractionLost:           s.fractionLost,
+		RTCPJitterMS:               s.jitterMS,
+		RTCPRoundTripMS:            s.roundTripMS,
 		Codecs:                     codecs,
+		AudioRTP:                   s.req.AudioRTP,
+		RTCPTimeout:                s.req.RTCPTimeout,
 		ID:                         s.id,
 		Stream:                     s.req.Stream,
 		Created:                    s.created,
@@ -417,6 +458,7 @@ func (s *gbSender) run() {
 			s.path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
 		}
 		s.pm.removeGBSender(s.id)
+		s.pm.events.emit(mediaEvent{Event: "sender.stopped", Stream: s.req.Stream, SessionID: s.id})
 	}()
 
 	// Only the pool can close a shared socket, after the last route is gone.
@@ -457,6 +499,9 @@ func (s *gbSender) run() {
 		}()
 	}
 
+	if s.req.RTCPTimeout > 0 || s.req.RTCPMux {
+		go s.watchReports()
+	}
 	if err := s.streamLoop(); err != nil && !errors.Is(err, context.Canceled) {
 		s.setError(err)
 		s.Log(logger.Warn, "stopped: %v", err)
@@ -503,7 +548,7 @@ func (s *gbSender) removeReaderLocked() {
 func (s *gbSender) replaceStream(st *stream.Stream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sel, err := selectGBSenderTracks(st.OrigDesc, s.req.OnlyVideo, s.req.OnlyAudio)
+	sel, err := s.selectTracks(st.OrigDesc)
 	if err != nil {
 		s.cancel()
 		return
@@ -581,6 +626,9 @@ func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
 			if err = s.writePacket(raw); err != nil {
 				sendErr = err
 				return err
+			}
+			if s.req.RTCPMux {
+				s.sendReport(pkt)
 			}
 		}
 		return nil
@@ -689,6 +737,26 @@ func (s *gbSender) newReader(sel *gbSenderTrackSelection) *stream.Reader {
 			}
 			payload := []byte(u.Payload.(unit.PayloadG711))
 			if len(payload) == 0 {
+				return nil
+			}
+			if s.req.AudioRTP != "" {
+				for off := 0; off < len(payload); {
+					end := min(len(payload), off+min(160, s.maxPayload))
+					pkt := &rtp.Packet{
+						Header: rtp.Header{
+							Version: 2, Marker: !started, PayloadType: s.req.PayloadType,
+							SSRC: s.ssrc, Timestamp: uint32(u.PTS) + uint32(off),
+							SequenceNumber: s.rawSequence,
+						},
+						Payload: payload[off:end],
+					}
+					s.rawSequence++
+					started = true
+					if err := sendPackets([]*rtp.Packet{pkt}); err != nil {
+						return err
+					}
+					off = end
+				}
 				return nil
 			}
 			pts90k := scalePTS90k(u.PTS, clockRate)
@@ -1008,7 +1076,7 @@ func (pm *pathManager) GB28181SendOpen(
 		return nil, err
 	}
 
-	sel, err := selectGBSenderTracks(res.Stream.OrigDesc, req.OnlyVideo, req.OnlyAudio)
+	sel, err := s.selectTracks(res.Stream.OrigDesc)
 	if err != nil {
 		cancel()
 		res.Path.RemoveReader(defs.PathRemoveReaderReq{Author: s})
@@ -1139,4 +1207,93 @@ func (pm *pathManager) GB28181SendGet(_ context.Context, id string) (*defs.APIGB
 	}
 	snap := s.snapshot()
 	return &snap, nil
+}
+
+func (s *gbSender) selectTracks(desc *description.Session) (*gbSenderTrackSelection, error) {
+	sel, err := selectGBSenderTracks(desc, s.req.OnlyVideo, s.req.OnlyAudio)
+	if err == nil && s.req.AudioRTP != "" && (sel.audioG711 == nil || sel.audioG711.MULaw != (s.req.AudioRTP == "PCMU")) {
+		return nil, fmt.Errorf("path does not contain matching %s/8000 mono audio", s.req.AudioRTP)
+	}
+	return sel, err
+}
+
+// sendReport runs under the RTP writer lock. Count payload octets only.
+func (s *gbSender) sendReport(pkt *rtp.Packet) {
+	s.rtcpOctets += uint32(len(pkt.Payload))
+	now := time.Now()
+	if now.Before(s.nextReport) {
+		return
+	}
+	s.nextReport = now.Add(time.Second)
+	ntp := uint64(now.Unix()+2208988800)<<32 | (uint64(now.Nanosecond())<<32)/1_000_000_000
+	sr := rtcp.SenderReport{SSRC: s.ssrc, NTPTime: ntp, RTPTime: pkt.Timestamp,
+		PacketCount: uint32(s.outboundPackets.Load()), OctetCount: s.rtcpOctets}
+	raw, err := sr.Marshal()
+	if err != nil {
+		return
+	}
+	s.rtcpMu.Lock()
+	defer s.rtcpMu.Unlock()
+	if _, err = s.udpConn.WriteToUDP(raw, s.udpRemote); err == nil {
+		s.senderReports++
+		s.lastReport, s.lastLSR = now, uint32(ntp>>16)
+	}
+}
+
+func (s *gbSender) receiveReport(block rtcp.ReceptionReport) {
+	s.rtcpMu.Lock()
+	defer s.rtcpMu.Unlock()
+	s.receiverReports++
+	s.fractionLost = new(float64(block.FractionLost) / 256)
+	rate := 90.0
+	if s.req.AudioRTP != "" {
+		rate = 8
+	}
+	s.jitterMS = new(float64(block.Jitter) / rate)
+	s.roundTripMS = nil
+	if block.LastSenderReport != 0 && block.LastSenderReport == s.lastLSR {
+		if rtt := time.Since(s.lastReport).Seconds() - float64(block.Delay)/65536; rtt >= 0 {
+			s.roundTripMS = new(rtt * 1000)
+		}
+	}
+}
+
+// Explicit RTP/RTCP mux only. Unrelated datagrams never extend the deadline.
+func (s *gbSender) watchReports() {
+	timeout := time.Duration(s.req.RTCPTimeout) * time.Second
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	buf := make([]byte, 4096)
+	for s.ctx.Err() == nil {
+		_ = s.udpConn.SetReadDeadline(deadline)
+		n, peer, err := s.udpConn.ReadFromUDPAddrPort(buf)
+		if err != nil || (timeout > 0 && !time.Now().Before(deadline)) {
+			if s.ctx.Err() == nil {
+				s.Log(logger.Warn, "RTCP feedback unavailable")
+				s.cancel()
+			}
+			return
+		}
+		if peer.Addr().Unmap() != s.udpRemote.AddrPort().Addr().Unmap() || int(peer.Port()) != s.udpRemote.Port {
+			continue
+		}
+		packets, err := rtcp.Unmarshal(buf[:n])
+		if err != nil {
+			continue
+		}
+		for _, packet := range packets {
+			if report, ok := packet.(*rtcp.ReceiverReport); ok {
+				for _, block := range report.Reports {
+					if block.SSRC == s.ssrc {
+						s.receiveReport(block)
+						if timeout > 0 {
+							deadline = time.Now().Add(timeout)
+						}
+					}
+				}
+			}
+		}
+	}
 }

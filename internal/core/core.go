@@ -783,6 +783,9 @@ func (p *Core) createResources(initial bool) error {
 
 	if p.pathManager == nil {
 		p.pathManager = &pathManager{
+			webhook:            p.conf.MediaWebhook,
+			webhookSecret:      p.conf.MediaWebhookSecret,
+			demandPrefix:       p.conf.MediaDemandPrefix,
 			receiverConfig:     p.apiConfigSnapshot,
 			logLevel:           p.conf.LogLevel,
 			dumpPackets:        p.conf.DumpPackets,
@@ -1088,6 +1091,8 @@ func (p *Core) createResources(initial bool) error {
 	if p.conf.API &&
 		p.api == nil {
 		i := &api.API{
+			SnapshotJPEG:   p.pathManager.snapshotJPEG,
+			Endpoints:      dashboard.Endpoints,
 			GB28181:        p.pathManager,
 			JT1078:         p.pathManager,
 			Protocols:      p.protocolServers(),
@@ -1139,6 +1144,12 @@ func (p *Core) createResources(initial bool) error {
 			PathManager: p.pathManager,
 			Media:       p.liveHandler("/media"),
 			Parent:      p,
+		}
+		if p.api != nil {
+			i.Control = p.api.HTTPHandler()
+		}
+		if p.playbackServer != nil {
+			i.Playback = p.playbackServer.HTTPHandler()
 		}
 		if err = i.Initialize(); err != nil {
 			return err
@@ -1305,6 +1316,9 @@ func (p *Core) closeResources(newConf *conf.Conf) error {
 	}
 
 	closePathManager := newConf == nil ||
+		newConf.MediaWebhook != p.conf.MediaWebhook ||
+		newConf.MediaWebhookSecret != p.conf.MediaWebhookSecret ||
+		newConf.MediaDemandPrefix != p.conf.MediaDemandPrefix ||
 		newConf.LogLevel != p.conf.LogLevel ||
 		newConf.DumpPackets != p.conf.DumpPackets ||
 		newConf.RTSPAddress != p.conf.RTSPAddress ||
@@ -1524,7 +1538,7 @@ func (p *Core) closeResources(newConf *conf.Conf) error {
 		newConf.HTTPLiveServerCert != p.conf.HTTPLiveServerCert ||
 		closeHTTPFLVServer || closeHTTPFMP4Server || closeHLSServer || closeWebRTCServer
 
-	closeDashboard := newConf == nil ||
+	closeDashboard := newConf == nil || closeAPI || closePlaybackServer ||
 		newConf.Dashboard != p.conf.Dashboard ||
 		newConf.DashboardAddress != p.conf.DashboardAddress ||
 		newConf.DashboardEncryption != p.conf.DashboardEncryption ||

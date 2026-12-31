@@ -105,6 +105,31 @@ func TestGB28181SessionAPI(t *testing.T) {
 	require.False(t, p.apiConfigSnapshot().PathDefaults.Record)
 	require.Regexp(t, `^0[0-9]{9}$`, second.Data.SSRC)
 	require.NotEqual(t, first.Data.SSRC, second.Data.SSRC)
+	update := func(id, ssrc string, status int) {
+		checkStatus("update", fmt.Sprintf(`{"stream":"gb/cam","id":"%s","ssrc":"%s"}`, id, ssrc), status)
+	}
+	update("stale", "42", 409)
+	update(first.Data.ID, "0", 400)
+	update(first.Data.ID, second.Data.SSRC, 409)
+	update(first.Data.ID, "42", 200)
+	conn, err := net.Dial("udp", first.Data.LocalAddr)
+	require.NoError(t, err)
+	defer conn.Close()
+	for _, value := range []uint32{100000001, 42} {
+		pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SSRC: value}, Payload: []byte{1}}
+		raw, e := pkt.Marshal()
+		require.NoError(t, e)
+		_, e = conn.Write(raw)
+		require.NoError(t, e)
+	}
+	require.Eventually(t, func() bool {
+		var res struct{ Data defs.APIGB28181Session }
+		httpRequest(t, client, http.MethodGet, base+"get/gb/cam", nil, &res)
+		return res.Data.SSRC == "0000000042" && res.Data.ID == first.Data.ID &&
+			res.Data.Port == first.Data.Port && res.Data.InboundRTPPackets == 1
+	}, time.Second, 10*time.Millisecond)
+	update(first.Data.ID, "42", 200)
+	update(first.Data.ID, "43", 409)
 	checkStatus("close", `{"stream":"gb/cam","id":"stale"}`, http.StatusConflict)
 	checkStatus("close", `{"stream":"gb/cam"}`, http.StatusOK)
 	checkStatus("get/gb/cam", "", http.StatusNotFound)

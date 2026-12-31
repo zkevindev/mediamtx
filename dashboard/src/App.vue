@@ -60,17 +60,24 @@ import {
   type Point,
   type Stream,
 } from "./data";
+import PathDiagnostics from "./PathDiagnostics.vue";
 import ProtocolSummary from "./ProtocolSummary.vue";
 import Trend from "./Trend.vue";
 import Player from "./Player.vue";
 
 const ConfigPanel = defineAsyncComponent(() => import("./ConfigPanel.vue"));
+const MediaPanel = defineAsyncComponent(() => import("./MediaPanel.vue"));
+const mediaPanel = ref<InstanceType<typeof MediaPanel>>();
+const control = ref(false),
+  playback = ref(false);
 const GBPanel = defineAsyncComponent(() => import("./GBPanel.vue"));
 const configPanel = ref<InstanceType<typeof ConfigPanel>>();
 const nav = [
   { id: "overview", label: "概览", title: "系统概览", icon: LayoutDashboard },
   { id: "streams", label: "直播流", title: "直播流", icon: ListVideo },
   { id: "gb28181", label: "国标收流", title: "国标收流", icon: Cctv },
+  { id: "senders", label: "级联发送", title: "级联发送", icon: ArrowUpRight },
+  { id: "recordings", label: "录像管理", title: "录像管理", icon: HardDrive },
   { id: "preview", label: "直播预览", title: "直播预览", icon: Grid2x2 },
   { id: "connections", label: "连接管理", title: "连接管理", icon: Network },
   { id: "config", label: "配置管理", title: "配置管理", icon: Settings2 },
@@ -92,6 +99,7 @@ const last = computed(() => dashboard.value?.history.at(-1));
 const busy = ref(false);
 const failure = ref("");
 const dark = ref(localStorage.getItem("mtx-dark") === "true");
+const diagnostics = ref<InstanceType<typeof PathDiagnostics>>();
 const dialog = ref<HTMLDialogElement>();
 const linkName = ref("");
 const host = location.hostname;
@@ -123,6 +131,8 @@ async function refresh() {
     }
     if (!res.ok) throw new Error(String(res.status));
     const data: Status = await res.json();
+    control.value = res.headers.has("X-MediaMTX-Control");
+    playback.value = res.headers.has("X-MediaMTX-Playback");
     canKick.value = res.headers.get("X-MediaMTX-Can-Kick") === "1";
     canManageGB.value =
       res.headers.get("X-MediaMTX-Can-Manage-GB28181") === "1";
@@ -403,13 +413,21 @@ async function copy(value: string) {
       <div class="mast flex items-center justify-between">
         <h1>{{ page.title }}</h1>
         <div class="tools flex items-center">
-          <span class="updated" v-if="last && !failure && page.id !== 'config'"
+          <span
+            class="updated"
+            v-if="last && !failure && page.id !== 'config' && !mediaPanel"
             >{{ time(last.time) }} 更新</span
           >
           <button
             class="icon"
             :disabled="busy"
-            @click="page.id === 'config' ? configPanel?.reload() : refresh()"
+            @click="
+              page.id === 'config'
+                ? configPanel?.reload()
+                : mediaPanel
+                  ? mediaPanel.load()
+                  : refresh()
+            "
             title="刷新数据"
             aria-label="刷新数据"
           >
@@ -443,10 +461,23 @@ async function copy(value: string) {
         ref="configPanel"
         :dark="dark"
       />
+      <MediaPanel
+        v-else-if="
+          dashboard && (page.id === 'recordings' || page.id === 'senders')
+        "
+        ref="mediaPanel"
+        :key="page.id"
+        :senders="page.id === 'senders'"
+        :admin="canKick"
+        :control="control"
+        :playback="playback"
+      />
       <GBPanel
         v-else-if="dashboard && page.id === 'gb28181'"
         :status="dashboard"
         :admin="canManageGB"
+        :diagnostics="control"
+        @diagnose="diagnostics?.open($event)"
         :now="now"
         @refresh="refreshSessions"
         @links="links"
@@ -547,7 +578,7 @@ async function copy(value: string) {
         <div class="actions" v-else>
           <div class="segments" v-if="page.id === 'preview'">
             <button
-              v-for="n in [1, 4]"
+              v-for="n in [1, 4, 9, 16]"
               :key="n"
               @click="tiles = n"
               :aria-pressed="tiles === n"
@@ -555,7 +586,7 @@ async function copy(value: string) {
               <Square v-if="n === 1" :size="15" /><Grid2x2
                 v-else
                 :size="15"
-              />{{ n === 1 ? "单画面" : "四画面" }}
+              />{{ n === 1 ? "单画面" : n + " 画面" }}
             </button>
           </div>
           <div v-else class="segments">
@@ -702,6 +733,14 @@ async function copy(value: string) {
                         <Play :size="16" fill="currentColor" />
                       </button>
                       <button
+                        v-if="control"
+                        :aria-label="'媒体诊断 ' + s.name"
+                        title="媒体诊断"
+                        @click="diagnostics?.open(s.name)"
+                      >
+                        <Activity :size="18" />
+                      </button>
+                      <button
                         :aria-label="'播放地址 ' + s.name"
                         title="播放地址"
                         @click="links(s.name)"
@@ -733,12 +772,17 @@ async function copy(value: string) {
           <div
             class="players"
             v-if="previews.length"
-            :class="{ single: tiles === 1 }"
+            :class="{
+              single: tiles === 1,
+              nine: tiles === 9,
+              sixteen: tiles === 16,
+            }"
           >
             <Player
               v-for="s in previews.slice(offset, offset + tiles)"
               :key="s.name"
               :stream="s"
+              :snapshots="control"
               :endpoints="endpoints"
               @links="links(s.name)"
             />
@@ -956,6 +1000,7 @@ async function copy(value: string) {
         </div>
       </template>
     </main>
+    <PathDiagnostics v-if="dashboard && control" ref="diagnostics" />
     <dialog
       ref="dialog"
       @click.self="dialog?.close()"

@@ -76,6 +76,8 @@ type apiParent interface {
 
 // API is an API server.
 type API struct {
+	SnapshotJPEG   func(context.Context, defs.PathAccessRequest) ([]byte, error)
+	Endpoints      func(*conf.Conf) map[string]string
 	Protocols      protocolstats.Servers
 	GB28181        defs.APIGB28181Manager
 	JT1078         defs.APIJT1078Manager
@@ -125,8 +127,10 @@ func (a *API) Initialize() error {
 	}
 	if a.GB28181 != nil {
 		group.POST("/gb28181/open", a.onGB28181Open)
+		group.POST("/gb28181/update", a.onGB28181Update)
 		group.POST("/gb28181/keepalive", a.onGB28181KeepAlive)
 		group.POST("/gb28181/close", a.onGB28181Close)
+		group.GET("/gb28181/recording/:id", a.onGB28181Recording)
 		group.GET("/gb28181/list", a.onGB28181List)
 		group.GET("/gb28181/get/*name", a.onGB28181Get)
 		group.POST("/gb28181/send/open", a.onGB28181SendOpen)
@@ -176,6 +180,13 @@ func (a *API) Initialize() error {
 	group.POST("/config/paths/replace/*name", a.onConfigPathsReplace)
 	group.DELETE("/config/paths/delete/*name", a.onConfigPathsDelete)
 
+	if a.SnapshotJPEG != nil {
+		group.GET("/paths/snapshot/*name", a.onSnapshot)
+	}
+	if a.Endpoints != nil {
+		group.GET("/paths/urls/*name", a.onURLs)
+	}
+	group.GET("/paths/diagnostics/*name", a.onPathDiagnostics)
 	group.GET("/paths/list", a.onPathsList)
 	group.GET("/paths/get/*name", a.onPathsGet)
 	group.GET("/paths/readers/list", a.onPathReadersList)

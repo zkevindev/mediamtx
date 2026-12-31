@@ -93,6 +93,12 @@ type pathManagerParent interface {
 }
 
 type pathManager struct {
+	snapshotSlots                        chan struct{}
+	closedRecordings                     []defs.APIGB28181Recording
+	webhook, webhookSecret, demandPrefix string
+	events                               *mediaEvents
+	pendingDemand                        map[string]*demandWait
+
 	logLevel           conf.LogLevel
 	rtspAddress        string
 	dumpPackets        bool
@@ -150,8 +156,14 @@ func (pm *pathManager) initialize() {
 	ctx, ctxCancel := context.WithCancel(context.Background())
 
 	pm.ctx = ctx
+	pm.snapshotSlots = make(chan struct{}, 4)
 	pm.ctxCancel = ctxCancel
 	pm.paths = make(map[string]*path)
+	if pm.webhook != "" {
+		pm.events = &mediaEvents{url: pm.webhook, secret: pm.webhookSecret, queue: make(chan mediaEvent, 1024)}
+		pm.pendingDemand = make(map[string]*demandWait)
+		pm.wg.Go(func() { pm.events.run(ctx, pm) })
+	}
 	pm.pathConfs = maps.Clone(pm.pathConfs)
 	pm.chReceiver = make(chan func())
 	pm.jtSessions = make(map[string]*jtSession)
@@ -212,6 +224,11 @@ func (pm *pathManager) Log(level logger.Level, format string, args ...any) {
 func (pm *pathManager) run() {
 	defer pm.wg.Done()
 	defer pm.receiverTicker.Stop()
+	defer func() {
+		for _, d := range pm.pendingDemand {
+			d.timer.Stop()
+		}
+	}()
 
 outer:
 	for {
@@ -381,6 +398,12 @@ func (pm *pathManager) doSetPathAvailable(pa *path) {
 	}
 
 	pm.paths[pa.name].available = true
+	if d := pm.pendingDemand[pa.name]; d != nil {
+		delete(pm.pendingDemand, pa.name)
+		d.timer.Stop()
+		d.available = true
+		close(d.ready)
+	}
 
 	if pm.hlsServer != nil {
 		pm.hlsServer.PathAvailable(pa)
@@ -433,6 +456,10 @@ func (pm *pathManager) doDescribe(req defs.PathDescribeReq) {
 		}
 	}
 
+	if err := pm.demand(req.AccessRequest.Name, pathConf); err != nil {
+		req.Res <- defs.PathDescribeRes{Err: err}
+		return
+	}
 	// create path if it doesn't exist
 	if _, ok := pm.paths[req.AccessRequest.Name]; !ok {
 		pm.createPath(pathConf, req.AccessRequest.Name, pathMatches)
@@ -463,6 +490,10 @@ func (pm *pathManager) doAddReader(req defs.PathAddReaderReq) {
 		}
 	}
 
+	if err := pm.demand(req.AccessRequest.Name, pathConf); err != nil {
+		req.Res <- defs.PathAddReaderRes{Err: err}
+		return
+	}
 	// create path if it doesn't exist
 	if _, ok := pm.paths[req.AccessRequest.Name]; !ok {
 		pm.createPath(pathConf, req.AccessRequest.Name, pathMatches)
@@ -569,6 +600,7 @@ func (pm *pathManager) createPath(
 	matches []string,
 ) {
 	pa := &path{
+		events:             pm.events,
 		parentCtx:          pm.ctx,
 		gbPool:             &pm.gbPool,
 		jtPool:             &pm.jtPool,
@@ -592,9 +624,12 @@ func (pm *pathManager) createPath(
 	}
 	if session := pm.jtSessions[name]; session != nil {
 		pa.jtReceiver = session.receiver
+		pa.sessionID = session.id
 	}
 	if session := pm.gbSessions[name]; session != nil {
 		pa.gbReceiver = session.receiver
+		pa.recordingStats = session.recording
+		pa.sessionID = session.id
 	}
 	pa.initialize()
 	pm.paths[name] = pa
@@ -666,10 +701,19 @@ func (pm *pathManager) FindPathConf(req defs.PathFindPathConfReq) (*defs.PathFin
 
 // Describe is called by a reader or publisher.
 func (pm *pathManager) Describe(req defs.PathDescribeReq) (*defs.PathDescribeRes, error) {
+	waited := false
+retry:
 	req.Res = make(chan defs.PathDescribeRes)
 	select {
 	case pm.chDescribe <- req:
 		res1 := <-req.Res
+		if d, ok := res1.Err.(*demandWait); ok {
+			if !waited && d.wait(pm.ctx) {
+				waited = true
+				goto retry
+			}
+			return nil, &defs.PathNoStreamAvailableError{PathName: req.AccessRequest.Name}
+		}
 		if res1.Err != nil {
 			if terr, ok := errors.AsType[*auth.Error](res1.Err); ok && !terr.AskCredentials {
 				auth.LogAndDelayError(req.Author, terr)
@@ -720,10 +764,19 @@ func (pm *pathManager) AddPublisher(req defs.PathAddPublisherReq) (*defs.PathAdd
 
 // AddReader is called by a reader.
 func (pm *pathManager) AddReader(req defs.PathAddReaderReq) (*defs.PathAddReaderRes, error) {
+	waited := false
+retry:
 	req.Res = make(chan defs.PathAddReaderRes)
 	select {
 	case pm.chAddReader <- req:
 		res1 := <-req.Res
+		if d, ok := res1.Err.(*demandWait); ok {
+			if !waited && d.wait(pm.ctx) {
+				waited = true
+				goto retry
+			}
+			return nil, &defs.PathNoStreamAvailableError{PathName: req.AccessRequest.Name}
+		}
 		if res1.Err != nil {
 			if terr, ok := errors.AsType[*auth.Error](res1.Err); ok && !terr.AskCredentials {
 				auth.LogAndDelayError(req.Author, terr)

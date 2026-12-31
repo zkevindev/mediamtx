@@ -157,7 +157,7 @@ func (s *formatFMP4Segment) close() error {
 			err = err2
 		}
 
-		if err2 == nil {
+		if err == nil {
 			s.f.ri.onSegmentComplete(s.path, duration)
 		}
 	}
@@ -197,7 +197,15 @@ func (s *formatFMP4Segment) closeCurPart() error {
 		s.fi = fi
 	}
 
-	return s.curPart.close(s.fi)
+	if err := s.curPart.close(s.fi); err != nil {
+		return err
+	}
+	if fn := s.f.ri.onProgress; fn != nil {
+		if inf, e := s.fi.Stat(); e == nil {
+			fn(s.curPart.endDTS-s.startDTS, inf.Size())
+		}
+	}
+	return nil
 }
 
 func (s *formatFMP4Segment) write(track *formatFMP4Track, sample *formatFMP4Sample, dts time.Duration) error {

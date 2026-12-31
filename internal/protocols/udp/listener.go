@@ -159,6 +159,11 @@ func (l *Listener) ReadFrom(p []byte) (int, net.Addr, error) {
 	}
 }
 
+// WriteTo sends a datagram from the listening socket.
+func (l *Listener) WriteTo(p []byte, addr net.Addr) (int, error) {
+	return l.pc.WriteTo(p, addr)
+}
+
 // Write implements net.Conn.
 func (l *Listener) Write(_ []byte) (int, error) {
 	panic("unimplemented")

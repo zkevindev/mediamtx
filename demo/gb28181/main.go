@@ -24,16 +24,24 @@ import (
 var validID = regexp.MustCompile(`^[0-9]{20}$`)
 
 type config struct {
+	gbFallback                                                 string
+	webhookSecret                                              string
+	demandIdle                                                 time.Duration
 	securityCheck, securityControls                            bool
 	securityDir, securityTrust                                 string
 	alarmFile                                                  string
 	id, realm, ip, mediaIP, mediaAddr, api, httpAddr, password string
 	sipPort                                                    int
+	activeSDPPort                                              int
 	mediaTimeout                                               uint
 	heartbeatTimeout                                           time.Duration
 }
 
 type platform struct {
+	demandCtx  context.Context
+	demandWG   sync.WaitGroup
+	downloads  []downloadJob
+	seenEvents map[string]time.Time
 	config
 	security signalingSecurity
 	ua       *sipgo.DialogUA
@@ -61,6 +69,7 @@ func main() {
 	flag.UintVar(&c.mediaTimeout, "media-timeout", 30, "seconds without matching RTP before closing a call (0 disables)")
 	flag.StringVar(&c.mediaIP, "media-ip", "", "MediaMTX IPv4 address in SDP (defaults to -ip)")
 	flag.StringVar(&c.mediaAddr, "media-bind", "0.0.0.0:30000", "shared MediaMTX listener address")
+	flag.IntVar(&c.activeSDPPort, "active-sdp-port", 30000, "advertised video port for active TCP offers only")
 	flag.StringVar(&c.api, "mtx", "http://127.0.0.1:9997", "MediaMTX Control API base URL")
 	flag.StringVar(&c.httpAddr, "http", "127.0.0.1:18080", "local control HTTP address")
 	flag.StringVar(&c.alarmFile, "alarm-file", "", "optional JSON file for the last 100 alarms")
@@ -68,8 +77,19 @@ func main() {
 	flag.StringVar(&c.securityTrust, "gb35114-trust", "", "optional GB 35114 local CA and CRL directory (requires -experimental-gb35114)")
 	flag.BoolVar(&c.securityCheck, "gb35114-check", false, "check the GB 35114 certificate files and exit without opening listeners")
 	flag.BoolVar(&c.securityControls, "gb35114-media-controls", false, "allow experimental signed video signature/encryption commands on test devices")
+	flag.DurationVar(&c.demandIdle, "demand-idle", 10*time.Second, "idle delay for automatic live calls")
+	flag.StringVar(&c.gbFallback, "gb-fallback", "auto", "edition for devices without X-GB-Ver (auto, 2011, 2016, 2022)")
 	flag.Parse()
-	if uint64(c.mediaTimeout) > 1<<32-1 || c.heartbeatTimeout < 0 {
+	switch c.gbFallback {
+	case "auto", "2011", "2016", "2022":
+	default:
+		log.Fatal("invalid gb-fallback")
+	}
+	c.webhookSecret = os.Getenv("GB28181_WEBHOOK_SECRET")
+	if c.activeSDPPort < 1 || c.activeSDPPort > 65535 {
+		log.Fatal("active-sdp-port must be between 1 and 65535")
+	}
+	if uint64(c.mediaTimeout) > 1<<32-1 || c.heartbeatTimeout < 0 || c.demandIdle <= 0 {
 		log.Fatal("invalid timeout")
 	}
 	c.password = os.Getenv("GB28181_PASSWORD")
@@ -142,6 +162,9 @@ func run(ctx context.Context, c config) error {
 	}
 	p := &platform{security: security, talks: make(map[string]*talkSession), config: c, devices: make(map[string]*device),
 		challenges: make(map[string]challenge), calls: make(map[string]*call)}
+	demandCtx, stopDemand := context.WithCancel(ctx)
+	defer stopDemand()
+	p.demandCtx = demandCtx
 	if err := p.loadAlarms(); err != nil {
 		return fmt.Errorf("load alarms: %w", err)
 	}
@@ -173,7 +196,9 @@ func run(ctx context.Context, c config) error {
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
+		stopDemand()
 		control.Shutdown(shutdown)
+		p.demandWG.Wait()
 		p.stopAll("")
 	}()
 	for {

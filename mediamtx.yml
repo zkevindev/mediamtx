@@ -39,6 +39,14 @@ udpReadBufferSize: 0
 # It defaults to the default value of the operating system.
 udpWriteBufferSize: 0
 
+# Optional HTTP(S) destination for asynchronous media events.
+mediaWebhook:
+# Sign the raw JSON body with HMAC-SHA256 in X-MTX-Signature.
+mediaWebhookSecret:
+# Wait for an external publisher when reading missing streams under this prefix
+# (for example "gb/"). Requires a webhook and a matching publisher regexp.
+mediaDemandPrefix:
+
 # Command to run when a client connects to the server.
 # This is terminated with SIGINT when a client disconnects from the server.
 # The following environment variables are available:

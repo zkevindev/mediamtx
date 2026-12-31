@@ -42,7 +42,7 @@
 | **HTTP-FLV / HEVC** | 独立 HTTP-FLV 直播输出；RTMP/FLV 同时支持传统 **CodecID 12** 与 Enhanced RTMP (`hvc1`)，无转码重封装                | [HTTP-FLV 文档](docs/4-read/15-http-flv.md)                   |
 | **HTTP-fMP4**       | 连续分片 MP4 直播流，无需录制或 HLS 切片，适配浏览器 MSE 低延迟播放                                                 | [HTTP-fMP4 文档](docs/4-read/16-http-fmp4.md)                 |
 | **统一 HTTP 入口**  | 可选 `httpLive` 单端口聚合 HTTP-FLV、HTTP-fMP4、HLS 与 WebRTC/WHEP 播放地址                                         | [统一 HTTP 播放文档](docs/2-features/31-unified-http-live.md) |
-| **中文控制台**      | 实时概览与协议统计、国标收流管理、1/4 分屏预览、连接排查与断开、表单/YAML 热校验与带备份配置热重载                  | [控制台与配置编辑文档](docs/2-features/32-dashboard.md)       |
+| **中文控制台**      | 实时概览、国标收发、1/4/9/16 分屏、快照、录像选段与下载、连接管理、配置热重载                  | [控制台与配置编辑文档](docs/2-features/32-dashboard.md)       |
 
 ## 与原生 MediaMTX 的压测对比
 
@@ -134,6 +134,7 @@ MediaMTX Fusion 主程序**只负责媒体面**（PS/RTP 与 JT/T 1078 收发、
 
 ### Fusion 专项文档
 
+- [媒体事件与按需拉流](docs/2-features/33-media-integration.md)支持签名回调、并发等流、播放地址查询和 H.264/H.265 快照。快照需要 FFmpeg。
 - **接入协议**：[GB/T 28181 收流与透传级联](docs/3-publish/23-gb28181.md) · [JT/T 1078 车载音视频接入](docs/3-publish/24-jt1078.md)
 - **低延迟与播放**：[GOP 缓存快速起播](docs/2-features/30-gop-cache.md) · [HTTP-FLV 与 RTMP/FLV HEVC 双模式](docs/4-read/15-http-flv.md) · [HTTP-fMP4 直播](docs/4-read/16-http-fmp4.md) · [统一 HTTP 播放入口](docs/2-features/31-unified-http-live.md)
 - **运维与控制台**：[中文控制台与配置热编辑](docs/2-features/32-dashboard.md) · [Control API](docs/2-features/20-control-api.md) · [Prometheus 监控指标](docs/2-features/21-metrics.md) · [同步上游 MediaMTX](docs/7-misc/6-sync-upstream.md)

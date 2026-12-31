@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -333,15 +334,18 @@ type Conf struct {
 	UIViews          []UIView `json:"uiViews"`
 
 	// Control API
-	API               bool       `json:"api"`
-	APIAddress        string     `json:"apiAddress"`
-	APIEncryption     bool       `json:"apiEncryption"`
-	APIServerKey      string     `json:"apiServerKey"`
-	APIServerCert     string     `json:"apiServerCert"`
-	APIAllowOrigin    *string    `json:"apiAllowOrigin,omitempty" deprecated:"true"`
-	APIAllowOrigins   *[]string  `json:"apiAllowOrigins,omitempty" deprecated:"true"`
-	APITrustedProxies IPNetworks `json:"apiTrustedProxies"`
-	GB28181PortRange  string     `json:"gb28181PortRange"`
+	API                bool       `json:"api"`
+	APIAddress         string     `json:"apiAddress"`
+	APIEncryption      bool       `json:"apiEncryption"`
+	APIServerKey       string     `json:"apiServerKey"`
+	APIServerCert      string     `json:"apiServerCert"`
+	APIAllowOrigin     *string    `json:"apiAllowOrigin,omitempty" deprecated:"true"`
+	APIAllowOrigins    *[]string  `json:"apiAllowOrigins,omitempty" deprecated:"true"`
+	APITrustedProxies  IPNetworks `json:"apiTrustedProxies"`
+	MediaWebhook       string     `json:"mediaWebhook"`
+	MediaWebhookSecret string     `json:"mediaWebhookSecret"`
+	MediaDemandPrefix  string     `json:"mediaDemandPrefix"`
+	GB28181PortRange   string     `json:"gb28181PortRange"`
 
 	// Metrics
 	Metrics               bool       `json:"metrics"`
@@ -900,6 +904,21 @@ func (conf *Conf) validate(l logger.Writer) error {
 
 	// Control API
 
+	if err := checkNotRedacted(conf.MediaWebhookSecret); err != nil {
+		return fmt.Errorf("'mediaWebhookSecret' %w", err)
+	}
+	if conf.MediaWebhook != "" {
+		u, err := url.Parse(conf.MediaWebhook)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("mediaWebhook must be an HTTP(S) URL without credentials, query or fragment")
+		}
+	}
+	if prefix := conf.MediaDemandPrefix; prefix != "" &&
+		(conf.MediaWebhook == "" || !strings.HasSuffix(prefix, "/") ||
+			IsValidPathName(strings.TrimSuffix(prefix, "/")) != nil) {
+		return fmt.Errorf("mediaDemandPrefix requires mediaWebhook and a path prefix ending in /")
+	}
 	if _, _, err := conf.GB28181Ports(); err != nil {
 		return err
 	}

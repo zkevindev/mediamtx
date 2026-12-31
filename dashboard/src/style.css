@@ -1057,3 +1057,15 @@ pre {
 .sessions td code {
   font-size: 12px;
 }
+
+@media (min-width: 1150px) {
+  .players.nine {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .players.sixteen {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .players:is(.nine, .sixteen) footer {
+    flex-wrap: wrap;
+  }
+}

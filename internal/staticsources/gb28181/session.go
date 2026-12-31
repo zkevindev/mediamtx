@@ -21,8 +21,10 @@ import (
 )
 
 type videoState struct {
-	waiting atomic.Bool
-	skipped atomic.Uint64
+	waiting               atomic.Bool
+	skipped               atomic.Uint64
+	gopTicks, offsetTicks atomic.Int64
+	hasOffset             atomic.Bool
 }
 
 type session struct {
@@ -35,9 +37,11 @@ type session struct {
 	videoType, audioType byte
 	timeDecoder          rtptime.GlobalDecoder
 
-	changing    bool
-	pending     []*unit.Unit
-	pendingSize int
+	lastKey, lastVideo int64
+	haveKey, haveVideo bool
+	changing           bool
+	pending            []*unit.Unit
+	pendingSize        int
 }
 
 // writeRTP publishes a single PS track. Only the RTP clock is decoded, so the
@@ -157,8 +161,15 @@ func (s *session) videoUnit(f gb28181.Frame) (*unit.Unit, error) {
 			}
 		}
 	}
+	key := (hevc && h265.IsRandomAccess(au)) || (!hevc && h264.IsRandomAccess(au))
+	if key {
+		if s.haveKey {
+			s.state.gopTicks.Store(f.PTS - s.lastKey)
+		}
+		s.lastKey, s.haveKey = f.PTS, true
+	}
 	if s.state.waiting.Load() {
-		if (hevc && h265.IsRandomAccess(au)) || (!hevc && h264.IsRandomAccess(au)) {
+		if key {
 			s.state.waiting.Store(false)
 		} else {
 			var picture bool
@@ -171,6 +182,7 @@ func (s *session) videoUnit(f gb28181.Frame) (*unit.Unit, error) {
 			}
 		}
 	}
+	s.lastVideo, s.haveVideo = f.PTS, true
 	u := &unit.Unit{PTS: f.PTS}
 	if hevc {
 		u.Payload = unit.PayloadH265(au)
@@ -208,6 +220,9 @@ func audioUnit(typ byte, f gb28181.Frame) (*unit.Unit, *mpeg4audio.AudioSpecific
 
 func (s *session) discardVideo() {
 	s.pending, s.pendingSize = nil, 0
+	s.haveKey, s.haveVideo = false, false
+	s.state.gopTicks.Store(0)
+	s.state.hasOffset.Store(false)
 	s.state.waiting.Store(s.videoType != 0)
 }
 
@@ -216,6 +231,7 @@ func (s *session) write(pack gb28181.Pack) error {
 		// Preserve a buffered keyframe across an audio-only map change.
 		s.changing = true
 		s.audioType = pack.AudioType
+		s.state.hasOffset.Store(false)
 		if s.videoType != pack.VideoType {
 			s.videoType = pack.VideoType
 			s.discardVideo()
@@ -249,6 +265,10 @@ func (s *session) write(pack gb28181.Pack) error {
 				audio = audio[:0]
 			}
 			aac = cfg
+		}
+		if s.haveVideo {
+			s.state.offsetTicks.Store(f.PTS - s.lastVideo)
+			s.state.hasOffset.Store(true)
 		}
 		audio = append(audio, u)
 	}

@@ -102,6 +102,14 @@ go -C demo/gb28181 run -tags gb35114 . -experimental-gb35114 "$certs" \
 - `Note` 使用带密钥的 SM3，按方法、From、To、Call-ID、Date、会话密钥和消息体计算。应答使用 CSeq 中的方法，另核对端点、对话标识和序列号。发送 UTC 毫秒时间，接收 `YYYY-MM-DDTHH:mm:ss` 或带三位毫秒的 UTC 时间，允许一分钟偏差。每台设备缓存窗口内最多 4096 个已接受的摘要，满时拒绝新消息，直到旧记录过期或重新注册。
 - 需要同时提供构建标签和实验参数。未编入支持、设置了注册密码或证书校验失败时，显式启用实验模式会报错退出。主程序不读取证书或密钥。后续真机联调需核对型号、安全级别、时间格式、报文字段和证书链，分享报文前请脱敏。
 
+## 协议版本与兼容性
+
+Demo 在注册时读取 [GB/T 28181-2022 附录 I](https://ossrs.io/lts/zh-cn/assets/files/GBT28181-2022-e617420a7a79d48164835321c4ecc429.pdf#page=142) 的 `X-GB-Ver`。在 `GET /devices` 中，`gbVersion` 保留设备上报值，`gbEdition` 表示本次选择的兼容模式。1.0 和 1.1 对应 2011 及补充协议，2.0 对应 2016，3.0 对应 2022。
+
+未上报版本时，默认 `auto` 保持 UTF-8。可用 `-gb-fallback 2016` 等参数指定缺省版本。设备明确上报的已知版本优先，未知值保持自动模式。2011 和 2016 模式使用 GB2312 声明，2022 模式使用 GB18030。主程序无需配置 SIP 版本。
+
+模拟测试覆盖四个版本值的注册、目录和注销。大华 2016 真机未带版本头，使用 2016 回退模式，实测 UDP 和主动 TCP 主码流、被动 TCP 子码流均可通过 RTSP 和 HTTP-FLV 解码。2011 及补充协议目前仅有模拟覆盖。此处的版本兼容仅指上述测试范围。
+
 ## 接入摄像机或 NVR
 
 终端一在仓库根目录启动 MediaMTX。
@@ -140,7 +148,11 @@ curl -X POST "$base/devices/$device/catalog"
 curl "$base/devices"
 ```
 
-发起点播，按需将 `tcp` 换成 `udp`。每次点播由平台生成符合本地域编码的 SSRC，调用 `POST /v3/gb28181/open` 获取监听端口和会话 ID，再用同一 SSRC 填写 INVITE 的 Subject 和 SDP 的 `y=`。请配合支持[临时收流接口](../../docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api)的 MediaMTX Fusion 使用。同一通道重复点播返回 409。设备应返回并发送协商的 SSRC。
+发起点播，按需将 `tcp` 换成 `udp`。每次点播由平台生成符合本地域编码的 SSRC，调用 `POST /v3/gb28181/open` 获取监听端口和会话 ID，再用同一 SSRC 填写 INVITE 的 Subject 和 SDP 的 `y=`。请配合支持[临时收流接口](../../docs/3-publish/23-gb28181.md#temporary-receivers-through-the-control-api)的 MediaMTX Fusion 使用。同一通道、来源和参数一致的实时点播共用一次 INVITE，首次成功返回 201，复用返回 200。参数冲突返回 409。所有调用方共享同一个会话，任一手动挂断都会结束该会话。若设备在应答的 `y=` 中改写 SSRC，Demo 会尝试在首个匹配的 RTP 包到达前更新接收路由。冲突时释放本次会话。
+
+实时点播可指定 `profile=main` 或 `profile=sub`。可选 `profileMode` 为 `stream`（默认）、`2022`、`dahua`、`tplink`，分别发送 `a=stream`、`a=streamnumber`、`a=streamprofile`、`a=streamMode`。前三种使用 0/1，最后一种使用 MAIN/SUB。未指定时不发送码流属性。设备可能忽略该属性，请核对实际画面和分辨率。
+
+`transport=tcp-active` 由 MediaMTX 主动连接设备。实测一台大华 2022 设备对 SDP 中的端口 9 未应答，改用 30000 后可正常接收和解码。Demo 的 `-active-sdp-port` 因此默认设为 30000，需要时可指定为 9。该值只用于 INVITE 的视频端口占位，不占用监听端口。设备须应答被动 TCP、PT 96，媒体地址与注册来源 IP 一致或为 0.0.0.0。媒体服务仅连接注册来源 IP 和应答端口，点播接口返回实际本地端口。
 
 ```sh
 curl -X POST "$base/devices/$device/play/$channel?transport=tcp"
@@ -185,7 +197,7 @@ curl -X DELETE "$base/devices/$device/play/$channel"
 - `-media-timeout 30` 表示连续 30 秒没有匹配的 RTP 或接收器续期请求时回收接收器。有点播时平台每 500 毫秒核对接收会话，回收后发送 BYE。设置为 0 可关闭媒体空闲超时。
 - `-heartbeat-timeout 3m` 表示设备 3 分钟没有注册或有效 SIP 消息就按离线处理。设置为 0 时只检查注册有效期。
 - `GET /alarms` 返回最近 100 条报警。设备可上报自身或其已知通道的报警，源地址和 SIP 传输方式必须匹配注册记录。
-- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，不含平台级联或生产级设备管理。设备注册、心跳和目录应使用相同的 SIP 源地址。
+- 本示例支持 SIP/UDP 和 SIP/TCP 实时点播联调，上级点播由下文的独立级联示例处理。设备注册、心跳和目录应使用相同的 SIP 源地址。
 
 ## 联调统计
 
@@ -271,6 +283,8 @@ curl -X DELETE "$download"
 
 HTTP 201 只表示会话已建立。收到匹配的 `MediaStatus 121`、设备 BYE 或超时后释放接收器，提前结束可能只留下部分媒体。默认文件位于媒体服务工作目录的 `recordings/gb-download/{device}/{channel}/`。文件由内置录制器重新封装，格式、路径和分段遵循媒体服务的 `pathDefaults`，请预留磁盘空间并自行核对存储和清理策略。用 `ffmpeg -v error -xerror -i 文件名 -f null -` 验证可解码性，另核对音视频轨和时长。下载不下发设备端手动录像指令，也不改变其他路径的录制配置。
 
+用创建下载时返回的 `downloadId` 查询 `GET /downloads/{downloadId}`。进度 `progress` 为已写入媒体时长与请求时长之比，上限为 1。接收中为 `receiving`，结束后没有有效分片为 `empty`，有文件但未收到匹配的 121 或时长不足为 `partial`。收到匹配的 121、文件已关闭且时长达标时才返回 `completed`。此判定不能检出所有丢帧。Demo 仅在内存中保留最近 256 次下载，媒体端也只缓存最近 256 次结束的录制结果。
+
 ## 告警
 
 `GET /alarms?device=设备ID&target=通道ID` 支持按发送设备、报警目标过滤最近 100 条事件。平台兼容根节点和 Info 中的 AlarmType。收到带有效 SN 的 Alarm Notify 后，除 SIP 200 外还会发送对应 SN 的 Alarm Response。缓存内相同 SN 且内容完全一致的通知只记一次，重发仍会应答。无 SN 的旧设备仅回复 SIP 200。默认只存内存。可选 `-alarm-file ./alarms.json` 在每次新告警后原子替换该文件，重启时恢复最近 100 条并继续去重。请使用独立文件，父目录须可写，文件中含设备 ID、位置及事件详情。写入失败时记录日志并保留内存中的事件，损坏的文件会阻止启动。未实现主动订阅续期。
@@ -316,3 +330,51 @@ ffmpeg -v error -f lavfi -i 'sine=frequency=530:sample_rate=8000:duration=1.2' \
 ## 控制功能回归
 
 从仓库根目录运行 `python3 -B demo/gb28181/controls_test.py`。使用回环地址模拟设备和合成音视频，覆盖云台停止、录像控制、检索重复分包、独立回放和点播、告警回执、UDP、主动 TCP、被动 TCP 下的 PCMA 与 PCMU 对讲握手、逐包校验、设备延迟监听和连接拒绝后的释放、双向音频。无需连接摄像机或打开麦克风。
+
+## 按需点播
+
+在 Demo 媒体配置中将 `paths: {}` 替换为以下内容。让主程序的 `MTX_MEDIAWEBHOOKSECRET` 和 Demo 的 `GB28181_WEBHOOK_SECRET` 使用相同的随机值，分别在启动前设置。未设置密钥时 Demo 不开放回调入口。
+
+```yaml
+mediaWebhook: http://127.0.0.1:18080/media-events
+mediaDemandPrefix: gb/
+paths:
+  ~^gb/.*$:
+    runOnDemandStartTimeout: 10s
+```
+
+设备注册后，可直接打开 `rtsp://127.0.0.1:8554/gb/{device}/{channel}`。媒体端校验读权限并发送[媒体事件](../../docs/2-features/33-media-integration.md)。Demo 校验签名和时间，按事件 ID 去重，收到 `stream.notFound` 后为已注册设备发起 UDP 点播。请限制读权限，避免任意访客触发设备点播。仅由回调创建、已上线、未录制且持续无人读取的会话会被自动挂断。`-demand-idle` 默认 10 秒。级联发送也算读取，手动复用后改由调用方挂断。
+
+## 计划录制与告警抓图
+
+在独立进程中运行 `python3 -B demo/gb28181/automation.py /path/to/rules.json`。规则示例
+
+```json
+{
+  "nodes": [{"controller": "http://127.0.0.1:18080", "api": "http://127.0.0.1:9997"}],
+  "snapshots": "./alarm-snapshots",
+  "rules": [{
+    "device": "34020000001110000001", "channel": "34020000001320000001",
+    "start": "22:00", "end": "06:00", "alarmSeconds": 60
+  }]
+}
+```
+
+- 每个节点绑定一个 Demo 和对应的媒体服务。每五秒轮询一次。新任务优先选择已注册该设备且动态国标接收器较少的节点。原节点不可达时保留任务，确认接收器消失后才重建。只运行一个调度进程，任务状态保存在内存中。
+- 时间按本机时区计算，支持跨午夜，起止相同表示全天。省略起止时间可只响应新告警。启动时已有的告警不会触发录制。同一通道的新告警会延长录制窗口。在线后通过媒体服务抓取 JPEG，需要媒体服务具备 FFmpeg，访问账号需要 API 和读权限。
+- 调度器通过 `POST /devices/{device}/play/{channel}?record=true` 独立点播到 `gb-record/{device}/{channel}`。会额外占用设备一路点播。通过 `DELETE /devices/{device}/capture/{channel}?id={recordingId}` 释放，过期 ID 返回 409。正常退出会尝试释放自己创建的任务。录像留存遵循媒体服务的录制配置。
+
+## 多上级级联示例
+
+在仓库根目录运行 `go -C demo/gb28181 run ./cmd/cascade -routes /path/to/routes.json -ip 127.0.0.1 -port 5062`。路由文件示例
+
+```json
+[
+  {"peer":"127.0.0.1:5064","platform":"34020000002000000003","channel":"34020000001320000001","stream":"gb/34020000001110000001/34020000001320000001"},
+  {"peer":"127.0.0.1:5066","platform":"34020000002000000004","channel":"34020000001320000001","stream":"jt/truck01"}
+]
+```
+
+仅供可信测试网使用。每条路由限定上级 SIP 源地址、平台 ID、目标通道及媒体路径。可让多个上级读取同一路径，也可转发兼容的 JT1078 流。支持直接 UDP 实时 INVITE、ACK 和 BYE，媒体发往上级来源 IP 的 SDP 指定端口，使用 PS/90000 和 PT 96。上级注册、鉴权、目录同步及持久化由外部平台负责。
+
+从仓库根目录运行 `python3 -B demo/gb28181/platform_test.py`，验证调度、告警抓图、双上级独立收流与释放、录制进度和 Dashboard 回放。测试使用本机模拟设备，依赖 Go、Python 3 及 FFmpeg。

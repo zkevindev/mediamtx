@@ -58,6 +58,7 @@ def service(args, cwd, *, password=PASSWORD):
         env.pop("GB28181_PASSWORD", None)
     else:
         env["GB28181_PASSWORD"] = password
+    env["GB28181_WEBHOOK_SECRET"] = PASSWORD
     proc = subprocess.Popen(args, cwd=cwd, env=env)
     try:
         yield
@@ -96,10 +97,12 @@ class Camera:
         self.sock.send(msg.encode())
         return self.receive("SIP/2.0 ")
 
-    def register(self, expires):
+    def register(self, expires, version=None):
         headers = f"Expires: {expires}\r\n"
+        if version:
+            headers += f"X-GB-Ver: {version}\r\n"
         res = self.request("REGISTER", headers)
-        assert "401 Unauthorized" in res, res
+        assert "401 Unauthorized" in res and "X-GB-Ver: 3.0" in res, res
         nonce = re.search(r'nonce="([^"]+)"', res).group(1)
 
         def md5(value):
@@ -111,7 +114,7 @@ class Camera:
         auth = (f'Authorization: Digest username="{DEVICE}", realm="{REALM}", '
                 f'nonce="{nonce}", uri="{URI}", response="{response}", algorithm=MD5\r\n')
         res = self.request("REGISTER", headers + auth)
-        assert res.startswith("SIP/2.0 200"), res
+        assert res.startswith("SIP/2.0 200") and "X-GB-Ver: 3.0" in res, res
 
     def message(self, body):
         res = self.request("MESSAGE", "Content-Type: Application/MANSCDP+xml\r\n", body)
@@ -133,7 +136,7 @@ class Camera:
         self.sock.send(msg.encode())
         self.receive(f"SIP/2.0 {status}")
 
-    def answer(self, method, status="200 OK", *, request=None):
+    def answer(self, method, status="200 OK", *, request=None, negotiated=None, active_port=None):
         req = request or self.receive(method + " ")
         head, body = req.split("\r\n\r\n", 1)
         headers = dict(line.split(": ", 1) for line in head.split("\r\n")[1:])
@@ -145,7 +148,14 @@ class Camera:
             out += f"{name}: {value}\r\n"
         out += f"Contact: {self.contact}\r\n"
         if method == "INVITE" and status == "200 OK":
-            body = body.replace("recvonly", "sendonly").replace("setup:passive", "setup:active")
+            if active_port:
+                body = re.sub(r"m=video \d+ ", f"m=video {active_port} ", body)
+                body = body.replace("a=setup:active", "a=setup:passive")
+            if negotiated:
+                body = re.sub(r"y=\d+", "y=" + negotiated, body)
+            body = body.replace("recvonly", "sendonly")
+            if not active_port:
+                body = body.replace("setup:passive", "setup:active")
             out += "Content-Type: application/sdp\r\n"
         else:
             body = ""
@@ -239,6 +249,30 @@ def check_stats(mtx, dash, metrics, live, flv, mp4, path):
         assert sum(o["outboundBytes"] for o in after["outputs"]) >= sum(o["outboundBytes"] for o in stats["outputs"])
 
 
+def check_reports(mtx, path):
+    base = mtx + "/v3/gb28181"
+    receiver = http(base + "/open", "POST", {
+        "stream": "upper/rtcp", "ip": HOST, "rtcpMux": True, "reorderDelayMs": 200,
+    })["data"]
+    assert receiver["reorderDelayMs"] == 200 and receiver["rtcpMux"]
+    sender = http(base + "/send/open", "POST", {
+        "stream": path, "localIP": HOST, "ssrc": receiver["ssrc"],
+        "remoteAddr": receiver["localAddr"], "rtcpMux": True, "rtcpTimeout": 3,
+    })
+    try:
+        for _ in range(80):
+            s = http(base + "/send/get/" + sender["id"])
+            if s.get("rtcpReceiverReports", 0) >= 2:
+                assert s["rtcpSenderReports"] >= 2 and s["rtcpRoundTripMs"] >= 0
+                assert s["rtcpFractionLost"] == 0 and s["rtcpJitterMs"] >= 0
+                return
+            time.sleep(0.05)
+        raise AssertionError("missing RTCP feedback")
+    finally:
+        http(base + "/send/close", "POST", {"id": sender["id"]})
+        http(base + "/close", "POST", {"stream": receiver["stream"], "id": receiver["id"]})
+
+
 def cascade(mtx, sessions, tcp):
     base = mtx + "/v3/gb28181"
     senders = []
@@ -276,11 +310,19 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
     sessions = []
     urls = [f"{ctrl}/devices/{DEVICE}/play/{ch}" for ch in CHANNELS]
     for url in urls:
-        play = pool.submit(http, url + "?transport=" + mode, "POST")
-        invite = cam.answer("INVITE")
+        target = url + "?transport=" + mode + "&profile=sub&profileMode=dahua"
+        play = pool.submit(http, target, "POST")
+        duplicate = pool.submit(http, target, "POST")
+        negotiated = "0200008888" if not sessions else None
+        invite = cam.answer("INVITE", negotiated=negotiated)
         cam.receive("ACK ")
         session = play.result()
-        assert f"y={session['ssrc']}\r\n" in invite
+        assert duplicate.result() == session
+        assert "a=streamprofile:1\r\n" in invite
+        if negotiated:
+            assert session["ssrc"] == negotiated
+        else:
+            assert f"y={session['ssrc']}\r\n" in invite
         assert f"m=video {session['port']} " in invite
         assert ("a=setup:passive" in invite) == tcp
         sessions.append(session)
@@ -290,7 +332,7 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
     assert [s["online"] for s in http(ctrl + "/sessions")] == [False, False]
     assert len(receivers) == 2 and all(r["listening"] and not r["online"] for r in receivers)
     assert {r["ssrc"] for r in receivers} == {s["ssrc"] for s in sessions}
-    assert http(mtx + "/v3/config/paths/list")["itemCount"] == 0
+    assert http(mtx + "/v3/config/paths/list")["itemCount"] == 1
     streams = [(int(s["ssrc"]), v) for s, v in zip(sessions, videos)]
     with socket.socket(type=socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as media:
         media.connect((HOST, sessions[0]["port"]))
@@ -308,6 +350,16 @@ def exercise(cam, pool, ctrl, flv, mp4, tcp, videos, audio, mtx, dash, metrics, 
             for session in sessions:
                 item = http(mtx + "/v3/gb28181/get/" + session["path"])["data"]
                 assert item["online"] and item["port"] == session["port"]
+            path = sessions[0]["path"]
+            assert http(mtx + "/v3/paths/urls/" + path)["HTTP-FLV"].endswith("/flv/" + path + ".flv")
+            with urllib.request.urlopen(mtx + "/v3/paths/snapshot/" + path, timeout=10) as image:
+                assert image.read().startswith(b"\xff\xd8")
+            report = http(f"http://{HOST}:{dash}/v3/paths/diagnostics/" + path)
+            assert report["status"] == "healthy" and report["packets"] > 0, report
+            assert report["fps"] > 0 and report["bitrate"] > 0 and report["jitterMs"] >= 0, report
+            assert report["gopDuration"] > 0 and "audioVideoOffsetMs" in report, report
+            if not tcp:
+                check_reports(mtx, path)
             first = decode(f"http://{HOST}:{flv}/{sessions[0]['path']}.flv")
             senders = cascade(mtx, sessions, tcp)
             assert decode(f"http://{HOST}:{flv}/upper/0.flv") == first
@@ -363,7 +415,11 @@ httpFLV: true
 httpFLVAddress: {HOST}:{flv}
 httpFMP4: true
 httpFMP4Address: {HOST}:{mp4}
-paths: {{}}
+mediaWebhook: http://{HOST}:{ctrl}/media-events
+mediaWebhookSecret: {PASSWORD}
+mediaDemandPrefix: gb/
+paths:
+  ~^gb/.*$: {{}}
 """)
     videos = [encode(f"color={color}:size=320x240", "-frames:v", "1", "-c:v", "libx264",
                      "-preset", "ultrafast", "-f", "h264") for color in ("blue", "red")]
@@ -377,11 +433,26 @@ paths: {{}}
         stack.enter_context(service(["./mtx", "test.yml"], tmp))
         ready(mtx + "/v3/paths/list")
         stack.enter_context(service(["./platform", "-sip-port", str(sip), "-http", f"{HOST}:{ctrl}",
-                                     "-mtx", mtx, "-media-bind", HOST + ":0"], tmp))
+                                     "-demand-idle", "2s", "-mtx", mtx, "-media-bind", HOST + ":0"], tmp))
         ready(base + "/devices")
         pool = stack.enter_context(concurrent.futures.ThreadPoolExecutor())
         cam = Camera(stack.enter_context(socket.socket(type=socket.SOCK_DGRAM)), sip)
+        for ver, edition, encoding in [("1.0", "2011", "GB2312"), ("1.1", "2011", "GB2312"),
+                                       ("2.0", "2016", "GB2312"), ("3.0", "2022", "GB18030")]:
+            cam.register(3600, ver)
+            dev = http(base + "/devices")[DEVICE]
+            assert dev["gbVersion"] == ver and dev["gbEdition"] == edition
+            result = pool.submit(http, f"{base}/devices/{DEVICE}/catalog", "POST")
+            request = cam.answer("MESSAGE")
+            assert f'encoding="{encoding}"' in request
+            result.result()
+            cam.message(f"<Response><CmdType>Catalog</CmdType><DeviceID>{DEVICE}</DeviceID>"
+                        f"<DeviceList><Item><DeviceID>{CHANNELS[0]}</DeviceID></Item></DeviceList></Response>")
+            assert CHANNELS[0] in http(base + "/devices")[DEVICE]["channels"]
+            cam.register(0, ver)
+        print("PASS 2011, 2011 supplement, 2016 and 2022 registration, catalog and logout")
         cam.register(3600)
+        assert http(base + "/devices")[DEVICE]["gbEdition"] == "auto"
         cam.message(f"<Notify><CmdType>Keepalive</CmdType><DeviceID>{DEVICE}</DeviceID></Notify>")
         result = pool.submit(http, f"{base}/devices/{DEVICE}/catalog", "POST")
         cam.answer("MESSAGE")
@@ -408,15 +479,60 @@ paths: {{}}
             raise AssertionError("a rejected call must fail")
         assert not http(base + "/sessions")
         assert http(mtx + "/v3/gb28181/list")["data"] == []
+        path = f"gb/{DEVICE}/{CHANNELS[0]}"
+        result = pool.submit(decode, f"http://{HOST}:{flv}/{path}.flv")
+        invite = cam.answer("INVITE")
+        cam.receive("ACK ")
+        port = int(re.search(r"m=video (\d+)", invite)[1])
+        ssrc = int(re.search(r"y=(\d+)", invite)[1])
+        with socket.socket(type=socket.SOCK_DGRAM) as media:
+            media.connect((HOST, port))
+            stop = threading.Event()
+            sending = pool.submit(publish, media, False, [(ssrc, videos[0])], audio, stop)
+            try:
+                result.result()
+                cam.answer("BYE")
+            finally:
+                stop.set()
+                sending.result()
+        assert not http(base + "/sessions")
+        print("PASS signed webhook demand, playback and idle BYE")
+        with socket.socket() as listener:
+            listener.bind((HOST, 0))
+            listener.listen()
+            listener.settimeout(5)
+            url = f"{base}/devices/{DEVICE}/play/{CHANNELS[0]}"
+            job = pool.submit(http, url+"?transport=tcp-active", "POST")
+            invite = cam.answer("INVITE", active_port=listener.getsockname()[1], negotiated="0200009999")
+            cam.receive("ACK ")
+            assert "m=video 30000 TCP/RTP/AVP 96\r\n" in invite
+            assert "a=setup:active" in invite
+            with listener.accept()[0] as media:
+                info = job.result()
+                stop = threading.Event()
+                sending = pool.submit(publish, media, True, [(int(info["ssrc"]), videos[0])], audio, stop)
+                try:
+                    for _ in range(50):
+                        if http(mtx + "/v3/gb28181/get/" + path)["data"]["online"]:
+                            break
+                        time.sleep(0.05)
+                    decode(f"http://{HOST}:{flv}/{path}.flv")
+                finally:
+                    stop.set()
+                    sending.result()
+                job = pool.submit(http, url, "DELETE")
+                cam.answer("BYE")
+                job.result()
+        print("PASS active TCP negotiated peer, revised SSRC and FLV decode")
         cam.register(0)
         assert http(base + "/devices") == {}
         stats = http(base + "/stats")
         assert stats["devices"] == stats["sessions"] == 0
-        assert stats["heartbeats"] == stats["catalogs"] == 1
-        assert stats["playSuccess"] == 4 and stats["playFailure"] == 1
+        assert stats["heartbeats"] == 1 and stats["catalogs"] == 5
+        assert stats["playSuccess"] == 6 and stats["playFailure"] == 1
         with urllib.request.urlopen(base + "/metrics", timeout=3) as res:
             assert b'gb28181_sip_play_total{result="failure"} 1' in res.read()
-        assert http(mtx + "/v3/config/paths/list")["itemCount"] == 0
+        assert http(mtx + "/v3/config/paths/list")["itemCount"] == 1
 
 
 if __name__ == "__main__":

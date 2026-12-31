@@ -380,3 +380,40 @@ func TestDecoderDirectVideoPESStreaming(t *testing.T) {
 	require.True(t, got[0].Discontinuity)
 	require.Equal(t, pframe, got[0].Video.Data)
 }
+
+func TestDecoderTimestampRepairs(t *testing.T) {
+	var d Decoder
+	for i, tc := range []struct{ raw, want int64 }{
+		{900000, 900000}, {0, 903600}, {3600, 907200}, {1800, 905400}, {-1, 909000},
+		{9000000, 912600}, {9003600, 916200},
+	} {
+		p, err := d.Decode(&rtp.Packet{SequenceNumber: uint16(i), Timestamp: uint32(i * 3600), Marker: true,
+			Payload: bytes.Join([][]byte{testHeader, testMap, testPES(0xe1, tc.raw, []byte{1})}, nil)})
+		require.NoError(t, err)
+		require.Len(t, p, 1)
+		require.Equal(t, tc.want, p[0].Video.PTS)
+	}
+	require.Equal(t, uint64(2), d.TimestampRepairs())
+}
+
+func TestDecoderMultipleAccessUnits(t *testing.T) {
+	for _, typ := range []byte{H264, H265} {
+		m := bytes.Clone(testMap)
+		m[14] = typ
+		aud := []byte{0, 0, 1, 9, 0xf0}
+		if typ == H265 {
+			aud = []byte{0, 0, 0, 1, 0x46, 1, 0x50}
+		}
+		data := bytes.Join([][]byte{testHeader, m, testPES(0xe1, 0, aud), testPES(0xe1, 3600, aud)}, nil)
+		for i := 1; i < len(data); i++ {
+			var d Decoder
+			a, err := d.Decode(&rtp.Packet{Payload: data[:i]})
+			require.NoError(t, err)
+			b, err := d.Decode(&rtp.Packet{SequenceNumber: 1, Payload: data[i:], Marker: true})
+			require.NoError(t, err)
+			p := append(a, b...)
+			require.Len(t, p, 2)
+			require.Equal(t, Frame{PTS: 3600, Data: aud}, p[1].Video)
+		}
+	}
+}

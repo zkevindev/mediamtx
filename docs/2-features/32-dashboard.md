@@ -19,14 +19,32 @@ For persistent settings, set `dashboard: true` in [mediamtx.yml](../../mediamtx.
 - **Overview** (`概览`) shows online streams, readers, uptime, CPU (100% per core), Go heap and goroutines. The page refreshes every three seconds. Bandwidth is estimated from path byte counters. Up to 15 minutes of samples are kept in memory while the dashboard is open. Sampling starts over after 10 seconds without requests.
 - **Protocol statistics** (`协议统计`) groups active inputs (publishers and online static sources), playback readers and forwards by protocol. It also shows sampled bitrates, codecs and HEVC framing. A streaming GB/T 28181 cascade counts as a forward. Expand the HTTP output and configuration sections for totals since startup. GB/T 28181 and JT/T 1078 listener counters appear once per shared socket. For JT/T 1078, check for unmatched SIM/channel pairs, filtered packets and queue drops.
 - **Streams** (`直播流`) lets you search paths, inspect codecs, video frame rates and bitrates, and copy playback URLs. URLs use the browser hostname and configured listener ports. Adjust them for proxies or port mappings.
-- **Preview** (`画面预览`) plays one or four available streams with HTTP-FLV, HTTP-fMP4, WebRTC or HLS. Enable the desired protocols in MediaMTX. Browser codec support varies. Previews count as readers.
+- **Preview** (`直播预览`) plays one, four, nine or sixteen available streams with HTTP-FLV, HTTP-fMP4, WebRTC or HLS. Enable the desired protocols in MediaMTX. Browser codec support varies. Previews count as readers.
+- **Recordings** (`录像管理`) lists segments by path and local start date. Enable `api` for listing, and `playback` with playback permission to preview or download a time range within an fMP4 segment. Browser support depends on the codecs.
+- **Senders** (`级联发送`) lists active senders, endpoints, SSRCs, transferred bytes and discarded frames. Enable `api` and use the refresh button to reload the list.
 - **GB28181** ([国标收流](http://127.0.0.1:8088/#gb28181)) lists dynamic sessions and static paths, including receivers waiting for media. Inspect RTP statistics, copy the port, SSRC, SDP example and playback URLs, or preview an online stream. Administrators with both `api` and `dashboardConfig` can [open and close temporary receivers](../3-publish/23-gb28181.md#manage-receivers-in-the-dashboard) even when the Control API and configuration editing are disabled.
 - **Connections** (`连接管理`) shows active media sessions, their peers, duration, traffic and available quality counters. An authenticated user with both `api` and `dashboardConfig` can disconnect a supported session after confirmation. Use **国标收流** to close a dynamic GB/T 28181 receiver. For programmatic access, see [Control API](20-control-api.md) and [metrics](21-metrics.md).
 - **Configuration** (`配置管理`) shows the active YAML file and the effective running configuration. Editing is disabled by default.
 
+## GB28181 test screenshots
+
+These browser captures use four local FFmpeg test patterns with H.264 video and AAC audio. Three paths receive PS over UDP and one receives PS over passive TCP. All addresses are loopback addresses. No camera, SIP account or recording is required.
+
+| [Receiver details and SDP](gb-receivers.png) | [Four live HTTP-FLV previews](gb-preview.png) |
+| --- | --- |
+| ![Receiver list](gb-receivers.png) | ![Synthetic color patterns](gb-preview.png) |
+| [Healthy media](gb-diag.png) | [Listening without RTP](gb-offline.png) |
+| ![One second of live traffic](gb-diag.png) | ![Receiver with no matching packets](gb-offline.png) |
+
+[View the cascade senders and their RTCP feedback](gb-senders.png)
+
+![PS senders with RTCP feedback](gb-senders.png)
+
+After building the frontend, run `python3 -B demo/gb28181/dashboard_fixture.py` from the repository root. Open the printed URL. The fixture checks the healthy and offline diagnostics, then keeps the dashboard running for five minutes. Set `--seconds` to change that interval. Select the pulse icon on a receiver or stream to [sample media health](33-media-integration.md#path-diagnostics). The Control API must be enabled.
+
 ## Authentication and TLS
 
-Access requires the `api` permission. Preview additionally requires `read` on the selected path.
+Access requires the `api` permission. Preview additionally requires `read` on the selected path. [JPEG snapshots](33-media-integration.md) also require the Control API and FFmpeg. Stopping a sender and permanently deleting a segment require an authenticated account with `dashboardConfig` and confirmation.
 
 The default configuration grants anonymous API access from loopback. Before sharing the dashboard or putting it behind a local reverse proxy, remove that anonymous grant and restrict access to trusted users. The dashboard uses the direct peer address for authentication. For HTTPS, set `dashboardEncryption: true`, `dashboardServerCert` and `dashboardServerKey`.
 

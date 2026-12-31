@@ -152,3 +152,25 @@ func (a *API) onGB28181SendGet(ctx *gin.Context) {
 	}
 	ctx.JSON(http.StatusOK, item)
 }
+
+func (a *API) onGB28181Update(ctx *gin.Context) {
+	var req defs.APIGB28181Update
+	if err := jsonwrapper.Decode(&limitedreader.Reader{R: ctx.Request.Body, N: maxInboundConfigSize}, &req); err != nil {
+		a.writeError(ctx, http.StatusBadRequest, err)
+		return
+	}
+	if err := a.GB28181.GB28181Update(ctx.Request.Context(), req); err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, gin.H{"code": 0})
+}
+
+func (a *API) onGB28181Recording(ctx *gin.Context) {
+	item, err := a.GB28181.GB28181Recording(ctx.Request.Context(), ctx.Param("id"))
+	if err != nil {
+		a.writeGBError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, item)
+}

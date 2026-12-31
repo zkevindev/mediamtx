@@ -48,6 +48,9 @@ type Source struct {
 	packets, lost, bytes, invalid, decodeErrors, drops atomic.Uint64
 	reordered, late                                    atomic.Uint64
 	video                                              videoState
+	reports                                            atomic.Uint64
+	repairs                                            atomic.Uint64
+	timing                                             atomic.Pointer[rtpTiming]
 }
 
 type peer struct {
@@ -89,6 +92,19 @@ func (s *Source) snapshot() *defs.APIStaticSourceTypeSpecificGB28181 {
 	item.WaitingKeyFrame = s.video.waiting.Load()
 	item.SkippedVideoFrames = s.video.skipped.Load()
 	item.QueueDrops = s.drops.Load()
+	item.RTCPReceiverReports = s.reports.Load()
+	item.TimestampRepairs = s.repairs.Load()
+	if timing := s.timing.Load(); timing != nil {
+		if v := timing.jitter.Load(); v >= 0 {
+			item.JitterMS = new(float64(v) / (16 * 90))
+		}
+	}
+	if ticks := s.video.gopTicks.Load(); ticks > 0 {
+		item.GOPDuration = new(float64(ticks) / 90000)
+	}
+	if s.video.hasOffset.Load() {
+		item.AudioVideoOffsetMS = new(float64(s.video.offsetTicks.Load()) / 90)
+	}
 	if l := s.shared.Load(); l != nil {
 		l.mu.Lock()
 		v := l.stats
@@ -286,17 +302,17 @@ func (s *Source) readConn(ctx context.Context, u *gb28181.URL, conn net.Conn) er
 		return s.readSession(ctx, u, func() ([]byte, net.Addr, error) {
 			buf, err := r.read()
 			return buf, conn.RemoteAddr(), err
-		}, conn.SetReadDeadline)
+		}, conn.SetReadDeadline, nil)
 	}
 	buf := make([]byte, 65535)
 	return s.readSession(ctx, u, func() ([]byte, net.Addr, error) {
 		n, addr, err := conn.(*udp.Listener).ReadFrom(buf)
 		return buf[:n], addr, err
-	}, conn.SetReadDeadline)
+	}, conn.SetReadDeadline, conn.(*udp.Listener))
 }
 
 func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
-	read func() ([]byte, net.Addr, error), setDeadline func(time.Time) error,
+	read func() ([]byte, net.Addr, error), setDeadline func(time.Time) error, socket *udp.Listener,
 ) error {
 	decodeErrors := &errordumper.Dumper{OnReport: func(count uint64, last error) {
 		s.Log(logger.Warn, "%d decode errors, last was: %v", count, last)
@@ -315,6 +331,9 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 	}()
 
 	reorder := udp.Reorderer[rtp.Packet]{IsStart: gb28181.IsPackStart}
+	if s.Receiver != nil {
+		reorder.MaxDelay = s.Receiver.ReorderDelay
+	}
 	deadlines := udpDeadlines{apply: setDeadline}
 	if !u.TCP {
 		setDeadline = deadlines.setIdle
@@ -326,6 +345,13 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 
 	ssrc := u.SSRC
 	var decoder gb28181.Decoder
+
+	timing := &rtpTiming{baseLoss: s.lost.Load()}
+	timing.jitter.Store(-1)
+	s.timing.Store(timing)
+	defer s.timing.Store(nil)
+	defer s.video.gopTicks.Store(0)
+	defer s.video.hasOffset.Store(false)
 	var sequence tcp.Sequence[uint32]
 	var sender *peer
 	deliver := func(pkts []*rtp.Packet) error {
@@ -344,7 +370,11 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 				}
 				continue
 			}
+			before := decoder.TimestampRepairs()
 			packs, decodeErr := decoder.Decode(p)
+			if repaired := decoder.TimestampRepairs() - before; repaired != 0 {
+				s.repairs.Add(repaired)
+			}
 			if decodeErr != nil {
 				onDecodeError(decodeErr)
 			}
@@ -401,6 +431,13 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		if len(buf) == 0 {
 			continue
 		}
+		if socket != nil && s.Receiver != nil && s.Receiver.RTCPMux && len(buf) >= 2 && buf[1] == 200 {
+			if sender != nil && sender.udp == addr.(*net.UDPAddr).AddrPort() &&
+				timing.reply(socket, addr, buf, sender.ssrc, s.lost.Load()) {
+				s.reports.Add(1)
+			}
+			continue
+		}
 		pkt = rtp.Packet{}
 		if err = pkt.Unmarshal(buf); err != nil {
 			s.invalid.Add(1)
@@ -408,7 +445,8 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 			continue
 		}
 		if pkt.Version != 2 || pkt.PayloadType != u.PayloadType || len(pkt.Payload) == 0 ||
-			(ssrc != nil && pkt.SSRC != *ssrc) {
+			(sender == nil && s.Receiver != nil && !s.Receiver.acceptFirst(pkt.SSRC)) ||
+			((sender != nil || s.Receiver == nil) && ssrc != nil && pkt.SSRC != *ssrc) {
 			continue
 		}
 		// Bind only after validating RTP. On shared ports, several datagrams
@@ -424,6 +462,7 @@ func (s *Source) readSession(ctx context.Context, u *gb28181.URL,
 		if r := s.Receiver; r != nil {
 			r.lastActivity.Store(int64(time.Since(r.start)))
 		}
+		timing.observe(pkt.SequenceNumber, pkt.Timestamp, time.Now())
 		s.packets.Add(1)
 		s.bytes.Add(uint64(len(buf)))
 		if sender == nil {

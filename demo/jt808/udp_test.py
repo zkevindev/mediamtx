@@ -113,7 +113,7 @@ def decode(url):
 
 
 def exercise(control, api, rtsp, port, v, a):
-    with socket.create_connection((HOST, port), timeout=6) as conn, ThreadPoolExecutor(1) as task:
+    with socket.create_connection((HOST, port), timeout=6) as conn, ThreadPoolExecutor(2) as task:
         send(conn, 0x0100, 1, bytes(37))
         _, registration = receive(conn, 0x8100)
         assert registration[:3] == b"\x00\x01\x00"
@@ -136,9 +136,10 @@ def exercise(control, api, rtsp, port, v, a):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect((HOST, udp))
             start = time.monotonic()
-            reader = None
+            reader = upper_reader = None
+            upper = request(api + "/gb28181/open", {"stream": "upper/jt", "ssrc": "1234", "ip": HOST})["data"]
             seq, i, j = 65535, 0, 0
-            while reader is None or not reader.done():
+            while reader is None or not reader.done() or upper_reader is None or not upper_reader.done():
                 ts = min(i * 100, j * 64)
                 assert ts < 15000, "reader timeout"
                 time.sleep(max(0, start + ts/1000 - time.monotonic()))
@@ -156,7 +157,16 @@ def exercise(control, api, rtsp, port, v, a):
                     assert info["online"] and info["inboundVideoFrames"] > 0, info
                     assert [t["codec"] for t in info["tracks2"]] == ["H265", "MPEG-4 Audio"]
                     reader = task.submit(decode, rtsp + "/" + stream)
+                    sender = request(api + "/gb28181/send/open", {"stream": stream, "ssrc": upper["ssrc"],
+                                      "remoteAddr": upper["localAddr"]})
+                if reader is not None and upper_reader is None and i >= 12:
+                    if request(api + "/gb28181/get/upper/jt")["data"]["online"]:
+                        upper_reader = task.submit(decode, rtsp + "/upper/jt")
             reader.result()
+            upper_reader.result()
+            request(api + "/gb28181/send/close", {"id": sender["id"]})
+            request(api + "/gb28181/close", {"stream": "upper/jt", "id": upper["id"]})
+            print("PASS JT1078 to GB28181 cascade H.265/AAC RTSP decode")
             status = request(api + "/paths/get/" + stream)
             source = status["source"]["jt1078"]
             assert status["inboundVideoFrames"] > info["inboundVideoFrames"]

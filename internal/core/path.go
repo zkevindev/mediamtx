@@ -113,6 +113,9 @@ type pathAPIStaticSourcesGetReq struct {
 }
 
 type path struct {
+	recordingStats     *recordingStats
+	events             *mediaEvents
+	sessionID          string
 	parentCtx          context.Context
 	gbPool             *gb28181.Pool
 	gbReceiver         *gb28181.Receiver
@@ -143,6 +146,7 @@ type path struct {
 	ctx                            context.Context
 	ctxCancel                      func()
 	pendingRequests                atomic.Int64
+	readerTotal                    atomic.Int64
 	confMutex                      sync.RWMutex
 	source                         defs.Source
 	stream                         *stream.Stream
@@ -515,6 +519,7 @@ func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
 	changing := pa.stream != nil && pa.stream.CameraSource && !pa.conf.AlwaysAvailable
 	var senders []*gbSender
 	if changing {
+		pa.notify("stream.trackChanged")
 		for r := range pa.readers {
 			if sender, ok := r.(*gbSender); ok {
 				senders = append(senders, sender)
@@ -524,6 +529,7 @@ func (pa *path) doSourceStaticSetReady(req defs.PathSourceStaticSetReadyReq) {
 		pa.setNotAvailable()
 		for _, sender := range senders {
 			pa.readers[sender] = struct{}{}
+			pa.readerTotal.Store(int64(len(pa.readers)))
 		}
 	}
 
@@ -731,6 +737,9 @@ func (pa *path) doAddReader(req defs.PathAddReaderReq) {
 func (pa *path) doRemoveReader(req defs.PathRemoveReaderReq) {
 	if _, ok := pa.readers[req.Author]; ok {
 		pa.executeRemoveReader(req.Author)
+		if len(pa.readers) == 0 {
+			pa.notify("stream.noReaders")
+		}
 	}
 	close(req.Res)
 
@@ -985,6 +994,7 @@ func (pa *path) setOnline(sourceDesc *defs.APIPathSource, publisherQuery string)
 	})
 
 	pa.onlineTime = time.Now()
+	pa.notify("stream.online")
 
 	if pa.conf.AlwaysAvailable && pa.conf.Record &&
 		!pa.conf.AlwaysAvailableRecorded && pa.recorder == nil {
@@ -1002,6 +1012,7 @@ func (pa *path) setOffline() {
 		return
 	}
 
+	pa.notify("stream.offline")
 	pa.onOfflineHook()
 	pa.onOfflineHook = nil
 }
@@ -1134,6 +1145,13 @@ func (pa *path) startRecording() {
 			}
 		},
 		OnSegmentComplete: func(segmentPath string, segmentDuration time.Duration) {
+			if pa.recordingStats != nil {
+				pa.recordingStats.complete(segmentPath, segmentDuration)
+			}
+			pa.events.emit(mediaEvent{
+				Event: "record.segmentCompleted", Stream: pa.name, SessionID: pa.sessionID,
+				Segment: segmentPath, Duration: segmentDuration.Seconds(),
+			})
 			if pa.conf.RunOnRecordSegmentComplete != "" {
 				env := pa.ExternalCmdEnv()
 				env["MTX_SEGMENT_PATH"] = segmentPath
@@ -1152,11 +1170,15 @@ func (pa *path) startRecording() {
 		},
 		Parent: pa,
 	}
+	if pa.recordingStats != nil {
+		pa.recorder.OnProgress = pa.recordingStats.progress
+	}
 	pa.recorder.Initialize()
 }
 
 func (pa *path) executeRemoveReader(r defs.Reader) {
 	delete(pa.readers, r)
+	pa.readerTotal.Store(int64(len(pa.readers)))
 }
 
 func (pa *path) executeRemovePublisher() {
@@ -1185,6 +1207,7 @@ func (pa *path) addReaderPost(req defs.PathAddReaderReq) {
 	}
 
 	pa.readers[req.Author] = struct{}{}
+	pa.readerTotal.Store(int64(len(pa.readers)))
 
 	if pa.conf.HasOnDemandStaticSource() {
 		if pa.onDemandStaticSourceState == pathOnDemandStateClosing {
