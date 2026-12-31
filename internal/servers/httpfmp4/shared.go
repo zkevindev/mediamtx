@@ -409,7 +409,10 @@ func subscribeShared(strm *stream.Stream, parent logger.Writer) (httplive.Shared
 			ch:         make(chan sharedChunk, 16),
 			errCh:      make(chan error, 1),
 			waitingKey: h.video != nil,
-			needInit:   true,
+			needInit:   h.video != nil,
+		}
+		if h.video == nil {
+			sub.ch <- sharedChunk{contentType: h.contentType, init: h.initBytes}
 		}
 		h.subs[sub] = struct{}{}
 		sharedHubs[strm] = h
@@ -436,7 +439,10 @@ func subscribeShared(strm *stream.Stream, parent logger.Writer) (httplive.Shared
 		ch:         make(chan sharedChunk, 16),
 		errCh:      make(chan error, 1),
 		waitingKey: h.video != nil,
-		needInit:   true,
+		needInit:   h.video != nil,
+	}
+	if h.video == nil {
+		sub.ch <- sharedChunk{contentType: h.contentType, init: h.initBytes}
 	}
 	h.mu.Lock()
 	h.subs[sub] = struct{}{}
